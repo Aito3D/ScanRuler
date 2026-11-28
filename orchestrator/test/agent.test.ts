@@ -16,7 +16,7 @@ test('the agent gets only the upstream MCP server and no built-in tools', () => 
   const after = (flag: string) => args[args.indexOf(flag) + 1]
   assert.ok(args.includes('--strict-mcp-config'))
   assert.equal(after('--tools'), '')
-  assert.equal(after('--allowedTools'), 'mcp__scanruler')
+  assert.equal(after('--allowedTools'), 'mcp__eitri')
   assert.equal(after('--setting-sources'), 'local')
   assert.ok(!args.includes('--bare'))
   assert.ok(claudeArgs({ ...base, auth: 'api_key' }).includes('--bare'))

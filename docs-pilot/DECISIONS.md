@@ -49,3 +49,37 @@ and `upstream-main` branch (created from `upstream/main` at `58d6567`).
   end-to-end test covers the exact path the real agent uses.
 - **Fixtures**: none supplied; `eitri fixtures` writes a noisy 40×20×12 block and
   a stepped shaft (Ø30×10 + Ø16 to z=25). Scans in `fixtures/` are git-ignored.
+
+## 2026-11-28: Phase 2
+
+- **Proxy over HTTP, not stdio.** The orchestrator is long-running and owns the
+  tab, so the agent connects to it (`type: "http"` in `--mcp-config`, 127.0.0.1,
+  random bearer token, config file mode 600). Stateless streamable HTTP: one
+  short-lived MCP server object per request, all sharing the job's state.
+  The relaying copy of `scanruler-mcp` from Phase 1 is gone.
+- **One lock for every agent call and the snapshot after it**, so orchestrator
+  reads never interleave with the agent's calls on the single tab (Claude can
+  issue tool calls in parallel).
+- **Upstream's server instructions are passed through** to the agent by the
+  proxy, as it would have seen them talking to `scanruler-mcp` directly.
+- **Refused for the agent**: `scan_open`, `scan_scale`, `session_reset`,
+  `scanruler_open`, `scanruler_write`, `reverse_export_*`, `reverse_import_step`,
+  also inside `scanruler_batch`. Namespaces offered: scan, element, align,
+  section, reverse, session, history, guide, view, workspace, scanruler.
+- **Snapshots**: after each call not marked read-only (a batch counts if any call
+  in it is), from read-only calls: `reverse_feature_list` (brief), `reverse_build`,
+  `reverse_export_stl` (draft), `reverse_body_compare` (score). The project is saved
+  at `checkpoint` and otherwise at most once a minute (it holds the whole scan).
+  Per-vertex deviation for the colour map is Phase 3.
+- **`job.recovered`** is the crash-restart event; `job.resumed` stays the
+  counterpart of `job.paused`, as in the brief.
+- **Recovery** reloads the newest snapshot that saved a project (`project_load`),
+  gives a new agent the feature list of that checkpoint, the progress lines and
+  the logged questions, and kills the Chrome and server the dead run left
+  (their pids are in `jobs/<id>/runtime.json`; only processes still named
+  chrome/node are killed). Work after the last saved project is redone.
+- **Status**: `done` needs the agent to end cleanly *and* call `finish_job`; a STEP
+  without that is `needs_review`. Exit criteria come in Phase 6.
+- **`shared/` is imported by relative path** (types only, no package): no
+  install step, no symlink, and Node strips its types like the orchestrator's.
+- `outbox/` now holds only deliverables; `run.json` is gone (the journal has it all).

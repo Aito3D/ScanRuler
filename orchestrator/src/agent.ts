@@ -8,7 +8,7 @@ import { createWriteStream, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { AGENT_TOOL_PATTERN } from './upstream-adapter/index.ts'
+import { AGENT_TOOL_PATTERN } from './proxy.ts'
 
 export type AuthMode = 'subscription' | 'api_key'
 
@@ -24,6 +24,10 @@ export interface AgentOptions {
   model?: string
   maxTurns: number
   timeoutMs: number
+  /** Added to the agent's environment. */
+  env?: Record<string, string>
+  /** Each stream-json event as it arrives. */
+  onEvent?: (event: any) => void
 }
 
 export interface AgentResult {
@@ -74,7 +78,7 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
     o.kind === 'mock'
       ? [process.execPath, [join(fileURLToPath(new URL('.', import.meta.url)), 'upstream-adapter/mock-agent.ts'), o.mcpConfigPath]]
       : ['claude', claudeArgs(o)]
-  const child = spawn(command, args, { cwd: o.cwd, env: agentEnv(o.auth), stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: '900000', ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
   const transcript = createWriteStream(o.transcriptPath)
   let last: any = null
   let timedOut = false
@@ -85,6 +89,7 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
     try {
       const event = JSON.parse(line)
       if (event.type === 'result') last = event
+      o.onEvent?.(event)
     } catch {
       /* not JSON: kept in the transcript only */
     }

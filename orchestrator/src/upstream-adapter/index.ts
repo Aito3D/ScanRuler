@@ -16,13 +16,14 @@ export const REPO = resolve(fileURLToPath(new URL('../../../', import.meta.url))
 const MCP_BIN = join(REPO, 'mcp/bin/scanruler-mcp.js')
 const DIST = join(REPO, 'dist')
 
-/** The MCP server's name in the agent's config; Claude Code names its tools mcp__<name>__<tool>. */
-export const AGENT_SERVER_NAME = 'scanruler'
-export const AGENT_TOOL_PATTERN = `mcp__${AGENT_SERVER_NAME}`
-
-/** Tool namespaces the agent is given (`--tools`): what scan-to-CAD needs.
- *  The full list is about 50 k tokens of schema per turn. */
-const AGENT_NAMESPACES = 'scan,element,align,section,reverse,session,history,guide,view,workspace'
+/** Tool namespaces the agent is given (the part of a name before its first
+ *  underscore): what scan-to-CAD needs. The full list is about 50 k tokens of
+ *  schema per turn. */
+const AGENT_NAMESPACES = new Set(['scan', 'element', 'align', 'section', 'reverse', 'session', 'history', 'guide', 'view', 'workspace', 'scanruler'])
+/** Tools the agent may not call: Eitri opens the scan and writes every file. */
+const AGENT_BLOCKED = new Set(['scan_open', 'scan_scale', 'session_reset', 'scanruler_open', 'scanruler_write', 'reverse_export_step', 'reverse_export_stl', 'reverse_import_step'])
+/** Server tools that only wait or read, though not marked read-only. */
+const SERVER_READS = new Set(['scanruler_status', 'scanruler_wait', 'scanruler_files', 'scanruler_read'])
 
 /** Preferences set before the app's first script, as a person who answered
  *  each question once would have them: the agent-data warning accepted, no
@@ -73,18 +74,30 @@ const freePort = () =>
     })
   })
 
-/** An MCP server entry as Claude Code's --mcp-config takes it. */
-export interface McpServerEntry {
-  command: string
-  args: string[]
-  env: Record<string, string>
+export interface UpstreamTool {
+  name: string
+  description?: string
+  inputSchema: { type: 'object'; [k: string]: unknown }
+  annotations?: { readOnlyHint?: boolean; [k: string]: unknown }
+  [k: string]: unknown
+}
+
+/** An MCP tool result as it passes through the proxy. */
+export interface RawResult {
+  content: { type: string; text?: string; data?: string; mimeType?: string }[]
+  isError?: boolean
 }
 
 export interface Upstream {
   /** A tool call; throws UpstreamError on a refusal, waits out queued jobs. */
   call(tool: string, args?: Record<string, unknown>): Promise<any>
-  /** The agent's own server: a copy of scanruler-mcp that relays through ours. */
-  agentServer(): McpServerEntry
+  /** A tool call answered as MCP content, refusals included, for the proxy. */
+  raw(tool: string, args?: Record<string, unknown>): Promise<RawResult>
+  tools(): Promise<UpstreamTool[]>
+  /** The server's instructions to an agent, passed on by the proxy. */
+  instructions(): string | undefined
+  /** Process ids to kill if the orchestrator dies without closing. */
+  pids(): number[]
   close(): Promise<void>
 }
 
@@ -118,16 +131,16 @@ export async function startUpstream({ outDir }: { outDir: string }): Promise<Ups
       for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v)
     }, PAGE_PREFERENCES)
     await page.goto(`http://127.0.0.1:${port}/#agent=${port}:${token}`, { waitUntil: 'networkidle0' })
-    const call = makeCall(client)
+    const { call, raw } = makeCall(client)
     const waited = await call('scanruler_wait', { for: 'page', timeoutSeconds: 60 })
     if (!waited?.connected) throw new Error('The headless tab did not connect to the MCP server.')
+    const chromePid = browser.process()?.pid
     return {
       call,
-      agentServer: () => ({
-        command: process.execPath,
-        args: [MCP_BIN, '--port', String(port), '--no-update', '--tools', AGENT_NAMESPACES],
-        env,
-      }),
+      raw,
+      tools: async () => (await client.listTools()).tools as UpstreamTool[],
+      instructions: () => client.getInstructions(),
+      pids: () => [chromePid, transport.pid].filter((p): p is number => typeof p === 'number'),
       close,
     }
   } catch (e) {
@@ -136,33 +149,65 @@ export async function startUpstream({ outDir }: { outDir: string }): Promise<Ups
   }
 }
 
+const textOf = (r: RawResult) => r.content.find((c) => c.type === 'text')?.text ?? ''
+const jsonOf = (r: RawResult): any => {
+  try {
+    return JSON.parse(textOf(r))
+  } catch {
+    return textOf(r)
+  }
+}
+
 function makeCall(client: Client) {
-  const once = async (tool: string, args: Record<string, unknown>) => {
-    const r = (await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 900_000 })) as {
-      isError?: boolean
-      content?: { type: string; text?: string }[]
-    }
-    const text = r.content?.find((c) => c.type === 'text')?.text ?? ''
-    if (r.isError) {
-      const code = /"code"\s*:\s*"(\w+)"/.exec(text)?.[1] ?? 'failed'
-      throw new UpstreamError(code, `${tool}: ${text}`)
-    }
-    try {
-      return JSON.parse(text)
-    } catch {
-      return text
-    }
-  }
-  return async (tool: string, args: Record<string, unknown> = {}) => {
-    let answer = await once(tool, args)
-    // A call still running at the server's answer limit comes back queued and runs on.
-    while (answer?.queued && answer.job) {
+  const once = async (tool: string, args: Record<string, unknown>) =>
+    (await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 900_000 })) as RawResult
+  const raw = async (tool: string, args: Record<string, unknown> = {}): Promise<RawResult> => {
+    let r = await once(tool, args)
+    // A call still running at the server's answer limit comes back queued and
+    // runs on; unless the caller asked for that (wait: false), wait it out here.
+    for (let answer = jsonOf(r); !r.isError && answer?.queued && answer.job && args.wait !== false; answer = jsonOf(r)) {
       const waited = await once('scanruler_wait', { for: 'job', job: answer.job })
-      if (waited?.state === 'running') continue
-      answer = waited?.result ?? waited
+      const w = jsonOf(waited)
+      if (w?.state === 'running') continue
+      r = w?.result !== undefined ? { content: [{ type: 'text', text: JSON.stringify(w.result) }], isError: Boolean(w.error) } : waited
     }
-    return answer
+    return r
   }
+  const call = async (tool: string, args: Record<string, unknown> = {}) => {
+    const r = await raw(tool, args)
+    if (r.isError) {
+      const code = /"code"\s*:\s*"(\w+)"/.exec(textOf(r))?.[1] ?? 'failed'
+      throw new UpstreamError(code, `${tool}: ${textOf(r)}`)
+    }
+    return jsonOf(r)
+  }
+  return { call, raw }
+}
+
+/** The upstream tools the agent is offered. */
+export const agentTools = (all: UpstreamTool[]) => all.filter((t) => AGENT_NAMESPACES.has(t.name.split('_')[0]) && !AGENT_BLOCKED.has(t.name))
+export const agentMayCall = (tool: string) => AGENT_NAMESPACES.has(tool.split('_')[0]) && !AGENT_BLOCKED.has(tool)
+
+/** Whether a call may have changed the model, so a snapshot follows it. A
+ *  batch counts when any of its calls would. Blocked tools inside a batch are
+ *  refused by the caller (batchedTools). */
+export function changesModel(tool: string, args: Record<string, unknown>, byName: Map<string, UpstreamTool>): boolean {
+  if (tool === 'scanruler_batch') return batchedTools(args).some((t) => changesModel(t, {}, byName))
+  if (SERVER_READS.has(tool)) return false
+  return byName.get(tool)?.annotations?.readOnlyHint !== true
+}
+
+/** The tools a scanruler_batch call runs; its calls may arrive as a JSON string. */
+export function batchedTools(args: Record<string, unknown>): string[] {
+  let calls = args.calls
+  if (typeof calls === 'string') {
+    try {
+      calls = JSON.parse(calls)
+    } catch {
+      return []
+    }
+  }
+  return Array.isArray(calls) ? calls.map((c) => String((c as { tool?: unknown })?.tool ?? '')) : []
 }
 
 export interface ScanInfo {
@@ -177,16 +222,58 @@ export interface ScanInfo {
 export async function openScanForModelling(up: Upstream, path: string, units = 'mm'): Promise<ScanInfo> {
   const opened = await up.call('scan_open', { path, units, discard: true })
   await up.call('workspace_set', { workspace: 'reverse' })
+  await waitIdle(up)
+  return opened.scan as ScanInfo
+}
+
+/** Opens a saved project (a recovery) and gets back into Reverse engineer. */
+export async function loadProjectForModelling(up: Upstream, path: string): Promise<ScanInfo> {
+  await up.call('project_load', { path, discard: true })
+  await up.call('workspace_set', { workspace: 'reverse' })
+  await waitIdle(up)
+  return (await up.call('session_state')).scan as ScanInfo
+}
+
+async function waitIdle(up: Upstream) {
   // The CAD kernel loads on first entry; modelling calls before it is up are refused busy.
   const deadline = Date.now() + 120_000
   for (;;) {
     const state = await up.call('session_state')
-    if (!state?.busy) break
+    if (!state?.busy) return
     if (Date.now() > deadline) throw new Error(`Upstream still busy after 2 min: ${state.busy}`)
     await new Promise((r) => setTimeout(r, 500))
   }
-  return opened.scan as ScanInfo
 }
+
+export interface Snapshot {
+  model: string | null
+  project: string | null
+  features: unknown
+  metrics: { withinPct?: number; tolerance?: number; rms?: number; p95?: number; bodies?: number } | null
+}
+
+/** What the model looks like now, from read-only calls only, so the agent's
+ *  undo history and workspaces are left as they are. Writes into `dir`. */
+export async function captureSnapshot(up: Upstream, dir: string, { saveProject: save }: { saveProject: boolean }): Promise<Snapshot> {
+  const quiet = <T>(p: Promise<T>) => p.catch(() => null)
+  const list = await quiet(up.call('reverse_feature_list', { detail: 'brief' }))
+  const bodies = await quiet(up.call('reverse_build'))
+  const nBodies = Array.isArray(bodies?.bodies) ? bodies.bodies.length : 0
+  let model: string | null = null
+  let metrics: Snapshot['metrics'] = { bodies: nBodies }
+  if (nBodies > 0) {
+    const stl = await quiet(up.call('reverse_export_stl', { resolution: 'draft', path: join(dir, 'model.stl') }))
+    model = stl?.file?.path ?? null
+    const c = await quiet(up.call('reverse_body_compare', { detail: 'score' }))
+    // withinShare: the read vertices within tolerance, a fraction (within is their count).
+    const share = num(c?.withinShare)
+    if (c) metrics = { bodies: nBodies, withinPct: share === undefined ? undefined : share * 100, tolerance: num(c.tolerance), rms: num(c.rms), p95: num(c.p95) }
+  }
+  const project = save ? ((await quiet(up.call('project_save', { path: join(dir, 'project.scanruler') })))?.file?.path ?? null) : null
+  return { model, project, features: list?.features ?? list, metrics }
+}
+
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
 export interface StepExport {
   path: string
@@ -211,19 +298,31 @@ export async function bodyCount(up: Upstream): Promise<number> {
 }
 
 /** The agent's system prompt: what upstream's own guides teach is not repeated, only pointed at. */
-export const AGENT_SYSTEM_PROMPT = `You are Eitri's modelling agent. You turn a 3D scan into a parametric CAD model by driving a CAD app through its tools (the "scanruler" MCP server). Nobody is watching live and nobody will answer questions.
+export const AGENT_SYSTEM_PROMPT = `You are Eitri's modelling agent. You turn a 3D scan into a parametric CAD model by driving a CAD app through its tools. Nobody answers questions during the run; a person may read your progress.
 
 Rules:
 - Start with guide_read { topic: ["model", "scan-to-cad"] } and follow those guides: they describe this app's workflow, tools and checks. Read model-reference sections only when you need a command's exact shape.
-- The scan is already open in the Reverse engineer workspace. Do not open, close or reset anything, and do not export files: Eitri exports the STEP and the project when you finish.
-- Never stop to ask. Where the scan is ambiguous, take the most probable reading, record it with reverse_note_add, and go on.
+- The scan is already open in the Reverse engineer workspace. Do not open, close or reset anything, and do not export files or write a report file: Eitri exports the STEP and the project and writes the report from what you hand over.
+- Never stop to ask. Where the scan is ambiguous, take the most probable reading, record it with log_open_question (question + the assumption you took), and go on.
+- Call report_progress with one line when you start something new (what and why), and checkpoint after each finished group of features.
 - Prefer few, batched calls (scanruler_batch) and compact answers (detail "none" or "brief"). Avoid pictures unless a number cannot tell you what you need.
 - Iterate with reverse_body_review until its verdict is met or further changes stop helping.
-- When done, reply with a short plain-text summary: features built, tolerance used, final review score, and the assumptions you made.`
+- Finish by calling finish_job once: a summary, every feature with its support (measured, partly_supported or inferred) and basis, and every nominal rounding (measured → nominal, why). Then stop.`
 
 export function agentTask(scan: ScanInfo, scanPath: string): string {
   const { min, max } = scan.bounds
   return `Model this scan as a solid part.
 Scan: ${scanPath} (${scan.triangles} triangles, millimetres).
 Bounding box: min [${min.join(', ')}], max [${max.join(', ')}].`
+}
+
+/** The task for an agent picking up a job whose process died: the model was
+ *  reloaded from the last checkpoint, which may be behind the last progress lines. */
+export function recoveryTask(scan: ScanInfo, scanPath: string, r: { features: unknown; progress: string[]; questions: string[] }): string {
+  return `${agentTask(scan, scanPath)}
+
+This job was interrupted and is being resumed. The model was reloaded from its last checkpoint; check it with reverse_feature_list and reverse_body_review and carry on from there, do not start over.
+Features at the checkpoint: ${JSON.stringify(r.features)}
+Last progress reported: ${r.progress.slice(-8).map((p) => `\n- ${p}`).join('') || 'none'}
+Questions already logged: ${r.questions.map((q) => `\n- ${q}`).join('') || 'none'}`
 }

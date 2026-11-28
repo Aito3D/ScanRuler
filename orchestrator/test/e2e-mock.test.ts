@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The whole Phase 1 path with the mock agent: headless tab, relay, build, STEP.
+// The whole path with the mock agent: headless tab, proxy, journal, snapshots,
+// STEP; and a job killed mid-run recovered from its journal.
 // Needs Chrome and the upstream build; skipped without them.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { writeSyntheticFixtures } from '../src/fixtures.ts'
-import { runJob } from '../src/run.ts'
+import { jobState, readJournal } from '../src/journal.ts'
+import { recoverJob, runJob, type RunOptions } from '../src/run.ts'
 import { REPO, checkUpstreamBuilt, findChrome } from '../src/upstream-adapter/index.ts'
 
 const ready = (() => {
@@ -20,15 +23,77 @@ const ready = (() => {
     return false
   }
 })()
+const skip = !ready && 'needs Chrome and the upstream build'
+const fixture = (root: string) => writeSyntheticFixtures(join(root, 'fixtures'))[0]
+const opts = (root: string): RunOptions => ({ agent: 'mock', auth: 'subscription', maxTurns: 20, timeoutMin: 5, root })
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
 
-test('a synthetic scan becomes a STEP through the mock agent, upstream untouched', { skip: !ready && 'needs Chrome and the upstream build', timeout: 300_000 }, async () => {
-  const tmp = mkdtempSync(join(tmpdir(), 'eitri-e2e-'))
-  const [block] = writeSyntheticFixtures(join(tmp, 'fixtures'))
-  const r = await runJob(block, { agent: 'mock', auth: 'subscription', maxTurns: 10, timeoutMin: 5, outbox: join(tmp, 'outbox') })
+test('a scan becomes a STEP through the proxy, every call journaled, snapshots taken', { skip, timeout: 300_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-e2e-'))
+  const r = await runJob(fixture(root), opts(root))
   assert.equal(r.status, 'done', r.error)
-  assert.ok(r.step && existsSync(r.step))
   assert.match(readFileSync(r.step!, 'utf8').slice(0, 200), /ISO-10303-21/)
-  assert.ok(r.project && existsSync(r.project))
-  const changed = execFileSync('git', ['status', '--porcelain', '--', ':!orchestrator', ':!fixtures', ':!outbox', ':!docs-pilot', ':!graphify-out'], { cwd: REPO, encoding: 'utf8' })
+  assert.ok(existsSync(r.project!))
+
+  const events = readJournal(join(r.jobDir, 'journal.jsonl'))
+  const called = events.filter((e) => e.type === 'tool.called').map((e) => e.data.id)
+  const answered = events.filter((e) => e.type === 'tool.result').map((e) => e.data.id)
+  assert.deepEqual(answered, called, 'every call has its result, in order')
+  assert.ok(called.length >= 8, `${called.length} calls`)
+  const snaps = events.filter((e) => e.type === 'snapshot.created')
+  assert.ok(snaps.length >= 3, `${snaps.length} snapshots`)
+  const last = snaps.at(-1)!.data
+  assert.ok(last.model && existsSync(last.model), 'the last snapshot has the model mesh')
+  assert.ok(last.project && existsSync(last.project), 'a checkpoint saves the project')
+  assert.equal(last.metrics?.bodies, 1)
+  assert.ok(last.metrics!.withinPct! > 90 && last.metrics!.withinPct! <= 100, `within ${last.metrics?.withinPct} %`)
+  assert.equal(jobState(events).status, 'done')
+  assert.ok(events.some((e) => e.type === 'question.opened'))
+  assert.ok(events.some((e) => e.type === 'agent.finished'))
+
+  const changed = execFileSync('git', ['status', '--porcelain', '--', ':!orchestrator', ':!shared', ':!fixtures', ':!outbox', ':!jobs', ':!docs-pilot', ':!graphify-out'], { cwd: REPO, encoding: 'utf8' })
   assert.equal(changed.trim(), '', 'no upstream file changed')
+})
+
+test('a killed job recovers from its journal and carries on from its checkpoint', { skip, timeout: 300_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-e2e-'))
+  const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
+  const child = spawn(process.execPath, [cli, 'run', fixture(root), '--agent', 'mock', '--root', root], {
+    env: { ...process.env, EITRI_MOCK_STALL: '1' },
+    stdio: 'ignore',
+    detached: true,
+  })
+  // Wait for the checkpoint after the sketch, then kill the orchestrator outright.
+  let jobId = ''
+  for (let i = 0; i < 600 && !jobId; i++) {
+    await new Promise((r) => setTimeout(r, 200))
+    const [id] = existsSync(join(root, 'jobs')) ? readdirSync(join(root, 'jobs')) : []
+    if (id && jobState(readJournal(join(root, 'jobs', id, 'journal.jsonl'))).lastProject) jobId = id
+  }
+  assert.ok(jobId, 'the job reached its first checkpoint')
+  process.kill(-child.pid!, 'SIGKILL')
+  const journalPath = join(root, 'jobs', jobId, 'journal.jsonl')
+  assert.equal(jobState(readJournal(journalPath)).status, 'running', 'killed: no end in the journal')
+  const { pids } = JSON.parse(readFileSync(join(root, 'jobs', jobId, 'runtime.json'), 'utf8')) as { pids: number[] }
+
+  const r = await recoverJob(jobId, opts(root))
+  assert.equal(r.status, 'done', r.error)
+  assert.ok(existsSync(r.step!))
+  assert.ok(pids.every((p) => !alive(p)), 'the dead run’s Chrome and server were cleaned up')
+  const events = readJournal(journalPath)
+  const recovered = events.find((e) => e.type === 'job.recovered')
+  assert.ok(recovered?.data.project, 'recovered from the saved project')
+  // The sketch came back with the project: after the recovery only the extrude is added.
+  const after = events.slice(events.indexOf(recovered!))
+  const adds = after.filter((e) => e.type === 'tool.called' && e.data.tool === 'reverse_feature_add')
+  assert.equal(adds.length, 1)
+  const ids = events.filter((e) => e.type === 'tool.called').map((e) => e.data.id)
+  assert.equal(new Set(ids).size, ids.length, 'call ids keep counting across the recovery')
 })

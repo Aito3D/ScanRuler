@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { appendFileSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Journal, jobState, readJournal } from '../src/journal.ts'
+
+const fresh = () => new Journal(join(mkdtempSync(join(tmpdir(), 'eitri-journal-')), 'jobs', 'j1', 'journal.jsonl'))
+
+test('appends numbered events and reads them back; a reopened journal keeps counting', () => {
+  const j = fresh()
+  j.append('job.created', { jobId: 'j1', scan: '/s.stl', units: 'mm' })
+  j.append('stage.started', { stage: 'ingest' })
+  const again = new Journal(j.path)
+  const e = again.append('stage.finished', { stage: 'ingest', ok: true })
+  assert.equal(e.seq, 3)
+  assert.deepEqual(readJournal(j.path).map((x) => x.type), ['job.created', 'stage.started', 'stage.finished'])
+})
+
+test('a torn last line from a killed process is skipped', () => {
+  const j = fresh()
+  j.append('job.created', { jobId: 'j1', scan: '/s.stl', units: 'mm' })
+  appendFileSync(j.path, '{"seq":2,"ts":"x","type":"tool.ca')
+  assert.equal(readJournal(j.path).length, 1)
+  assert.equal(new Journal(j.path).append('stage.started', { stage: 'build' }).seq, 2)
+})
+
+test('listeners see each event as it is written', () => {
+  const j = fresh()
+  const seen: string[] = []
+  const off = j.onEvent((e) => seen.push(e.type))
+  j.append('job.created', { jobId: 'j1', scan: '/s.stl', units: 'mm' })
+  off()
+  j.append('stage.started', { stage: 'ingest' })
+  assert.deepEqual(seen, ['job.created'])
+})
+
+test('job state: status, last saved project, call ids, hand-over', () => {
+  const j = fresh()
+  j.append('job.created', { jobId: 'j1', scan: '/s.stl', units: 'mm' })
+  j.append('tool.called', { id: 7, tool: 'reverse_feature_add', args: {}, by: 'agent' })
+  j.append('snapshot.created', { n: 1, afterTool: 'x', dir: '/d1', model: null, project: '/d1/p.scanruler', features: [], metrics: null })
+  j.append('snapshot.created', { n: 2, afterTool: 'y', dir: '/d2', model: null, project: null, features: [], metrics: null })
+  let s = jobState(j.events())
+  assert.equal(s.status, 'running')
+  assert.equal(s.snapshots, 2)
+  assert.deepEqual(s.lastProject, { n: 1, project: '/d1/p.scanruler' })
+  assert.equal(s.lastToolId, 7)
+  j.append('job.paused', {})
+  assert.equal(jobState(j.events()).status, 'paused')
+  j.append('agent.finished', { summary: 's', features: [], roundings: [] })
+  j.append('job.finished', { status: 'needs_review', step: '/a.step', project: '/a.scanruler', durationMs: 1 })
+  s = jobState(j.events())
+  assert.equal(s.status, 'needs_review')
+  assert.ok(s.finished)
+})
