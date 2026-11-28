@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Runs the modelling agent as a child process: the installed Claude Code CLI
+// (`claude -p`), or the mock agent. Both print stream-json lines; the last is
+// the result with its usage. Credentials are never read or logged here beyond
+// passing ANTHROPIC_API_KEY through in api_key mode.
+import { spawn } from 'node:child_process'
+import { createWriteStream, existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseEnv } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { AGENT_TOOL_PATTERN } from './upstream-adapter/index.ts'
+
+export type AuthMode = 'subscription' | 'api_key'
+
+export interface AgentOptions {
+  kind: 'claude' | 'mock'
+  mcpConfigPath: string
+  systemPrompt: string
+  task: string
+  /** Working folder: outside the repo, so no project CLAUDE.md is picked up. */
+  cwd: string
+  transcriptPath: string
+  auth: AuthMode
+  model?: string
+  maxTurns: number
+  timeoutMs: number
+}
+
+export interface AgentResult {
+  ok: boolean
+  exitCode: number | null
+  timedOut: boolean
+  summary: string
+  turns: number
+  model?: string
+  usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
+  costUsd?: number
+}
+
+const ENV_FILE = fileURLToPath(new URL('../.env', import.meta.url))
+
+/** The agent's environment for the auth mode. subscription: no API key, so the
+ *  CLI uses this machine's Claude Code login. api_key: the key from orchestrator/.env. */
+export function agentEnv(auth: AuthMode, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = { ...base }
+  delete env.ANTHROPIC_API_KEY
+  if (auth === 'api_key') {
+    const key = existsSync(ENV_FILE) ? parseEnv(readFileSync(ENV_FILE, 'utf8')).ANTHROPIC_API_KEY : undefined
+    if (!key) throw new Error('auth.mode api_key: ANTHROPIC_API_KEY missing from orchestrator/.env')
+    env.ANTHROPIC_API_KEY = key
+  }
+  return env
+}
+
+export function claudeArgs(o: AgentOptions): string[] {
+  return [
+    '-p', o.task,
+    '--output-format', 'stream-json', '--verbose',
+    '--system-prompt', o.systemPrompt,
+    '--mcp-config', o.mcpConfigPath, '--strict-mcp-config',
+    '--tools', '',
+    '--allowedTools', AGENT_TOOL_PATTERN,
+    '--max-turns', String(o.maxTurns),
+    '--no-session-persistence',
+    // --bare skips user hooks, plugins and CLAUDE.md but reads no OAuth login,
+    // so subscription mode limits settings to the (empty) job folder instead.
+    ...(o.auth === 'api_key' ? ['--bare'] : ['--setting-sources', 'local']),
+    ...(o.model ? ['--model', o.model] : []),
+  ]
+}
+
+export function runAgent(o: AgentOptions): Promise<AgentResult> {
+  const [command, args] =
+    o.kind === 'mock'
+      ? [process.execPath, [join(fileURLToPath(new URL('.', import.meta.url)), 'upstream-adapter/mock-agent.ts'), o.mcpConfigPath]]
+      : ['claude', claudeArgs(o)]
+  const child = spawn(command, args, { cwd: o.cwd, env: agentEnv(o.auth), stdio: ['ignore', 'pipe', 'pipe'] })
+  const transcript = createWriteStream(o.transcriptPath)
+  let last: any = null
+  let timedOut = false
+  let pending = ''
+  const onLine = (line: string) => {
+    if (!line.trim()) return
+    transcript.write(`${line}\n`)
+    try {
+      const event = JSON.parse(line)
+      if (event.type === 'result') last = event
+    } catch {
+      /* not JSON: kept in the transcript only */
+    }
+  }
+  child.stdout.on('data', (chunk: Buffer) => {
+    const lines = (pending + chunk.toString('utf8')).split('\n')
+    pending = lines.pop() ?? ''
+    lines.forEach(onLine)
+  })
+  child.stderr.on('data', (chunk: Buffer) => transcript.write(JSON.stringify({ type: 'stderr', text: chunk.toString('utf8') }) + '\n'))
+  const timer = setTimeout(() => {
+    timedOut = true
+    child.kill('SIGTERM')
+  }, o.timeoutMs)
+  return new Promise((done, fail) => {
+    child.once('error', (e) => {
+      clearTimeout(timer)
+      fail(e)
+    })
+    child.once('close', (exitCode) => {
+      clearTimeout(timer)
+      onLine(pending)
+      transcript.end()
+      done({
+        ok: exitCode === 0 && !timedOut && last?.is_error === false,
+        exitCode,
+        timedOut,
+        summary: String(last?.result ?? (timedOut ? 'Agent stopped: wall-clock limit.' : 'Agent ended without a result.')),
+        turns: Number(last?.num_turns ?? 0),
+        model: last?.model ?? (last?.modelUsage ? Object.keys(last.modelUsage)[0] : undefined),
+        usage: last?.usage ?? { input_tokens: 0, output_tokens: 0 },
+        costUsd: last?.total_cost_usd,
+      })
+    })
+  })
+}

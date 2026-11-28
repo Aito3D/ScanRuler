@@ -1,0 +1,27 @@
+{
+  "name": "eitri",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Eitri orchestrator: turns a 3D scan into a parametric STEP by driving the upstream app headless, with an agent.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "eitri": "src/cli.ts"
+  },
+  "scripts": {
+    "eitri": "node src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "puppeteer-core": "25.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "typescript": "5.9.3"
+  }
+}
