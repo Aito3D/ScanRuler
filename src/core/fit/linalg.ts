@@ -12,7 +12,6 @@ import { cross } from '../vec'
 // can take its vectors and its matrices from a single import.
 export { cross, dot } from '../vec'
 
-/** Gaussian elimination with partial pivoting; a is n×n row-major, mutated. */
 /**
  * Solve a symmetric positive-definite system by Cholesky — half the work
  * of elimination with pivoting, and the inner loops run along rows, which
@@ -53,6 +52,7 @@ export function choleskySolve(n: number, a: Float64Array, b: Float64Array, tiny 
   return x
 }
 
+/** Gaussian elimination with partial pivoting; a is n×n row-major, mutated. */
 export function solveLinear(n: number, a: Float64Array, b: Float64Array): Float64Array | null {
   let maxAbs = 0
   for (let i = 0; i < n * n; i++) maxAbs = Math.max(maxAbs, Math.abs(a[i]))

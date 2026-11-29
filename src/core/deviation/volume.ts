@@ -164,7 +164,7 @@ export interface VolumeDeviation {
 /** The coarse grid's cell is this many fine ones along each side. */
 const COARSE = 4
 /** The most cells the grid may have; past it the cell grows. */
-export const MAX_CELLS = 16_000_000
+const MAX_CELLS = 16_000_000
 /** Cells along the reference's longest side, by default. */
 const CELLS_ALONG = 250
 /** Regions under this many cells are specks: dropped. */
@@ -1247,24 +1247,39 @@ function modelInside(ref: VolumeMesh, ox: number, oy: number, oz: number, h: num
  */
 function openColumns(inside: Uint8Array, open: Uint8Array, counts: Uint32Array, list: readonly number[], nx: number, ny: number, nz: number): void {
   const columns = nx * ny
+  const says = (c: number): boolean => !open[c] && counts[c + 1] > counts[c]
+  let anySays = false
+  for (let c = 0; c < columns && !anySays; c++) anySays = says(c)
+  if (!anySays) {
+    // Nothing to go by anywhere: without this every open column would search
+    // the whole grid ring by ring (an open-top box took minutes).
+    for (const col of list) for (let k = 0; k < nz; k++) inside[col + k * columns] = 0
+    return
+  }
+  const ring: number[] = []
+  const visit = (ii: number, jj: number): void => {
+    if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) return
+    const c = ii + jj * nx
+    if (says(c)) ring.push(c)
+  }
   for (const col of list) {
     const i = col % nx, j = (col / nx) | 0
-    const ring: number[] = []
+    ring.length = 0
     for (let r = 1; ring.length === 0 && r < Math.max(nx, ny); r++) {
-      for (let dj = -r; dj <= r; dj++) {
-        for (let di = -r; di <= r; di++) {
-          if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue
-          const ii = i + di, jj = j + dj
-          if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue
-          const c = ii + jj * nx
-          if (!open[c] && counts[c + 1] > counts[c]) ring.push(c)
-        }
+      // The perimeter of the square ring only, each cell once.
+      for (let d = -r; d <= r; d++) {
+        visit(i + d, j - r)
+        visit(i + d, j + r)
+      }
+      for (let d = -r + 1; d <= r - 1; d++) {
+        visit(i - r, j + d)
+        visit(i + r, j + d)
       }
     }
     for (let k = 0; k < nz; k++) {
-      let says = 0
-      for (const c of ring) says += inside[c + k * columns]
-      if (2 * says <= ring.length) inside[col + k * columns] = 0
+      let votes = 0
+      for (const c of ring) votes += inside[c + k * columns]
+      if (2 * votes <= ring.length) inside[col + k * columns] = 0
     }
   }
 }
@@ -1281,7 +1296,8 @@ function settleSign(model: Uint8Array, nx: number, ny: number, nz: number, at: (
     if (i < 2 || j < 2 || k < 2 || i >= nx - 2 || j >= ny - 2 || k >= nz - 2) continue
     if (model[c - 2] && model[c + 2] && model[c - 2 * nx] && model[c + 2 * nx] && model[c - 2 * nxy] && model[c + 2 * nxy]) deep.push(c)
   }
-  const cells = deep.length > 0 ? deep : [...model.keys()].filter((c) => model[c])
+  let cells = deep
+  if (cells.length === 0) for (let c = 0; c < model.length; c++) if (model[c]) cells.push(c)
   if (cells.length === 0) return 1
   const step = Math.max(1, Math.floor(cells.length / 64))
   let sum = 0

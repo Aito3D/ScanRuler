@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { create } from 'zustand'
+import { setWorkerActivity } from '../core/workerRpc'
 
 export interface TaskProgress {
   text: string
@@ -26,3 +27,6 @@ export const useTaskActivity = create<TaskActivity>((set) => ({
     return { tasks }
   }),
 }))
+
+// Workers' requests show here; core/workerRpc cannot import the store.
+setWorkerActivity((id, progress) => useTaskActivity.getState().setTask(id, progress))

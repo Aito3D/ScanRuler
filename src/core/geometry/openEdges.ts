@@ -30,28 +30,58 @@ function vertexCount(indices: Uint32Array): number {
   return n
 }
 
+/** For each corner slot of `indices` (t + k), 1 when the edge from that
+ *  corner to the next is open: on one triangle alone. Edges are filed by
+ *  their lower vertex in typed arrays, not keyed in a Map, which stops at
+ *  2^24 entries — a scan past ~11 M triangles threw. */
+function openSides(indices: Uint32Array, n: number): Uint8Array {
+  const m = indices.length - (indices.length % 3)
+  const start = new Uint32Array(n + 1)
+  for (let t = 0; t < m; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const a = indices[t + k], b = indices[t + ((k + 1) % 3)]
+      if (a !== b) start[Math.min(a, b) + 1]++
+    }
+  }
+  for (let v = 0; v < n; v++) start[v + 1] += start[v]
+  const filed = new Uint32Array(start[n])
+  const fill = start.slice(0, n)
+  for (let t = 0; t < m; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const a = indices[t + k], b = indices[t + ((k + 1) % 3)]
+      if (a !== b) filed[fill[Math.min(a, b)]++] = Math.max(a, b)
+    }
+  }
+  for (let v = 0; v < n; v++) if (start[v + 1] - start[v] > 1) filed.subarray(start[v], start[v + 1]).sort()
+  const open = new Uint8Array(m)
+  for (let t = 0; t < m; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const a = indices[t + k], b = indices[t + ((k + 1) % 3)]
+      if (a === b) continue
+      const lo = Math.min(a, b), hi = Math.max(a, b)
+      // First entry not below hi, by bisection: a pole's fan can be long.
+      let l = start[lo], r = start[lo + 1]
+      while (l < r) {
+        const mid = (l + r) >>> 1
+        if (filed[mid] < hi) l = mid + 1
+        else r = mid
+      }
+      if (l + 1 >= start[lo + 1] || filed[l + 1] !== hi) open[t + k] = 1
+    }
+  }
+  return open
+}
+
 /** The gaps of a welded mesh — rims of open edges joined through their
  *  vertices — largest first, at most `maxGaps` of them. */
 export function meshGaps(positions: Float32Array | Float64Array, indices: Uint32Array, maxGaps = 3): MeshGap[] {
-  // A directed edge a→b counted; an undirected edge with one triangle on
-  // it alone is open.
-  const seen = new Map<number, number>()
   const n = Math.max(positions.length / 3, vertexCount(indices))
-  const key = edgeKey(n)
-  for (let t = 0; t + 2 < indices.length; t += 3) {
-    for (let k = 0; k < 3; k++) {
-      const a = indices[t + k]
-      const b = indices[t + ((k + 1) % 3)]
-      if (a === b) continue
-      const e = key(a, b)
-      seen.set(e, (seen.get(e) ?? 0) + 1)
-    }
-  }
+  const sides = openSides(indices, n)
   const open: [number, number][] = []
-  for (const [e, count] of seen) {
-    if (count !== 1) continue
-    const a = Math.floor(e / n)
-    open.push([a, e - a * n])
+  for (let s = 0; s < sides.length; s++) {
+    if (!sides[s]) continue
+    const a = indices[s], b = indices[s % 3 === 2 ? s - 2 : s + 1]
+    open.push(a < b ? [a, b] : [b, a])
   }
   if (open.length === 0) return []
   // Rims joined through shared vertices: union-find over the open edges'
@@ -126,17 +156,7 @@ export interface RimLoop {
  *  through it, a figure of eight. Pure topology: the vertices' places are
  *  read by the caller. */
 export function rimLoops(indices: Uint32Array): RimLoop[] {
-  const seen = new Map<number, number>()
-  const key = edgeKey(vertexCount(indices))
-  for (let t = 0; t + 2 < indices.length; t += 3) {
-    for (let k = 0; k < 3; k++) {
-      const a = indices[t + k]
-      const b = indices[t + ((k + 1) % 3)]
-      if (a === b) continue
-      const e = key(a, b)
-      seen.set(e, (seen.get(e) ?? 0) + 1)
-    }
-  }
+  const sides = openSides(indices, vertexCount(indices))
   // The open edges, each listed at both its ends.
   const edges: { a: number; b: number; tri: number; used: boolean }[] = []
   const at = new Map<number, number[]>()
@@ -144,7 +164,7 @@ export function rimLoops(indices: Uint32Array): RimLoop[] {
     for (let k = 0; k < 3; k++) {
       const a = indices[t + k]
       const b = indices[t + ((k + 1) % 3)]
-      if (a === b || seen.get(key(a, b)) !== 1) continue
+      if (!sides[t + k]) continue
       const id = edges.length
       edges.push({ a, b, tri: t / 3, used: false })
       for (const v of [a, b]) {

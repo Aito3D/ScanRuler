@@ -35,14 +35,6 @@ export function cutoffLabel(k: SigmaPreset): string {
   return k === 0 ? 'all points' : `${k} sigma cut-off`
 }
 
-/** A finished element: name plus the geometry that was measured for it. */
-export interface MeasuredElement {
-  id: number
-  name: string
-  kind: ElementKind
-  fit: FitData
-}
-
 /** A direction: unit-less, four decimals. */
 function formatVec(v: Vec3): string {
   return `(${v[0].toFixed(4)}, ${v[1].toFixed(4)}, ${v[2].toFixed(4)})`

@@ -54,6 +54,48 @@ describe('worker lifecycle', () => {
     rpc.dispose()
   })
 
+  it('starts the next request’s clock when the worker answers the one let go, not when it is let go', async () => {
+    vi.useFakeTimers()
+    try {
+      const worker = new FakeWorker()
+      const rpc = new WorkerRpc(() => worker as unknown as Worker, 'Test worker')
+      const first = expect(rpc.request({ requestId: 1 }, [], 100)).rejects.toThrow('did not answer')
+      let second: string | null = null
+      rpc.request({ requestId: 2 }, [], 100).then(() => { second = 'answered' }, () => { second = 'let go' })
+      await vi.advanceTimersByTimeAsync(100)
+      await first
+      // The worker is still on the first: 90 ms on, the second has not begun.
+      await vi.advanceTimersByTimeAsync(90)
+      worker.onmessage!({ data: { type: 'ok', requestId: 1 } })
+      // Its 100 ms run from the late answer: still waiting 90 ms later.
+      await vi.advanceTimersByTimeAsync(90)
+      expect(second).toBeNull()
+      worker.answer()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(second).toBe('answered')
+      rpc.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets the next request time out behind one the worker never answers', async () => {
+    vi.useFakeTimers()
+    try {
+      const worker = new FakeWorker()
+      const rpc = new WorkerRpc(() => worker as unknown as Worker, 'Test worker')
+      const first = expect(rpc.request({ requestId: 1 }, [], 100)).rejects.toThrow('did not answer')
+      const second = expect(rpc.request({ requestId: 2 }, [], 100)).rejects.toThrow('did not answer')
+      // 100 ms to let the first go, another 100 before the queue gives up on
+      // it, then the second's own 100.
+      await vi.advanceTimersByTimeAsync(300)
+      await Promise.all([first, second])
+      rpc.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not settle a request on progress when the worker has no custom event handler', async () => {
     const worker = new FakeWorker()
     const rpc = new WorkerRpc(() => worker as unknown as Worker, 'Test worker')

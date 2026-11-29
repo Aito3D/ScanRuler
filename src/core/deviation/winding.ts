@@ -15,7 +15,7 @@
 
 /** How far a node must be, in its radii, before it is read as its expansion
  *  instead of opened: Barill's default. */
-export const DEFAULT_BETA = 2
+const DEFAULT_BETA = 2
 /** Triangles in a leaf, at most. */
 const LEAF_SIZE = 8
 const FOUR_PI = 4 * Math.PI
@@ -279,8 +279,13 @@ export class WindingTree {
     const sum = new Float64Array(18)
     for (let i = start; i < end; i++) {
       const o3 = order3[i] * 3
-      const d = [g[o3] - cx, g[o3 + 1] - cy, g[o3 + 2] - cz]
-      for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) sum[j * 3 + k] += d[j] * an[o3 + k]
+      const dx = g[o3] - cx, dy = g[o3 + 1] - cy, dz = g[o3 + 2] - cz
+      for (let k = 0; k < 3; k++) {
+        const a = an[o3 + k]
+        sum[k] += dx * a
+        sum[3 + k] += dy * a
+        sum[6 + k] += dz * a
+      }
     }
     moment.set(sum.subarray(0, 9), id * 9)
     if (!moment2) return
@@ -288,6 +293,7 @@ export class WindingTree {
     // sum of its corners' y; times n, a·n being the half cross product.
     sum.fill(0)
     const y = new Float64Array(9)
+    const s6 = new Float64Array(6)
     for (let i = start; i < end; i++) {
       const t = keep[order3[i]]
       let sx = 0, sy = 0, sz = 0
@@ -300,13 +306,22 @@ export class WindingTree {
         sy += y[k * 3 + 1]
         sz += y[k * 3 + 2]
       }
-      const pair = (a: number, b: number, s: number, u: number) => (y[a] * y[b] + y[a + 3] * y[b + 3] + y[a + 6] * y[b + 6] + s * u) / 12
-      const s6 = [pair(0, 0, sx, sx), pair(0, 1, sx, sy), pair(0, 2, sx, sz), pair(1, 1, sy, sy), pair(1, 2, sy, sz), pair(2, 2, sz, sz)]
+      s6[0] = pair(y, 0, 0, sx, sx)
+      s6[1] = pair(y, 0, 1, sx, sy)
+      s6[2] = pair(y, 0, 2, sx, sz)
+      s6[3] = pair(y, 1, 1, sy, sy)
+      s6[4] = pair(y, 1, 2, sy, sz)
+      s6[5] = pair(y, 2, 2, sz, sz)
       const o3 = order3[i] * 3
       for (let p = 0; p < 6; p++) for (let j = 0; j < 3; j++) sum[p * 3 + j] += s6[p] * an[o3 + j]
     }
     moment2.set(sum, id * 18)
   }
+}
+
+/** One entry of a/12 (Σ yᵢyᵢᵀ + s sᵀ) for the corners' y in `y`. */
+function pair(y: Float64Array, a: number, b: number, s: number, u: number): number {
+  return (y[a] * y[b] + y[a + 3] * y[b + 3] + y[a + 6] * y[b + 6] + s * u) / 12
 }
 
 /** How many nodes a tree over `n` triangles has, split at the median until

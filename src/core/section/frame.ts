@@ -193,7 +193,7 @@ export function radialFrame(axis: { origin: Vec3; dir: Vec3 }, angleDeg: number)
 
 /** The line a plane through an axis slides along: its normal, from the
  *  point on the axis — so offset 0 is the plane through the axis. */
-export function radialCutAxis(axis: { origin: Vec3; dir: Vec3 }, angleDeg: number): CutAxis | null {
+function radialCutAxis(axis: { origin: Vec3; dir: Vec3 }, angleDeg: number): CutAxis | null {
   const f = radialFrame(axis, angleDeg)
   return f && { origin: f.origin, dir: f.normal, basisU: f.basisU }
 }

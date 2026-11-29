@@ -280,25 +280,31 @@ function cornerNormals(positions: Float32Array, indices: Uint32Array): Float32Ar
   for (let i = 0; i < indices.length; i++) round[fill[indices[i]]++] = Math.floor(i / 3)
   const crease = Math.cos((CREASE_DEG * Math.PI) / 180)
   const out = new Float32Array(indices.length * 3)
-  const unit = (t: number): [number, number, number] => {
+  // Each face's unit normal once, not a fresh array per corner and neighbour.
+  const unit = new Float64Array(face.length)
+  for (let t = 0; t < triangles; t++) {
     const l = Math.hypot(face[t * 3], face[t * 3 + 1], face[t * 3 + 2]) || 1
-    return [face[t * 3] / l, face[t * 3 + 1] / l, face[t * 3 + 2] / l]
+    unit[t * 3] = face[t * 3] / l
+    unit[t * 3 + 1] = face[t * 3 + 1] / l
+    unit[t * 3 + 2] = face[t * 3 + 2] / l
   }
   for (let t = 0; t < triangles; t++) {
-    const own = unit(t)
+    const ox = unit[t * 3], oy = unit[t * 3 + 1], oz = unit[t * 3 + 2]
     for (let k = 0; k < 3; k++) {
       const v = indices[t * 3 + k]
       let x = 0, y = 0, z = 0
       for (let j = count[v]; j < count[v + 1]; j++) {
         const o = round[j]
-        const u = unit(o)
-        if (u[0] * own[0] + u[1] * own[1] + u[2] * own[2] < crease) continue
+        if (unit[o * 3] * ox + unit[o * 3 + 1] * oy + unit[o * 3 + 2] * oz < crease) continue
         x += face[o * 3]
         y += face[o * 3 + 1]
         z += face[o * 3 + 2]
       }
       const l = Math.hypot(x, y, z) || 1
-      out.set([x / l, y / l, z / l], (t * 3 + k) * 3)
+      const w = (t * 3 + k) * 3
+      out[w] = x / l
+      out[w + 1] = y / l
+      out[w + 2] = z / l
     }
   }
   return out

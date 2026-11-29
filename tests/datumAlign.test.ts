@@ -12,7 +12,7 @@ import { alignmentPreview, type AlignDraft } from '../src/state/store'
 import { rigidCompose, rigidInvert, rigidRotationAngle } from '../src/core/deviation/rigid'
 import { orthoBasis } from '../src/core/fit/linalg'
 import { normalize } from '../src/core/vec'
-import type { CylinderFit, PlaneFit, PointFit, SphereFit, Vec3 } from '../src/core/types'
+import type { CylinderFit, PlaneFit, PointFit, SphereFit, TorusFit, Vec3 } from '../src/core/types'
 
 const NO_STATS = { sigma: 0, usedPoints: 0, regionSize: 0 }
 
@@ -54,6 +54,15 @@ describe('computeDatumAlignment', () => {
     const m = computeDatumAlignment({ fit: p, axis: 'y-' }, null, null)
     const moved = transformFit(p, m) as PlaneFit
     expect(moved.normal[1]).toBeCloseTo(-1, 9)
+    expect(moved.center[1]).toBeCloseTo(0, 9)
+  })
+
+  it('levels a torus by its axis and puts its centre on the global axis line', () => {
+    const t: TorusFit = { kind: 'torus', center: [5, 6, 7], axis: normalize(SKEWED)!, majorRadius: 20, minorRadius: 3, tubeCoverage: 90, spineCoverage: 360, ...NO_STATS }
+    const m = computeDatumAlignment({ fit: t, axis: 'z+' }, null, null)
+    const moved = transformFit(t, m) as TorusFit
+    expect(moved.axis[2]).toBeCloseTo(1, 9)
+    expect(moved.center[0]).toBeCloseTo(0, 9)
     expect(moved.center[1]).toBeCloseTo(0, 9)
   })
 

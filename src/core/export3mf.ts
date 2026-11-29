@@ -48,7 +48,7 @@ const RELS =
 const CORE_NS = 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02'
 const MATERIAL_NS = 'http://schemas.microsoft.com/3dmanufacturing/material/2015/02'
 
-export const escapeXml = (text: string) =>
+const escapeXml = (text: string) =>
   text.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!)
 
 /** A coordinate to a hundred-thousandth of a millimetre — far under what a

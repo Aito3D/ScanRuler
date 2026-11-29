@@ -348,3 +348,19 @@ describe('buildFlatDxf', () => {
     expect(dxf).toContain('One unit is one image pixel')
   })
 })
+
+describe('a long chain', () => {
+  it('writes a jagged chain of 120 000 points without overflowing the stack', () => {
+    // Scattered, not a regular zigzag, so the thinning splits it evenly; it
+    // keeps most points: some 200 000 groups in one entity.
+    const n = 120000
+    const points = new Float32Array(n * 2)
+    for (let i = 0; i < n; i++) {
+      points[i * 2] = i * 10
+      points[i * 2 + 1] = ((i * 7919) % 101) / 10
+    }
+    const dxf = buildFlatDxf(input({ bounds: { min: [0, 0], max: [12000, 1] }, chains: { points, offsets: new Uint32Array([0, n]) }, chainUnit: { x: 0.1, y: 0.1 }, elements: [], edgeTolerance: 0.01 }))
+    expect(dxf.split('LWPOLYLINE').length - 1).toBe(1)
+    expect(dxf.split('\n 10\n').length - 1).toBeGreaterThan(0.75 * n)
+  })
+})

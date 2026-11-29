@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useTaskActivity } from '../state/taskActivity'
+// No store imported here: this module runs inside workers too (a worker
+// that drives helper workers), and zustand has no place in their bundles.
 
 let nextWorkerId = 0
+
+/** What a request's progress looks like to the page's activity readout. */
+export interface WorkerActivity { text: string; percent: number | null }
+
+let activity: (id: string, progress: WorkerActivity | null) => void = () => {}
+
+/** Where every WorkerRpc reports its requests — the page's task activity
+ *  store registers itself (src/state/taskActivity.ts); without it nothing
+ *  is reported, as in a worker. */
+export function setWorkerActivity(sink: (id: string, progress: WorkerActivity | null) => void): void {
+  activity = sink
+}
 
 /** Request failures and worker failures are different: an ordinary error
  *  rejects one job; a dead worker must release every waiter and stay dead until
@@ -33,7 +46,7 @@ export class WorkerRpc {
         const id = typeof data.requestId === 'number' ? data.requestId : this.activeRequests.values().next().value
         if (id !== undefined && this.activeRequests.has(id)) {
           const percent = typeof data.fraction === 'number' ? data.fraction * 100 : data.percent
-          useTaskActivity.getState().setTask(this.taskId(id), {
+          activity(this.taskId(id), {
             text: data.text,
             percent: typeof percent === 'number' && Number.isFinite(percent) ? Math.round(Math.max(0, Math.min(100, percent))) : null,
           })
@@ -44,7 +57,7 @@ export class WorkerRpc {
         return
       }
       if (this.event?.(data)) return
-      if (this.activeRequests.delete(data.requestId)) useTaskActivity.getState().setTask(this.taskId(data.requestId), null)
+      if (this.activeRequests.delete(data.requestId)) activity(this.taskId(data.requestId), null)
       const entry = this.pending.get(data.requestId)
       if (!entry) return
       this.pending.delete(data.requestId)
@@ -68,7 +81,7 @@ export class WorkerRpc {
     }
     const entries = [...this.pending.values()]
     this.pending.clear()
-    for (const id of this.activeRequests) useTaskActivity.getState().setTask(this.taskId(id), null)
+    for (const id of this.activeRequests) activity(this.taskId(id), null)
     this.activeRequests.clear()
     for (const entry of entries) {
       entry.reject(new Error(message))
@@ -86,33 +99,42 @@ export class WorkerRpc {
     const id = message.requestId
     const operation = message.op ?? message.type
     const label = operation?.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ')
-    useTaskActivity.getState().setTask(this.taskId(id), { text: label ? `${this.name}: ${label}` : this.name, percent: null })
+    activity(this.taskId(id), { text: label ? `${this.name}: ${label}` : this.name, percent: null })
     this.activeRequests.add(id)
     let timer: ReturnType<typeof setTimeout> | undefined
+    /** Resolves when the worker is done with this request — its answer, its
+     *  failure — not when the caller is let go: the worker is still busy. */
+    let freed!: () => void
+    const free = new Promise<void>((resolve) => { freed = resolve })
+    let letGo!: (error: Error) => void
     const answer = new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: (value) => resolve(value as T), reject })
+      letGo = reject
+      this.pending.set(id, { resolve: (value) => { freed(); resolve(value as T) }, reject: (error) => { freed(); reject(error) } })
       try { this.worker!.postMessage(message, transfer) }
       catch (error) {
         this.pending.delete(id)
         this.activeRequests.delete(id)
-        useTaskActivity.getState().setTask(this.taskId(id), null)
+        activity(this.taskId(id), null)
+        freed()
         reject(error instanceof Error ? error : new Error(String(error)))
       }
     })
-    const settled = answer.then(() => {}, () => {})
     if (limitMs !== undefined) {
       void this.before.then(() => {
         if (!this.pending.has(id)) return
         timer = setTimeout(() => {
-          const entry = this.pending.get(id)
-          if (!entry) return
-          this.pending.delete(id)
+          if (!this.pending.has(id)) return
+          // The late answer, or the worker's failure, frees the queue and is
+          // otherwise dropped; a worker silent for another limit frees it too,
+          // so the requests behind it still time out.
+          this.pending.set(id, { resolve: freed, reject: freed })
+          setTimeout(freed, limitMs)
           const what = (message as { type?: unknown }).type
-          entry.reject(new Error(`${this.name} did not answer${typeof what === 'string' ? ` the "${what}" request` : ''} in ${limitMs / 1000} s; it was let go.`))
+          letGo(new Error(`${this.name} did not answer${typeof what === 'string' ? ` the "${what}" request` : ''} in ${limitMs / 1000} s; it was let go.`))
         }, limitMs)
       })
     }
-    this.before = Promise.all([this.before, settled]).then(() => {})
+    this.before = Promise.all([this.before, free]).then(() => {})
     return answer.finally(() => clearTimeout(timer))
   }
 
@@ -121,10 +143,4 @@ export class WorkerRpc {
     this.onFailure = null
     this.fail(`${this.name} was shut down.`)
   }
-}
-
-/** A worker's answer to the page — called inside the worker. The buffers in
- *  `transfer` are handed over rather than copied. */
-export function reply(msg: unknown, transfer: Transferable[] = []): void {
-  ;(self as unknown as Worker).postMessage(msg, transfer)
 }

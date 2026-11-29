@@ -114,11 +114,24 @@ export function maskLoops(mask: Uint8Array, g: MaskGrid, minArea = 0): MaskLoop[
       return [g.u0 + (x + 0.5) * g.cell, g.v0 + (y + 0.5) * g.cell]
     }))
   }
-  const out = loops.map((points) => ({ points, area: Math.abs(signedArea(points)) })).filter((l) => l.area >= minArea)
-  // A loop inside an odd number of others is a hole.
+  const out = loops.map((points) => ({ points, area: Math.abs(signedArea(points)), box: boxOf(points) })).filter((l) => l.area >= minArea)
+  // A loop inside an odd number of others is a hole; a loop whose box does
+  // not hold the point is not tested point by point.
+  const holds = (o: (typeof out)[number], q: Pt) => q[0] >= o.box[0] && q[0] <= o.box[2] && q[1] >= o.box[1] && q[1] <= o.box[3] && inside(q, o.points)
   return out
-    .map((l) => ({ ...l, hole: out.filter((o) => o !== l && o.area > l.area && inside(l.points[0], o.points)).length % 2 === 1 }))
+    .map(({ box: _box, ...l }) => ({ ...l, hole: out.filter((o) => o.points !== l.points && o.area > l.area && holds(o, l.points[0])).length % 2 === 1 }))
     .sort((a, b) => b.area - a.area)
+}
+
+function boxOf(p: readonly Pt[]): [number, number, number, number] {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+  for (const [x, y] of p) {
+    if (x < x0) x0 = x
+    if (x > x1) x1 = x
+    if (y < y0) y0 = y
+    if (y > y1) y1 = y
+  }
+  return [x0, y0, x1, y1]
 }
 
 function signedArea(p: readonly Pt[]): number {
@@ -299,9 +312,15 @@ export function loopShape(traced: readonly Pt[], tolerance: number, cell: number
     for (let k = kept[i]; k <= kept[j]; k++) out.push(loop[k % n])
     return out
   }
-  const us = loop.map((p) => p[0])
-  const vs = loop.map((p) => p[1])
-  const size = Math.max(Math.max(...us) - Math.min(...us), Math.max(...vs) - Math.min(...vs))
+  // A loop, not a spread: a long tracing overflows the stack.
+  let uLo = Infinity, uHi = -Infinity, vLo = Infinity, vHi = -Infinity
+  for (const [u, v] of loop) {
+    if (u < uLo) uLo = u
+    if (u > uHi) uHi = u
+    if (v < vLo) vLo = v
+    if (v > vHi) vHi = v
+  }
+  const size = Math.max(uHi - uLo, vHi - vLo)
   // A line where one holds; an arc where one holds and a line does not,
   // or where it follows the points much more closely than the line does —
   // a small round is within the tolerance of a chamfer, and is still a

@@ -462,3 +462,15 @@ describe('nice numbers are exact decimals', () => {
     expect(niceFloor(33)).toBe(30)
   })
 })
+
+describe('NominalSurface.closest with a cap', () => {
+  it('finds nothing when the nearest triangle lies past the cap, though its box lies inside it', () => {
+    // The box of the one triangle reaches (60, 60); the triangle stops at the
+    // hypotenuse x + y = 100, √201 ≈ 14.18 from the probe.
+    const s = new NominalSurface(new Float32Array([0, 0, 0, 100, 0, 0, 0, 100, 0]), new Uint32Array([0, 1, 2]))
+    const hit = emptyHit()
+    expect(s.closest(60, 60, 1, hit, 5)).toBe(false)
+    expect(s.closest(60, 60, 1, hit, 20)).toBe(true)
+    expect(Math.abs(hit.distance)).toBeCloseTo(Math.sqrt(201), 4)
+  })
+})

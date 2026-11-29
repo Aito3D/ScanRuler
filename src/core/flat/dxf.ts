@@ -228,7 +228,8 @@ export function buildFlatDxf(r: FlatDxfInput): string {
   const entity = (type: string, layer: string, rgb: number | null, body: string[]): void => {
     ents.push(group(0, type), group(5, handle()), group(330, MODEL_SPACE), group(100, 'AcDbEntity'), group(8, layer))
     if (rgb !== null) ents.push(group(420, rgb))
-    ents.push(...body)
+    // One at a time: a spread of a long polyline's groups overflows the stack.
+    for (const line of body) ents.push(line)
   }
 
   // The edges: one LWPOLYLINE per chain, thinned. A chain that ends on its

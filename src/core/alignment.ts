@@ -99,11 +99,11 @@ function axisVector(a: AxisDir): Vec3 {
 }
 
 /** The direction an element contributes as a datum: a plane or circle its
- *  normal, a line, cylinder or cone its axis. Points and spheres have none. */
+ *  normal, a line, cylinder, cone or torus its axis. Points and spheres have none. */
 function datumDirection(fit: FitData): Vec3 | null {
   if (fit.kind === 'plane') return fit.normal
   if (fit.kind === 'line') return fit.dir
-  if (fit.kind === 'cylinder' || fit.kind === 'cone') return fit.axis
+  if (fit.kind === 'cylinder' || fit.kind === 'cone' || fit.kind === 'torus') return fit.axis
   if (fit.kind === 'circle') return fit.normal
   return null
 }

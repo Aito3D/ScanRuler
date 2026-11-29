@@ -80,7 +80,7 @@ export function scaleGuide(g: FitGuide, s: number): FitGuide {
   return out
 }
 
-export function unitAxis(g: FitGuide): Vec3 | null {
+function unitAxis(g: FitGuide): Vec3 | null {
   if (!g.axis) return null
   const l = Math.hypot(g.axis[0], g.axis[1], g.axis[2])
   return l > 0 ? [g.axis[0] / l, g.axis[1] / l, g.axis[2] / l] : null
@@ -94,7 +94,7 @@ export function inBox(g: FitGuide, x: number, y: number, z: number): boolean {
 
 /** Whether a radius lies in the range — with the estimate's slack when
  *  `rough`. */
-export function radiusInRange(g: FitGuide, r: number, rough = false): boolean {
+function radiusInRange(g: FitGuide, r: number, rough = false): boolean {
   const lo = g.radius?.min
   const hi = g.radius?.max
   if (lo !== undefined && r < lo * (rough ? 1 - RADIUS_SLACK : 1)) return false
@@ -174,7 +174,7 @@ function bentAsAsked(graph: MeshGraph, patch: Uint32Array, g: FitGuide): Uint32A
 
 /** The share of `idx` whose normals face the way `side` asks, against the
  *  outward direction `outward(v)` gives (the unit radial at the vertex). */
-export function sideShare(
+function sideShare(
   graph: MeshGraph,
   idx: ArrayLike<number>,
   side: 'inside' | 'outside',

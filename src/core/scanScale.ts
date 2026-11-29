@@ -68,7 +68,7 @@ export function factorProblem(factor: number): string | null {
 }
 
 /** Why a reference cannot be used, or null when it can. */
-export function referenceProblem(r: ScaleReference): string | null {
+function referenceProblem(r: ScaleReference): string | null {
   if (!Number.isFinite(r.measured) || r.measured <= 0) return `${r.label} has no length on the scan to scale from.`
   if (!Number.isFinite(r.true) || r.true <= 0) return `${r.label} needs its true length — a positive number.`
   return null
@@ -100,7 +100,7 @@ export function combineReferences(references: readonly ScaleReference[]): Combin
   return { factor, references: weighed, spread: Math.max(0, ...weighed.map((r) => Math.abs(r.off))) }
 }
 
-export const scalePoint = (p: Vec3, s: number): Vec3 => [p[0] * s, p[1] * s, p[2] * s]
+const scalePoint = (p: Vec3, s: number): Vec3 => [p[0] * s, p[1] * s, p[2] * s]
 
 /** The same fit, `s` times the size about the frame's zero point. Directions
  *  and angles are as they were; every length — residuals included — is
@@ -209,7 +209,7 @@ export function sizeLooksOff(diagonal: number): { small: boolean; guesses: { fac
 
 /** The name Meshroom gives the textured mesh it ends with — a scan with no
  *  true size, whatever size it came out. */
-export const isMeshroomOutput = (fileName: string | null): boolean => !!fileName && /^texturedMesh\.obj$/i.test(fileName)
+const isMeshroomOutput = (fileName: string | null): boolean => !!fileName && /^texturedMesh\.obj$/i.test(fileName)
 
 /** Why a scan looks like it has no true size yet — Meshroom's output by its
  *  name, or a size no part has — with the unit mix-ups that would fit; null

@@ -171,7 +171,7 @@ export function csrDiagonal(a: CsrMatrix): Float64Array {
 }
 
 /** A CSR matrix as an operator. */
-export function csrOperator(a: CsrMatrix): LinearOperator {
+function csrOperator(a: CsrMatrix): LinearOperator {
   return { n: a.n, apply: (x, out) => csrMultiply(a, x, out), diagonal: csrDiagonal(a) }
 }
 

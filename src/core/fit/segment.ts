@@ -419,8 +419,8 @@ function curveOf(p: Float32Array, region: Uint32Array, normal: Vec3, basisU: Vec
  *  fills less of the rectangle it spans than this share, may be no face:
  *  the crown of a bead or a round grows a ring or a strip of points whose
  *  normals turn across it. */
-export const PLANE_SPREAD_DEG = 10
-export const PLANE_FILL = 0.15
+const PLANE_SPREAD_DEG = 10
+const PLANE_FILL = 0.15
 /** How many times the RMS a quadric leaves its curved part has to rise
  *  across the region for the region to count as curved. */
 const CURVED_SIGMAS = 3
@@ -1001,9 +1001,13 @@ export function segmentPlanes(g: MeshGraph, opts: SegmentOptions): Segmentation 
     const own = owner[v]
     if (own === 0) continue
     const end = adjOffsets[v + 1]
-    for (let e = adjOffsets[v]; e < end; e++) {
+    outer: for (let e = adjOffsets[v]; e < end; e++) {
       const w = adjList[e]
-      if (w > v && owner[w] !== 0 && owner[w] !== own) meet(own, owner[w])
+      if (!(w > v && owner[w] !== 0 && owner[w] !== own)) continue
+      // The list names a neighbour once per triangle on the edge: count the
+      // edge once.
+      for (let f = adjOffsets[v]; f < e; f++) if (adjList[f] === w) continue outer
+      meet(own, owner[w])
     }
   }
 
@@ -1092,7 +1096,7 @@ const CYLINDER_STEPS = 12
  *  CURVED_PLANE_OVER × what its quadric leaves, and the quadric rises across
  *  it by CURVED_SAGITTA_OVER × that — not noise, nor relief no quadric
  *  follows. */
-export function isCurved(r: Pick<SegmentedPlane, 'sigma' | 'curve'>): boolean {
+function isCurved(r: Pick<SegmentedPlane, 'sigma' | 'curve'>): boolean {
   return !!r.curve && r.sigma >= CURVED_PLANE_OVER * r.curve.sigma && r.curve.sagitta >= CURVED_SAGITTA_OVER * r.curve.sigma
 }
 

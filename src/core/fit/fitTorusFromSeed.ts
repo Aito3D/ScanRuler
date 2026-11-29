@@ -43,7 +43,7 @@ function output(g: MeshGraph, t: Torus, fin: { sigma: number; span: number; min:
  *  bowed panel is a torus whose spine lies well outside the part (R592 on a
  *  part whose diagonal is a fraction of that), while past a few diagonals a
  *  patch curves too little the long way for R to mean anything. */
-export const TORUS_MAX_R_DIAGS = 5
+const TORUS_MAX_R_DIAGS = 5
 
 /** Why a torus is not taken for a scanned round, or null when it may be:
  *  one whose tube is wider than its spine is a spindle, whose two sheets

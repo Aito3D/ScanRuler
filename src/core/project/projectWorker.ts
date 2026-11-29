@@ -4,7 +4,7 @@
 
 import { packProject, unpackProject, type ArchiveFile } from './archive'
 import type { ProjectManifest } from './manifest'
-import { reply } from '../workerRpc'
+import { reply } from '../workerReply'
 
 export type ProjectWorkerRequest =
   | { type: 'pack'; requestId: number; manifest: ProjectManifest; members: ArchiveFile[] }

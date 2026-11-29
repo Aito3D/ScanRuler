@@ -26,7 +26,7 @@ export interface ChainSummary {
 export const chainTotal = (chains: EdgeChains): number => Math.max(0, chains.offsets.length - 1)
 
 /** Chain `c`'s point indices, [from, to). */
-export const chainSpan = (chains: EdgeChains, c: number): [number, number] => [chains.offsets[c], chains.offsets[c + 1]]
+const chainSpan = (chains: EdgeChains, c: number): [number, number] => [chains.offsets[c], chains.offsets[c + 1]]
 
 /** Chain `c` in numbers. A chain closes when its ends meet within
  *  `closeGap` chain units — two pixels for a traced loop on an image,

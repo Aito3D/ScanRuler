@@ -39,7 +39,7 @@ const MAX_PEEL_RINGS = 6
 
 /** Collect up to `limit` vertices connected to the seeds — no membership
  *  criterion, plain surface BFS. Used to gather the RANSAC patch. */
-export function collectPatch(g: MeshGraph, seeds: ArrayLike<number>, limit: number): Uint32Array {
+function collectPatch(g: MeshGraph, seeds: ArrayLike<number>, limit: number): Uint32Array {
   const { stamp, gen } = acquireStamps(g, g.vertexCount)
   const queue: number[] = []
   for (let i = 0; i < seeds.length; i++) {
@@ -74,7 +74,7 @@ const SEED_PATCHES = [1500, 6000, 24000]
  *  started from, standing alone. Seeds joined to one another (a click's
  *  triangle) go together, and stay while one of them meets a vertex of the
  *  region that is no seed. */
-export function strandedSeeds(g: MeshGraph, region: Uint32Array, seeds: ArrayLike<number>): Set<number> {
+function strandedSeeds(g: MeshGraph, region: Uint32Array, seeds: ArrayLike<number>): Set<number> {
   const { stamp, gen } = acquireStamps(g, g.vertexCount)
   for (let i = 0; i < region.length; i++) stamp[region[i]] = gen
   const isSeed = new Set<number>()

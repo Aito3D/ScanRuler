@@ -24,10 +24,12 @@ export interface ScanSpot {
 /** The vertex nearest `p` among the first `vertexCount` of `positions`, by a
  *  pass over all of them — a few milliseconds on a scan of a million points,
  *  and asked once per command. */
-export function nearestVertex(positions: Float32Array, vertexCount: number, p: Vec3): { vertex: number; distance: number } {
+export function nearestVertex(positions: Float32Array, vertexCount: number, p: Vec3, adjOffsets?: Uint32Array): { vertex: number; distance: number } {
   let best = -1
   let bestD2 = Infinity
   for (let v = 0; v < vertexCount; v++) {
+    // With the adjacency given, a vertex no triangle uses is passed over.
+    if (adjOffsets && adjOffsets[v + 1] === adjOffsets[v]) continue
     const dx = positions[v * 3] - p[0]
     const dy = positions[v * 3 + 1] - p[1]
     const dz = positions[v * 3 + 2] - p[2]
@@ -63,7 +65,7 @@ export function scanSpot(graph: MeshGraph, at: { vertex: number } | { point: Vec
     }
   } else {
     if (!at.point.every(Number.isFinite)) throw new Error('The point is not three finite numbers.')
-    const hit = nearestVertex(graph.positions, graph.vertexCount, at.point)
+    const hit = nearestVertex(graph.positions, graph.vertexCount, at.point, graph.adjOffsets)
     vertex = hit.vertex
     distance = hit.distance
   }

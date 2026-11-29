@@ -53,7 +53,7 @@ export function firstHits(bvh: MeshBVH, grid: RayGrid): Float32Array {
  *  (scan vertex numbers, NO_CORNER for none) and the hit's weight on each
  *  — what a value kept per vertex, the deviation say, is read at the hit
  *  by: Σ weight·value over the three. */
-export const NO_CORNER = 0xffffffff
+const NO_CORNER = 0xffffffff
 
 export function firstHitsAt(bvh: MeshBVH, positions: Float32Array, grid: RayGrid): { values: Float32Array; corners: Uint32Array; weights: Float32Array } {
   const { origin: o, dir, u, v, cell, cols, rows, far } = grid
@@ -291,7 +291,7 @@ export interface Tessellation {
 const CAD_FLAT_SHARE = 0.5
 /** And it is sparse where its vertices lie further apart than this share
  *  of the part's diagonal: 0.5 mm on a 75 mm part. */
-export const SPARSE_SPACING = 1 / 150
+const SPARSE_SPACING = 1 / 150
 
 /** The edge length a sparse tessellation is best densified to: about a
  *  hundredth of the part's diagonal, on a round number (0.5, 1, 2 …). */

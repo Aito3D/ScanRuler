@@ -111,6 +111,18 @@ describe('the deviation as volumes', () => {
     expect(volumeDeviation({ reference: part, scan: part, toReference: identityRigid(), tolerance: 0.1, cell: 0.25 }).referenceOpen).toBeNull()
   })
 
+  it('reads an open-top reference, where no closed column has material, as empty and quickly', () => {
+    // Every column over the bottom goes in and never out; none beside it says
+    // inside. Searching the grid ring by ring for one took seconds per pass.
+    const t0 = performance.now()
+    const v = volumeDeviation({ reference: box([0, 0, 0], [20, 20, 20], 1, [5]), scan: part, toReference: identityRigid(), tolerance: 0.1, cell: 0.2 })
+    expect(performance.now() - t0).toBeLessThan(5000)
+    expect(v.referenceOpen!.columns).toBe(100 * 100)
+    expect(v.modelVolume).toBe(0)
+    const closed = volumeDeviation({ reference: part, scan: part, toReference: identityRigid(), tolerance: 0.1, cell: 0.2 })
+    expect(closed.modelVolume).toBeCloseTo(8000, 0)
+  })
+
   it('reads a scan open at the bottom as unsure there, and clean with the patch', () => {
     const open = box([0, 0, 0], [20, 20, 20], 1, [4])
     const bare = volumeDeviation({ reference: part, scan: open, farPatch: false, toReference: identityRigid(), tolerance: 0.1, cell: 0.25 })

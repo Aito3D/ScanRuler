@@ -77,7 +77,7 @@ export interface RepeatResult {
 }
 
 /** Under this score no repeat is taken. */
-export const REPEAT_MIN_SCORE = 0.5
+const REPEAT_MIN_SCORE = 0.5
 /** A count is taken over a larger one only when that one scores below
  *  this share of the best. */
 const NEAR_BEST = 0.85

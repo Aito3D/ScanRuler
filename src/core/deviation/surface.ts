@@ -328,7 +328,9 @@ export class NominalSurface {
   closest(x: number, y: number, z: number, out: ClosestHit, maxDistance = Infinity): boolean {
     this.probe.set(x, y, z)
     const hit = this.bvh.closestPointToPoint(this.probe, this.target, 0, maxDistance)
-    if (!hit) return false
+    // three-mesh-bvh prunes boxes past maxDistance but keeps the nearest
+    // triangle of a box inside it even when that triangle lies farther.
+    if (!hit || hit.distance > maxDistance) return false
     this.fillHit(x, y, z, hit.faceIndex, out)
     return true
   }

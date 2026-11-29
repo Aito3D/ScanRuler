@@ -34,6 +34,7 @@ import {
   len,
   normalize,
   paramOnLine,
+  rotateAbout,
   scale,
   sub,
 } from './vec'
@@ -158,19 +159,6 @@ const WEAK_ARC_DEG = 90
 const lengthIn = (units: DisplayUnits) => (v: number): string => fmtLen(v, units, 3)
 const deg = (v: number): string => `${v.toFixed(3)}°`
 const invalid = (label: string, why: string): DimensionValue => ({ label, invalid: why })
-
-/** Rodrigues: `v` turned by `angle` about the unit axis `k`. */
-function rotate(v: Vec3, k: Vec3, angle: number): Vec3 {
-  const c = Math.cos(angle)
-  const s = Math.sin(angle)
-  const kv = cross(k, v)
-  const kd = dot(k, v) * (1 - c)
-  return [
-    v[0] * c + kv[0] * s + k[0] * kd,
-    v[1] * c + kv[1] * s + k[1] * kd,
-    v[2] * c + kv[2] * s + k[2] * kd,
-  ]
-}
 
 /** The spread of a point set along a direction: max minus min projection. */
 function extentAlong(points: Float32Array, u: Vec3): number {
@@ -315,7 +303,7 @@ function orientation(
   // an axis parallel to a plane is perpendicular to the plane's normal.
   const rho = (feature.kind === datum.kind ? folded : 90 - folded) * DEG
   const hinge = normalize(cross(datum.dir, f)) ?? orthoBasis(datum.dir)[0]
-  const ideal = rotate(datum.dir, hinge, rho)
+  const ideal = rotateAbout(datum.dir, hinge, rho)
   // A plane spreads across its zone along the ideal normal; an axis across
   // the planes that contain the ideal line, so at right angles to it within
   // the plane it is tilted in.

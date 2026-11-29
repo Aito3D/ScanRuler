@@ -57,6 +57,19 @@ export function paramOnLine(point: Vec3, origin: Vec3, dir: Vec3): number {
   return dot(sub(point, origin), dir)
 }
 
+/** Rodrigues: `v` turned by `angle` about the unit axis `k`. */
+export function rotateAbout(v: Vec3, k: Vec3, angle: number): Vec3 {
+  const c = Math.cos(angle)
+  const s = Math.sin(angle)
+  const kv = cross(k, v)
+  const kd = dot(k, v) * (1 - c)
+  return [
+    v[0] * c + kv[0] * s + k[0] * kd,
+    v[1] * c + kv[1] * s + k[1] * kd,
+    v[2] * c + kv[2] * s + k[2] * kd,
+  ]
+}
+
 /** The two ends of the shortest segment between two skew lines, plus their
  *  line parameters. Parallel lines have no unique one, so the first line's
  *  anchor is used. */
@@ -70,10 +83,11 @@ export function closestBetweenLines(
   if (len(n) < 1e-9) {
     return { a: p1, b: footOnLine(p1, p2, d2), t1: 0, t2: paramOnLine(p1, p2, d2) }
   }
+  // Through n = d1 × d2 rather than 1 − (d1·d2)², which cancels to
+  // nothing for lines a hair off parallel.
   const w = sub(p2, p1)
-  const d1d2 = dot(d1, d2)
-  const det = 1 - d1d2 * d1d2
-  const t1 = (dot(w, d1) - d1d2 * dot(w, d2)) / det
-  const t2 = (d1d2 * dot(w, d1) - dot(w, d2)) / det
+  const nn = dot(n, n)
+  const t1 = dot(cross(w, d2), n) / nn
+  const t2 = dot(cross(w, d1), n) / nn
   return { a: addScaled(p1, d1, t1), b: addScaled(p2, d2, t2), t1, t2 }
 }

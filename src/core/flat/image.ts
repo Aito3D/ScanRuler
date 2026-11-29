@@ -99,7 +99,7 @@ function jpegPixelsPerMm(b: Uint8Array): PixelsPerMm | null {
  *  texture photogrammetry writes at its finest and the largest canvas
  *  Chrome reads pixels back from; a flatbed scan of a whole A4 sheet at
  *  1200 dpi is about 140 Mpx. */
-export const MAX_IMAGE_PIXELS = 16384 * 16384
+const MAX_IMAGE_PIXELS = 16384 * 16384
 
 /** Throws when the image's header declares more pixels than can safely be
  *  decoded. PNG and JPEG are read; another format, or a header that cannot

@@ -49,6 +49,33 @@ describe('open edges on a scan of millions of vertices', () => {
   })
 })
 
+describe('open edges round a pole', () => {
+  // A disc of 1000 triangles fanned round vertex 0, plus one degenerate
+  // triangle: the spokes are shared, the rim is not, the degenerate counts
+  // for nothing.
+  const N = 1000
+  const positions = new Float32Array((N + 1) * 3)
+  const idx: number[] = []
+  for (let i = 0; i < N; i++) {
+    const a = (2 * Math.PI * i) / N
+    positions.set([10 * Math.cos(a), 10 * Math.sin(a), 0], (i + 1) * 3)
+    idx.push(0, i + 1, ((i + 1) % N) + 1)
+  }
+  idx.push(5, 5, 5)
+  const indices = Uint32Array.from(idx)
+
+  it('walks the rim once, closed, and finds the one gap', () => {
+    const loops = rimLoops(indices)
+    expect(loops).toHaveLength(1)
+    expect(loops[0].closed).toBe(true)
+    expect(loops[0].vertices.length).toBe(N)
+    const gaps = meshGaps(positions, indices)
+    expect(gaps).toHaveLength(1)
+    expect(gaps[0].edges).toBe(N)
+    expect(gaps[0].length).toBeCloseTo(2 * N * 10 * Math.sin(Math.PI / N), 3)
+  })
+})
+
 describe('meshGaps', () => {
   it('finds nothing on a closed box', () => {
     const welded = weldTriangleSoup(boxMesh(40, 4))

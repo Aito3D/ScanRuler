@@ -148,3 +148,31 @@ describe('rimLoops', () => {
     expect(again[0].vertices.length).toBe(loop.vertices.length)
   })
 })
+
+describe('a long tracing', () => {
+  it('finds the 3 holes in a comb of 120 fins, one loop of some 250 000 points', () => {
+    const cols = 600, rows = 1100
+    const mask = new Uint8Array(cols * rows)
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (r < 50 || (c % 5 < 2 && c > 4 && c < cols - 5)) mask[r * cols + c] = 1
+    for (const c0 of [100, 300, 500]) for (let r = 20; r < 30; r++) for (let c = c0; c < c0 + 10; c++) mask[r * cols + c] = 0
+    const loops = maskLoops(mask, { cols, rows, cell: 0.05, u0: 0, v0: 0 }, 0)
+    expect(loops[0].points.length).toBeGreaterThan(200000)
+    expect(loops[0].hole).toBe(false)
+    expect(loops.filter((l) => l.hole)).toHaveLength(3)
+    for (const l of loops.filter((l) => l.hole)) expect(l.area).toBeCloseTo(100 * 0.05 * 0.05, 2)
+  })
+
+  it('shapes a square traced in 160 000 points as its four corners, without overflowing the stack', () => {
+    const side = 40000, h = 0.05
+    const pts: [number, number][] = []
+    for (let i = 0; i < side; i++) pts.push([i * h, 0])
+    for (let i = 0; i < side; i++) pts.push([side * h, i * h])
+    for (let i = 0; i < side; i++) pts.push([(side - i) * h, side * h])
+    for (let i = 0; i < side; i++) pts.push([0, (side - i) * h])
+    const shape = loopShape(pts, 0.1, h)
+    expect(shape.points).toHaveLength(4)
+    expect(shape.arcs).toHaveLength(0)
+    const corners = shape.points.map(([x, y]) => [Math.round(x) + 0, Math.round(y) + 0]).sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    expect(corners).toEqual([[0, 0], [0, 2000], [2000, 0], [2000, 2000]])
+  })
+})

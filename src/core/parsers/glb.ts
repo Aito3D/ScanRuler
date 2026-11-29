@@ -92,7 +92,7 @@ interface Glb {
   bin: Uint8Array | null
 }
 
-export function readGlb(bytes: Uint8Array): Glb {
+function readGlb(bytes: Uint8Array): Glb {
   if (bytes.byteLength < 20) throw new Error('Not a valid GLB file.')
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (dv.getUint32(0, true) !== MAGIC) throw new Error('Not a valid GLB file.')

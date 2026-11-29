@@ -18,6 +18,7 @@ import {
   len,
   mid,
   normalize,
+  rotateAbout,
   scale,
   sub,
 } from '../vec'
@@ -555,14 +556,6 @@ const SECTION_MAX_TILT = 5
 /** `p` dropped square onto the plane. */
 function ontoPlane(p: Vec3, pl: PlaneFit): Vec3 {
   return addScaled(p, pl.normal, -dot(sub(p, pl.center), pl.normal))
-}
-
-/** `v` turned by `angle` radians about the unit `axis`, right-handed
- *  (Rodrigues). */
-function rotateAbout(v: Vec3, axis: Vec3, angle: number): Vec3 {
-  const c = Math.cos(angle)
-  const s = Math.sin(angle)
-  return add(add(scale(v, c), scale(cross(axis, v), s)), scale(axis, dot(axis, v) * (1 - c)))
 }
 
 /** A plane containing `axis`, facing `normal`, drawn about the point on the

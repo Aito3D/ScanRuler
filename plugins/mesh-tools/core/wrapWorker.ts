@@ -6,7 +6,7 @@
 // it hands to a pool of workers of its own (wrapTileWorker.ts), one for each
 // core the machine has to spare; stopping this worker stops them too.
 
-import { reply } from '../../../src/core/workerRpc'
+import { reply } from '../../../src/core/workerReply'
 import { loadSimplifier } from './reduce'
 import { WrapMemo, wrapMesh, type WrapResult, type WrapSettings } from './wrap'
 import { workerPool, type JobWorker, type WrapRunner } from './wrapJobs'

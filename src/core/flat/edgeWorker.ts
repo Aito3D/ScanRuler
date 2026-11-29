@@ -5,7 +5,7 @@
 // buffers travel by transfer in both directions.
 
 import { detectEdges, type EdgeOptions } from './edges'
-import { reply } from '../workerRpc'
+import { reply } from '../workerReply'
 
 export interface EdgeWorkerRequest {
   requestId: number

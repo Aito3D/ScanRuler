@@ -4,7 +4,7 @@
 // is loaded from the same wasm file as the main one.
 
 import wasmUrl from 'occt-wasm/dist/occt-wasm.wasm?url'
-import { reply } from '../../../src/core/workerRpc'
+import { reply } from '../../../src/core/workerReply'
 import { createHelperService, type HelperRequest } from './reHelper'
 
 // What it is at told as it goes, between the answers (reEvents.ts).
