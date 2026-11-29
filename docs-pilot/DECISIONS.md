@@ -225,3 +225,29 @@ and `upstream-main` branch (created from `upstream/main` at `58d6567`).
   to tune on real parts.
 - Bug found by the queue test: validation results are cached by folder, and a
   job's second run reused the first's deviation map. Folders now carry the run.
+
+## 2026-11-29: Phase 7
+
+- **The contract lives in the adapter folder** (`upstream-adapter/contract.ts`):
+  tools with the parameters Eitri passes, answer fields it reads, the guides the
+  prompt names, and the tools refused to the agent (a renamed blocked tool would
+  otherwise quietly become callable). Checked on a live tab, not against
+  `mcp/src/commands.json`, which lacks the plugins' tools.
+- **`sync:check` is `npm --prefix orchestrator run sync:check`**, not a root
+  `npm run sync:check`: the root `package.json` is upstream's and stays untouched.
+- **It checks the current checkout** (after merging `upstream-main`), so what is
+  tested is what will run. Reverting a bad merge is `git merge --abort` or a reset
+  of the work branch; Eitri's files are never in conflict.
+- **The regression set runs in a temporary root** (its jobs stay out of `jobs/`),
+  with the mock agent by default: it costs nothing and checks the pipeline;
+  `--agent claude` checks modelling quality. Expectations per fixture in
+  `fixtures/expectations.json`; the synthetic parts have theirs in code.
+- **Metrics**: one JSON line per run in `jobs/metrics.jsonl`, from the run's own
+  journal events.
+- **Pin**: `orchestrator/upstream.lock.json`, written by `eitri sync-pin` from the
+  upstream commit the work branch holds (merge-base with `upstream-main`).
+- Mistake made while building this: `eitri regress` first inherited `run`'s
+  default agent (claude) and ran the real agent on the three fixtures (about
+  $3.60 API-equivalent). It now defaults to the mock; the real agent needs
+  `--agent claude`. That run, kept as a first real baseline: block, stepped shaft
+  and plate all `done` with criteria met, 9–14 turns, 54–70 s, $1.13–1.29 each.

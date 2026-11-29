@@ -35,3 +35,20 @@ test('batched tool names are read from a list or a JSON string', () => {
   assert.deepEqual(batchedTools({ calls: 'not json' }), [])
   assert.deepEqual(batchedTools({}), [])
 })
+
+test('the contract names what moved: a parameter gone, a blocked tool renamed', async () => {
+  const { checkTools, TOOLS_USED, BLOCKED_MUST_EXIST } = await import('../src/upstream-adapter/contract.ts')
+  const full = [...new Set([...Object.keys(TOOLS_USED), ...BLOCKED_MUST_EXIST])].map((name) => ({
+    name,
+    inputSchema: { type: 'object' as const, properties: Object.fromEntries((TOOLS_USED[name] ?? []).map((p) => [p, {}])) },
+  }))
+  assert.ok(checkTools(full).filter((i) => i.item !== 'agent tool set').every((i) => i.ok))
+  const moved = full
+    .filter((t) => t.name !== 'session_reset')
+    .map((t) => (t.name === 'reverse_body_review' ? { ...t, inputSchema: { type: 'object' as const, properties: { tolerance: {} } } } : t))
+  const broken = checkTools(moved).filter((i) => !i.ok && i.item !== 'agent tool set')
+  assert.deepEqual(
+    broken.map((b) => `${b.item}: ${b.detail}`),
+    ['tool reverse_body_review: parameters gone: picture', 'blocked session_reset: renamed or gone: the agent block no longer applies to it'],
+  )
+})

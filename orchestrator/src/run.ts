@@ -15,6 +15,7 @@ import { parsePlan, planFromGraph } from './core/plan.ts'
 import { numericCorrection } from './correct.ts'
 import { writeReport } from './report.ts'
 import { validate } from './validate.ts'
+import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
 import { Journal, applyEvent, jobState, type JournalEvent } from './journal.ts'
 import type { Criteria, Plan, RunMode } from '../../shared/src/journal.ts'
@@ -143,6 +144,11 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     throw e
   })
   writeFileSync(join(jobDir, 'runtime.json'), JSON.stringify({ pid: process.pid, pids: up.pids() }))
+  const appVersion = (await up.call('session_state').catch(() => null))?.app?.version ?? null
+  const pin = readPin()
+  if (pin && appVersion && pin.appVersion !== appVersion) {
+    journal.append('progress.reported', { message: `upstream ${appVersion} is not the pinned ${pin.appVersion}: run npm --prefix orchestrator run sync:check` })
+  }
   let proxy: Awaited<ReturnType<typeof startProxy>> | undefined
   const cfg = o.config ?? loadConfig()
   const criteria = (): Criteria => {
@@ -360,6 +366,11 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     stopInbox()
     await proxy?.close()
     await up.close()
+    try {
+      appendMetrics(o.root ?? REPO, runMetrics(journal.events(), before.at(-1)?.seq ?? 0, { jobId, scan, agent: o.agent, profile: profileName(), status: result.status, durationMs: Date.now() - started, appVersion }))
+    } catch (e) {
+      log(`metrics not written: ${e instanceof Error ? e.message : e}`)
+    }
   }
   return result
 }

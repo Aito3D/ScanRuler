@@ -5,6 +5,8 @@
 // eitri serve [options]          the queue: scans dropped in inbox/ become jobs, one at a time; the pilot window stays up
 // eitri pilot [--pilot-port n]    the pilot window alone, over the jobs on disk
 // eitri fixtures [--dir path]     synthetic scans
+// eitri regress [--agent mock|claude] [--only name]   the end-to-end regression set
+// eitri sync-pin                  pin the upstream the checkout holds (after a green sync:check)
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { writeSyntheticFixtures } from './fixtures.ts'
@@ -12,18 +14,23 @@ import { startPilotServer, type PilotServer } from './pilot-server.ts'
 import { recoverJob, runJob, type RunOptions } from './run.ts'
 import { Queue } from './queue.ts'
 import { loadConfig } from './config.ts'
+import { regress, regressTable, saveRegress } from './regress.ts'
+import { pinUpstream } from './sync-check.ts'
 import { REPO } from './upstream-adapter/index.ts'
 
 const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [--auth subscription|api_key] [--model m] [--max-turns n] [--timeout-min n] [--root dir] [--pilot-port n] [--no-pilot]
        eitri recover <jobId> [same options]
        eitri serve [--inbox dir] [same options as run]
        eitri pilot [--root dir] [--pilot-port n]
-       eitri fixtures [--dir path]`
+       eitri fixtures [--dir path]
+       eitri regress [--agent mock|claude] [--only name]
+       eitri sync-pin`
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
-    agent: { type: 'string', default: 'claude' },
+    // Unset: claude for run, recover and serve; the mock for regress, which must cost nothing unless asked.
+    agent: { type: 'string' },
     // Unset: orchestrator/config.json (and config.local.json) decide.
     auth: { type: 'string' },
     model: { type: 'string' },
@@ -35,6 +42,7 @@ const { positionals, values } = parseArgs({
     'pilot-port': { type: 'string', default: '7420' },
     'no-pilot': { type: 'boolean', default: false },
     inbox: { type: 'string' },
+    only: { type: 'string' },
   },
 })
 const [command, target] = positionals
@@ -63,7 +71,7 @@ async function pilot(queue?: Queue): Promise<PilotServer> {
 }
 
 const runOptions = (): RunOptions => ({
-  agent: oneOf('agent', values.agent, ['claude', 'mock'] as const),
+  agent: oneOf('agent', values.agent ?? 'claude', ['claude', 'mock'] as const),
   auth: values.auth ? oneOf('auth', values.auth, ['subscription', 'api_key'] as const) : config.auth.mode,
   model: values.model,
   ...(values['max-turns'] ? { maxTurns: Number(values['max-turns']) } : {}),
@@ -73,7 +81,15 @@ const runOptions = (): RunOptions => ({
   log: (line) => console.error(`[eitri] ${line}`),
 })
 
-if (command === 'fixtures') {
+if (command === 'regress') {
+  const agent = oneOf('agent', values.agent ?? 'mock', ['claude', 'mock'] as const)
+  const results = await regress({ agent, only: values.only, config, log: (l) => console.error(`[eitri] ${l}`) })
+  console.log(regressTable(results))
+  console.log(`saved: ${saveRegress(results, agent)}`)
+  process.exit(results.every((r) => r.ok) ? 0 : 1)
+} else if (command === 'sync-pin') {
+  console.log(`pinned upstream ${pinUpstream()} in orchestrator/upstream.lock.json`)
+} else if (command === 'fixtures') {
   for (const path of writeSyntheticFixtures(values.dir)) console.log(path)
 } else if (command === 'serve') {
   const queue = new Queue({ ...runOptions(), root: values.root, inboxDir: values.inbox, config })

@@ -14,7 +14,9 @@
   "scripts": {
     "eitri": "node src/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test \"test/**/*.test.ts\"",
+    "sync:check": "node src/sync-check.ts",
+    "regress": "node src/cli.ts regress"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",

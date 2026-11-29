@@ -131,6 +131,15 @@ and cached in the job folder (`scan-mesh.bin`, `snapshots/<n>/deviation.bin`).
 `npm --prefix pilot run dev` serves the window with hot reload, proxied to a
 running pilot server (`EITRI_PILOT` to point elsewhere).
 
+## Upstream sync and regression
+
+See [docs-pilot/SYNC.md](../docs-pilot/SYNC.md). In short:
+`npm --prefix orchestrator run sync:check` after merging upstream (build,
+adapter contract, regression set, tests, what broke), then
+`npm --prefix orchestrator run eitri -- sync-pin`. `npm --prefix orchestrator run regress`
+runs the fixtures with the mock agent; add `-- --agent claude` for the real one
+(it costs tokens). Each run's metrics go to `jobs/metrics.jsonl`.
+
 ## Tests
 
 ```bash
