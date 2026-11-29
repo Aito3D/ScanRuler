@@ -122,3 +122,5 @@ a.button:hover { border-color: var(--accent); }
 .criteria td { padding: 3px 4px; border-top: 1px solid #20242a; }
 .criteria tr.bad td { color: #ffb4ab; }
 .criteria td:last-child { text-align: right; }
+.viewer-fit { position: absolute; top: 10px; right: 12px; z-index: 2; }
+.viewer-busy { top: 46px; }

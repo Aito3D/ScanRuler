@@ -71,6 +71,21 @@ export function Viewer({
   const model = useRef<THREE.Group | null>(null)
   const deviations = useRef(new Map<string, Float32Array>())
   const [scanReady, setScanReady] = useState(0)
+  /** The scan's pose the camera was last framed on: an alignment moves the scan, and the view follows it once. */
+  const framedPose = useRef<string | null>(null)
+  const frame = () => {
+    const w = world.current
+    const mesh = scan.current
+    if (!w || !mesh?.geometry.boundingSphere) return
+    const { center, radius } = mesh.geometry.boundingSphere.clone().applyMatrix4(mesh.matrix)
+    w.controls.target.copy(center)
+    w.camera.position.copy(center).add(new THREE.Vector3(1, -1.4, 0.9).normalize().multiplyScalar(radius * 3.2))
+    w.camera.near = radius / 100
+    w.camera.far = radius * 100
+    w.camera.updateProjectionMatrix()
+    w.controls.update()
+    w.render()
+  }
   const [busy, setBusy] = useState<string | null>(null)
 
   // The scene, once.
@@ -159,13 +174,8 @@ export function Viewer({
         scan.current = mesh
         w.scene.add(mesh)
         g.computeBoundingSphere()
-        const { center, radius } = g.boundingSphere!
-        w.controls.target.copy(center)
-        w.camera.position.copy(center).add(new THREE.Vector3(1, -1.4, 0.9).normalize().multiplyScalar(radius * 3.2))
-        w.camera.near = radius / 100
-        w.camera.far = radius * 100
-        w.camera.updateProjectionMatrix()
-        w.controls.update()
+        framedPose.current = null
+        frame()
         setBusy(null)
         setScanReady((n) => n + 1)
       })
@@ -225,6 +235,11 @@ export function Viewer({
     if (!mesh) return w.render()
     mesh.visible = shown.scan
     mesh.matrix.copy(poseMatrix(snapshot?.scanPose ?? null))
+    const pose = JSON.stringify(snapshot?.scanPose ?? null)
+    if (pose !== framedPose.current) {
+      framedPose.current = pose
+      frame()
+    }
     const colors = mesh.geometry.getAttribute('color') as THREE.BufferAttribute
     const paint = (d: Float32Array | null) => {
       const c = new THREE.Color()
@@ -284,6 +299,9 @@ export function Viewer({
     <div className={`viewer${onPick ? ' picking' : ''}`}>
       <div ref={host} className="viewer-canvas" />
       {busy && <div className="viewer-busy">{busy}</div>}
+      <button className="viewer-fit" onClick={frame}>
+        {t.fitView}
+      </button>
       {snapshot && !snapshot.hasModel && <div className="viewer-hint">{t.noModel}</div>}
       {shown.deviation && snapshot?.hasModel && (
         <div className="legend">

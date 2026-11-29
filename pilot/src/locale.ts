@@ -29,6 +29,7 @@ export const t = {
   } satisfies Record<Stage, string>,
 
   show: { scan: 'Scan', model: 'Modèle', deviation: 'Carte d’écarts' },
+  fitView: 'Recadrer',
   legend: (mm: string) => `écart ±${mm} mm`,
   noModel: 'Pas encore de modèle dans cet instantané.',
   deviationBusy: 'Calcul de la carte d’écarts…',
