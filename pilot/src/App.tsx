@@ -12,6 +12,40 @@ type Snap = JournalEvent<'snapshot.created'>
 
 const time = (ts: string) => new Date(ts).toLocaleTimeString('fr-FR')
 const fmt = (v: number | undefined, digits = 3) => (v === undefined ? '—' : v.toFixed(digits))
+/** 75 000 ms → "1:15", 3 725 000 → "1:02:05". */
+export const clock = (ms: number) => {
+  const t = Math.max(0, Math.floor(ms / 1000))
+  const [h, m, sec] = [Math.floor(t / 3600), Math.floor((t % 3600) / 60), t % 60]
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`
+}
+
+/** The time now, once a second, while `on`. */
+function useNow(on: boolean): number {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!on) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [on])
+  return now
+}
+
+/** How long the run has taken: ticking while it runs, its final time once it ended. */
+function Elapsed({ state }: { state: JobState }) {
+  const running = state.status === 'running' || state.status === 'paused'
+  const now = useNow(running)
+  if (!state.runStarted) return null
+  const end = state.runEnded ? Date.parse(state.runEnded) : now
+  const total = clock(end - Date.parse(state.runStarted))
+  const stage = running && state.stage && state.stageStarted ? t.stageFor(t.stage[state.stage], clock(now - Date.parse(state.stageStarted))) : null
+  return (
+    <span className="elapsed" title={t.elapsed}>
+      ⏱ {total}
+      {stage && <small> · {stage}</small>}
+    </span>
+  )
+}
+
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
 
 /** A request to the job, through the pilot server's inbox. Returns an error to show, or null. */
@@ -91,7 +125,7 @@ export function App() {
           </button>
         </nav>
         <span className={`chip chip-${state.status}`}>{t.status[state.status]}</span>
-        {state.stage && state.status === 'running' && <span className="stage">{t.stage[state.stage]}</span>}
+        <Elapsed state={state} />
         {!connected && jobId && (state.status === 'running' || state.status === 'paused') && <span className="warn">{t.disconnected}</span>}
         {jobId && <ProfilePicker jobId={jobId} state={state} />}
         {jobId && state.lastResult && (
@@ -373,6 +407,7 @@ function QueueView({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (jobId: strin
   const rows = [...jobs.filter((j) => j.position !== null).sort((a, b) => a.position! - b.position!), ...jobs.filter((j) => j.position === null)]
   const queued = rows.filter((j) => j.position !== null).length
   const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)} k` : String(n))
+  const now = useNow(jobs.some((j) => j.status === 'running' || j.status === 'paused'))
   const [paused, setPaused] = useState<string | null>(null)
   useEffect(() => {
     const load = () =>
@@ -404,6 +439,7 @@ function QueueView({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (jobId: strin
               <th>{t.queue.fitCol}</th>
               <th>{t.queue.attemptsCol}</th>
               <th>{t.queue.criteriaCol}</th>
+              <th>{t.queue.durationCol}</th>
               <th>{t.queue.usageCol}</th>
               <th>{t.queue.actionsCol}</th>
             </tr>
@@ -428,6 +464,7 @@ function QueueView({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (jobId: strin
                   <td>{j.withinPct === null ? '—' : `${j.withinPct.toFixed(1)} % ${t.within(fmt(j.tolerance ?? undefined, 2))}`}</td>
                   <td>{j.attempts}</td>
                   <td className={j.criteriaMet === false ? 'warn' : j.criteriaMet ? 'ok' : ''}>{j.criteriaMet === null ? '—' : j.criteriaMet ? `✓ ${t.met}` : `✗ ${t.notMet}`}</td>
+                  <td>{j.runStarted ? clock((j.runEnded ? Date.parse(j.runEnded) : now) - Date.parse(j.runStarted)) : '—'}</td>
                   <td>{j.tokens ? `${k(j.tokens)} · ${j.turns} ${t.turns}` : '—'}</td>
                   <td>
                     <div className="row-actions">

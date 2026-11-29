@@ -43,6 +43,8 @@ export interface JobSummary {
   /** The last final validation against the exit criteria: met, not met, or not judged yet. */
   criteriaMet: boolean | null
   profile: string | null
+  runStarted: string | null
+  runEnded: string | null
 }
 
 /** What the window may ask of the queue, when `eitri serve` runs it. */
@@ -109,6 +111,8 @@ export async function startPilotServer({
           turns: usage.reduce((n, e) => n + e.data.turn, 0),
           criteriaMet: s.lastValidation?.phase === 'final' ? s.lastValidation.met : null,
           profile: s.profile,
+          runStarted: s.runStarted,
+          runEnded: s.runEnded,
           tokens: usage.reduce((n, e) => n + e.data.usage.input_tokens + e.data.usage.output_tokens + (e.data.usage.cache_read_input_tokens ?? 0) + (e.data.usage.cache_creation_input_tokens ?? 0), 0),
         }
       })

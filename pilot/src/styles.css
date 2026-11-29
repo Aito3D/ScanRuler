@@ -124,3 +124,5 @@ a.button:hover { border-color: var(--accent); }
 .criteria td:last-child { text-align: right; }
 .viewer-fit { position: absolute; top: 10px; right: 12px; z-index: 2; }
 .viewer-busy { top: 46px; }
+.elapsed { font-variant-numeric: tabular-nums; color: var(--text); }
+.elapsed small { color: var(--muted); }

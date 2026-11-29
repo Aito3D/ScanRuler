@@ -55,6 +55,8 @@ export interface JobSummary {
   tokens: number
   criteriaMet: boolean | null
   profile: string | null
+  runStarted: string | null
+  runEnded: string | null
 }
 
 /** The jobs on disk, refreshed every few seconds. */

@@ -97,6 +97,7 @@ export const t = {
     attemptsCol: 'Passes',
     usageCol: 'Jetons',
     criteriaCol: 'Critères',
+    durationCol: 'Durée',
     actionsCol: '',
     up: 'Monter',
     down: 'Descendre',
@@ -108,6 +109,8 @@ export const t = {
   },
   noNotes: 'Aucune note.',
 
+  elapsed: 'Durée',
+  stageFor: (stage: string, time: string) => `${stage} depuis ${time}`,
   profile: 'Profil',
   report: 'Rapport',
   criteria: 'Critères de sortie',

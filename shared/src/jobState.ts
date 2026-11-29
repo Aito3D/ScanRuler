@@ -39,6 +39,10 @@ export interface JobState {
   /** The tolerance profile the job is judged by; null: the default one. */
   profile: string | null
   lastValidation: EventMap['validation.result'] | null
+  /** When the current (or last) run began and ended, and when its current stage began: ISO times. */
+  runStarted: string | null
+  runEnded: string | null
+  stageStarted: string | null
 }
 
 export const emptyJobState = (): JobState => ({
@@ -61,6 +65,9 @@ export const emptyJobState = (): JobState => ({
   endReason: null,
   profile: null,
   lastValidation: null,
+  runStarted: null,
+  runEnded: null,
+  stageStarted: null,
 })
 
 /** One event folded into the state, in place: a live reader keeps its state
@@ -87,6 +94,8 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.stopRequested = false
       break
     case 'job.started':
+      s.runStarted = e.ts
+      s.runEnded = null
       s.status = 'running'
       s.mode = e.data.mode
       s.attempts = e.data.attempt
@@ -95,6 +104,8 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.endReason = null
       break
     case 'job.recovered':
+      s.runStarted = e.ts
+      s.runEnded = null
       s.status = 'running'
       s.stopRequested = false
       break
@@ -111,16 +122,19 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       if (e.data.rid) s.rids.add(e.data.rid)
       break
     case 'job.finished':
+      s.runEnded = e.ts
       s.status = e.data.status
       s.lastResult = { step: e.data.step, project: e.data.project }
       s.endReason = e.data.reason ?? null
       break
     case 'job.failed':
+      s.runEnded = e.ts
       s.status = 'failed'
       s.endReason = e.data.error
       break
     case 'stage.started':
       s.stage = e.data.stage
+      s.stageStarted = e.ts
       break
     case 'snapshot.created':
       s.snapshots = Math.max(s.snapshots, e.data.n)
