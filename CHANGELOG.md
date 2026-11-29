@@ -7,6 +7,49 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Agent server keeps to its folders** (2026-11-29). Files a call writes
+  (exports, project saves, pictures, `saveTo`, a batch's `to`) are refused
+  in hidden or tool folders and for agents' and tools' own files, and a
+  mesh or project already at the path is no longer written over unless
+  `overwrite: true`. `$file`, a batch's `file` and `scanruler_read` read
+  only from the scan's folders or the server's own answers. An export or
+  project save still running at the answer limit answers with its job and
+  still writes the file. A batch reports `rollbackError` when its
+  checkpoint could not be taken, and `history.checkpoint` waits behind the
+  changes asked before it, so a rollback no longer undoes an unrelated
+  change. Page runs no longer wait forever.
+- **Large and open scans** (2026-11-29). Volume deviation against a
+  reference open at the top no longer takes minutes. Finding where a scan
+  is open no longer fails past about 11 million triangles. The DXF export
+  of a very long traced edge, and the outline of a very long tracing, no
+  longer fail with a stack overflow. Measurements near another surface no
+  longer pick up a face farther than the search distance, picking a point
+  no longer fails when the nearest vertex belongs to no triangle, and a
+  torus can be used as a levelling or rotation datum by its axis.
+- **App fixes** (2026-11-29). New project asks before discarding a change
+  made just before clicking it. Changing Sharp edges while a scan loads
+  takes effect once the load finishes. Stopping an agent's edge detection
+  in 2D Measure stops it. Dragging a section plane or a grip no longer
+  redraws the whole app on every move. Settings, Imprint, Units and the
+  agent warning no longer close when a press inside them ends on the
+  backdrop, take focus when they open and read as modal dialogs; the
+  volume regions under the deviation map can be framed from the keyboard.
+- **Reverse engineer fixes** (2026-11-29). Editing a feature that
+  re-points bodies above the rollback bar leaves the bar where it was. A
+  failed build no longer leaves features listed as built. An open Fit
+  Surface keeps its region when the scan is renumbered, and open extrude,
+  revolve and feature boxes follow a datum alignment. An agent's read-only
+  command during a feature edit sees the part as it stands. The kernel no
+  longer leaks shapes when an operation is refused, and lets go of a STEP
+  file's text once no Import uses it. A sketch's unmet-relation tooltip
+  gives its residual in the display units.
+- **Mesh Tools fixes** (2026-11-29). A triangle turned the wrong way is
+  reported as such (`misWound` in `mesh.inspect`), and Boolean and Hollow
+  point to Flip normals instead of Fill holes. Cancel pressed just after
+  Wrap started stops the wrap. The Stretch preview keeps up with a dragged
+  amount. Fill holes on one clicked hole no longer counts the other small
+  holes as left open. A project with an endless number in a Mesh Tools
+  edit is refused as malformed.
 - **Imported STEP parts survive a kernel restart, in Reverse engineer**
   (2026-11-28). When the CAD kernel crashed on a step and was started
   again, it lost the STEP files of every Import, and each build after that
