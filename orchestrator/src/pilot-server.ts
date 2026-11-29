@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { made, runningMeshTasks } from './mesh-worker.ts'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { jobState, readJournal, type JournalEvent } from './journal.ts'
+import { keptSnapshots } from '../../shared/src/jobState.ts'
 import { appendRequest, NOTE_TEXT_MAX, parseRequest } from './inbox.ts'
 import { SCAN_EXTENSIONS } from './queue.ts'
 import type { Pricing } from './config.ts'
@@ -148,7 +149,7 @@ export async function startPilotServer({
   }
   const summarize = (jobId: string, events: JournalEvent[]): Omit<JobSummary, 'position'> => {
     const s = jobState(events)
-    const metrics = events.filter((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && Boolean(e.data.metrics?.withinPct !== undefined)).at(-1)?.data.metrics
+    const metrics = keptSnapshots(events).filter((e) => e.data.metrics?.withinPct !== undefined).at(-1)?.data.metrics
     const usage = events.filter((e): e is JournalEvent<'usage.recorded'> => e.type === 'usage.recorded' && Boolean(e.data.total))
     return {
       jobId,

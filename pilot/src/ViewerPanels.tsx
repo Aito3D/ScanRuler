@@ -170,3 +170,52 @@ export function KeysHelp() {
     </div>
   )
 }
+
+/** The measuring tool's panel: its modes, what to click next, and the readings. */
+export function MeasurePanel({
+  mode,
+  choose,
+  hint,
+  readout,
+  clear,
+  close,
+}: {
+  mode: 'measure' | 'angle' | 'probe'
+  choose: (m: 'measure' | 'angle' | 'probe') => void
+  hint: string
+  readout: { names: string; lines: string[] } | null
+  clear: () => void
+  close: () => void
+}) {
+  return (
+    <div className="measure-panel" role="dialog" aria-label={t.tools.measureTitle}>
+      <header>
+        <strong>{t.tools.measureTitle}</strong>
+        <button className="icon-btn" onClick={close} aria-label={t.tools.clear} title={`${t.keys.esc}`}>
+          <Icon name="close" />
+        </button>
+      </header>
+      <div className="seg small" role="group">
+        {(['measure', 'angle', 'probe'] as const).map((m) => (
+          <button key={m} className={mode === m ? 'on' : ''} aria-pressed={mode === m} onClick={() => mode !== m && choose(m)} title={`${t.tools.hint[m]} (${t.tools.key[m]})`}>
+            {t.tools.name[m]}
+          </button>
+        ))}
+      </div>
+      <p className="muted small">{hint}</p>
+      {readout && (
+        <div className="measure-readout">
+          <div className="muted small">{readout.names}</div>
+          {readout.lines.map((l) => (
+            <div key={l} className="measure-line">
+              {l}
+            </div>
+          ))}
+          <button className="link" onClick={clear}>
+            {t.tools.clear}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

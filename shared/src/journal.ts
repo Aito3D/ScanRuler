@@ -134,8 +134,9 @@ export interface EventMap {
   'job.failed': { error: string; durationMs: number }
   /** The person looked at a result that needed review and found it good: the job is done. */
   'job.approved': { rid?: string }
-  /** The person took an earlier snapshot as the job's result (the agent went past the good part): its STEP and project are the result now. */
-  'job.result_chosen': { n: number; step: string; project: string; rid?: string }
+  /** The person took an earlier snapshot as the job's result (the agent went past the good part): its STEP and project
+   *  are the result now, and the snapshots after it, made before this, are gone (`dropped`, their folders deleted). */
+  'job.result_chosen': { n: number; step: string; project: string; dropped?: number[]; rid?: string }
   'stage.started': { stage: Stage }
   'stage.finished': { stage: Stage; ok: boolean; info?: Record<string, unknown> }
   /** The agent's own text between tool calls: what it is doing and why. */

@@ -168,6 +168,8 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       break
     case 'job.result_chosen':
       s.lastResult = { step: e.data.step, project: e.data.project }
+      // A run recovered from here starts from the snapshot chosen, not one dropped after it.
+      s.lastProject = { n: e.data.n, project: e.data.project }
       s.chosenSnapshot = e.data.n
       if (e.data.rid) s.rids.add(e.data.rid)
       break
@@ -225,3 +227,16 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
 /** The job as the journal tells it. A job with no end event is `running`
  *  (or `paused`): if its process is gone, it needs recovering. */
 export const jobState = (events: JournalEvent[]): JobState => events.reduce(applyEvent, emptyJobState())
+
+/** The snapshots still in the history: one taken as the result drops those after it that were made before the choice. */
+export function keptSnapshots(events: JournalEvent[]): JournalEvent<'snapshot.created'>[] {
+  const kept: JournalEvent<'snapshot.created'>[] = []
+  // From the end: each choice cuts the snapshots before it with a higher number, the lowest cut so far applying further back.
+  let cut = Infinity
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (e.type === 'job.result_chosen') cut = Math.min(cut, (e as JournalEvent<'job.result_chosen'>).data.n)
+    else if (e.type === 'snapshot.created' && (e as JournalEvent<'snapshot.created'>).data.n <= cut) kept.push(e as JournalEvent<'snapshot.created'>)
+  }
+  return kept.reverse()
+}

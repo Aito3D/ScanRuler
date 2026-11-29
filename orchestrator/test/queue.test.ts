@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { Queue, queueOrder, settledFiles } from '../src/queue.ts'
 import { loadConfig } from '../src/config.ts'
 import { Journal, readJournal } from '../src/journal.ts'
-import { jobState } from '../../shared/src/jobState.ts'
+import { jobState, keptSnapshots } from '../../shared/src/jobState.ts'
 import { emptyJobState, type JobState } from '../src/journal.ts'
 
 const job = (jobId: string, status: JobState['status']) => ({ jobId, state: { ...emptyJobState(), status } })
@@ -73,6 +73,10 @@ test('an earlier snapshot with its STEP and project becomes the result of an end
   journal.append('job.started', { mode: 'fresh', attempt: 1 })
   snap(1, file('s1.step'), file('p1.scanruler'))
   snap(2, file('s2.step'), null)
+  // A later snapshot with its own folder in the job: dropped by the choice, its folder deleted.
+  const later = join(root, 'jobs', id, 'snapshots', '3')
+  mkdirSync(later, { recursive: true })
+  journal.append('snapshot.created', { n: 3, afterTool: 'x', dir: later, model: null, step: null, project: null, features: null, metrics: null, scanPose: null })
   assert.throws(() => q.choose(id, 1), /running: stop it first/)
   journal.append('job.finished', { status: 'needs_review', step: 'last.step', project: 'last.scanruler', durationMs: 1, reason: 'stopped by the person' })
   assert.throws(() => q.choose(id, 2), /no STEP and project/)
@@ -80,4 +84,10 @@ test('an earlier snapshot with its STEP and project becomes the result of an end
   q.choose(id, 1, 'choose-rid-1')
   const s = jobState(journal.events())
   assert.deepEqual([s.status, s.endReason, s.chosenSnapshot, s.lastResult, s.rids.has('choose-rid-1')], ['done', 'approved', 1, { step: join(root, 's1.step'), project: join(root, 'p1.scanruler') }, true])
+  assert.deepEqual(keptSnapshots(journal.events()).map((e) => e.data.n), [1], 'the later snapshots leave the history')
+  assert.ok(!existsSync(later), 'and their folders go')
+  assert.ok(existsSync(join(root, 's2.step')), 'a file outside the job’s snapshots is never deleted')
+  // A pass after the choice adds snapshots that stay, past a cut made before them.
+  snap(4, null, null)
+  assert.deepEqual(keptSnapshots(journal.events()).map((e) => e.data.n), [1, 4])
 })

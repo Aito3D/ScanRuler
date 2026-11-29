@@ -246,7 +246,7 @@ export function Timeline({
           <div className="muted small">{t.snapshot(menuSnap.data.n, last)}</div>
           {menu.confirm ? (
             <>
-              <p className="small">{t.chooseResult.confirmText(menuSnap.data.n)}</p>
+              <p className="small">{t.chooseResult.confirmText(menuSnap.data.n, snaps.filter((x) => x.data.n > menuSnap.data.n).length)}</p>
               <div className="row">
                 <button className="good" role="menuitem" onClick={takeIt}>
                   {t.chooseResult.confirm}

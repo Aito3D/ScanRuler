@@ -15,12 +15,12 @@ import { t } from './locale.ts'
 import { applyLighting, applyLook, DEFAULT_LOOK, STYLES, type Look } from './look.ts'
 import { angleAt, readOne, relate, type Geo, type Measured, type Reading, type Vec } from './measure.ts'
 import { changeColor, deviationColor, disposeTree, findHotspots, GREY, loadScan, meshStep, niceStep, QUIET } from './scene.ts'
-import { litEdge, litFace, modelGroup, originGroup, pinsGroup } from './layers.ts'
+import { litFace, modelGroup, originGroup, pinsGroup, thickEdge } from './layers.ts'
 import { sectionSegments } from './section.ts'
 import { SectionProfile, type Profile } from './SectionProfile.tsx'
 import { typing, useSaved } from './util.ts'
-import { KeysHelp, Legend, LookMenu, SectionBar, type Clip } from './ViewerPanels.tsx'
-import { createWorld, type Click, type CompareMode, type World } from './world.ts'
+import { KeysHelp, Legend, LookMenu, MeasurePanel, SectionBar, type Clip } from './ViewerPanels.tsx'
+import { createWorld, type Cast, type Click, type CompareMode, type World } from './world.ts'
 
 export type { CompareMode }
 
@@ -86,6 +86,8 @@ const VIEWS = [
 /** How near an edge, in screen pixels, a click picks the edge rather than the face under it. */
 const EDGE_PICK_PX = 6
 const PICK_COLOR = '#5bd0ff'
+/** What the model tool would pick under the pointer, lit before the click. */
+const HOVER_COLOR = '#ffe27a'
 
 /** The model's faces and edges as its STEP gives them, for measuring: per triangle and per edge segment, which. */
 interface Features {
@@ -106,9 +108,13 @@ interface FeaturePick {
   geo: Geo
   at: Vec
   lit: { kind: 'face' | 'edge'; index: number } | null
+  /** A point on the scan, drawn in its picture (the model's picks only in the model's). */
+  onScan?: boolean
 }
 
-type Tool = 'none' | 'distance' | 'angle' | 'probe' | 'feature'
+/** The measuring tool's modes: points and the model's faces and edges, an angle at three points, a probe. */
+export type MeasureMode = 'measure' | 'angle' | 'probe'
+type Tool = 'none' | MeasureMode
 
 const poseMatrix = (p: ViewSnapshot['scanPose']) =>
   p ? new THREE.Matrix4().set(p.r[0], p.r[1], p.r[2], p.t[0], p.r[3], p.r[4], p.r[5], p.t[1], p.r[6], p.r[7], p.r[8], p.t[2], 0, 0, 0, 1) : new THREE.Matrix4()
@@ -150,6 +156,13 @@ function sayReading(r: Reading): string {
     case 'normal':
       return `${t.tools.reading.normal} (${r.n.map((v) => v.toFixed(3)).join(', ')})`
   }
+}
+/** The readings as lines: a distance with its axis steps reads as one, as the distance tool always said it. */
+function sayReadings(rs: Reading[]): string[] {
+  const d = rs.find((r) => r.kind === 'distance')
+  const delta = rs.find((r) => r.kind === 'delta')
+  if (d?.kind !== 'distance' || delta?.kind !== 'delta') return rs.map(sayReading)
+  return [t.tools.distanceLabel(mm(d.value), mm(delta.d[0]), mm(delta.d[1]), mm(delta.d[2])), ...rs.filter((r) => r !== d && r !== delta).map(sayReading)]
 }
 const geoName = (g: Geo) => t.tools.geo[g.kind === 'circle' && !g.full ? 'arc' : g.kind]
 
@@ -313,6 +326,7 @@ export function Viewer({
   const [points, setPoints] = useState<THREE.Vector3[]>([])
   const [probe, setProbe] = useState<{ point: THREE.Vector3; d: number | null; on: 'scan' | 'model' } | null>(null)
   const [picks, setPicks] = useState<FeaturePick[]>([])
+  const [hoverLit, setHoverLit] = useState<FeaturePick['lit']>(null)
   /** The distance or angle points were picked in the model's picture of two: their label goes there. */
   const [pointsOnModel, setPointsOnModel] = useState(false)
   const snapshotN = useRef<number | null>(null)
@@ -321,6 +335,21 @@ export function Viewer({
   /** The snapshots whose model and whose colours are on show now: while either is not the one picked, it is loading. */
   const [modelOf, setModelOf] = useState<number | null>(null)
   const [paintOf, setPaintOf] = useState<number | null>(null)
+
+  /** A hit the section has not cut away. */
+  const clipped = (h: THREE.Intersection) => !clipOn.current || world.current!.clipPlane.distanceToPoint(h.point) >= 0
+
+  // The pointer over the model, with its tool on: the face or edge a click would pick lights up.
+  const hover = useRef<(c: Cast | null) => void>(() => {})
+  hover.current = (c) => {
+    let lit: FeaturePick['lit'] = null
+    const solid = model.current?.getObjectByName('solid') as THREE.Mesh | undefined
+    if (c && toolRef.current === 'measure' && c.side !== 'scan' && solid && model.current?.visible) {
+      c.ray.firstHitOnly = !clipOn.current
+      lit = featureAt(c.ray, c.perPixel, solid)?.lit ?? null
+    }
+    setHoverLit((was) => (was?.kind === lit?.kind && was?.index === lit?.index ? was : lit))
+  }
 
   // A click that did not move the view: a note's place, a point to measure, or a face or edge of the model.
   const click = useRef<(c: Click) => void>(() => {})
@@ -333,7 +362,6 @@ export function Viewer({
     const solid = model.current?.getObjectByName('solid') as THREE.Mesh | undefined
     // Only the nearest hit is used, unless the section may have cut it away.
     ray.firstHitOnly = !clipOn.current
-    const clipped = (h: THREE.Intersection) => !clipOn.current || world.current!.clipPlane.distanceToPoint(h.point) >= 0
     // Measuring and right clicks: on what is shown there, scan or model.
     const targets: THREE.Mesh[] =
       side === 'scan' ? [mesh] : side === 'model' && solid ? [solid] : [mesh.visible ? mesh : null, solid?.visible || (solid && model.current?.visible && !mesh.visible) ? solid : null].filter((o): o is THREE.Mesh => Boolean(o))
@@ -354,19 +382,18 @@ export function Viewer({
       pick.current([q.x, q.y, q.z], [hit.face.normal.x, hit.face.normal.y, hit.face.normal.z])
       return
     }
-    if (toolRef.current === 'feature') {
-      // The model's own faces and edges, whatever the scan over them shows.
-      if (side === 'scan' || !solid || !model.current?.visible) return
-      const f = featureAt(ray, perPixel, solid, clipped)
-      if (f) setPicks((p) => (p.length >= 2 ? [f] : [...p, f]))
-      return
-    }
     // Measuring, in the model's frame.
     const hit = ray.intersectObjects(targets, false).filter(clipped)[0]
     if (!hit) return
+    if (toolRef.current === 'measure') {
+      // What was hit first: the model's own face or edge there, or a point on the scan.
+      const at = hit.point.toArray() as Vec
+      const f = hit.object === solid ? featureAt(ray, perPixel, solid) : { geo: { kind: 'point', p: at } as Geo, at, lit: null, onScan: true }
+      if (f) setPicks((p) => (p.length >= 2 ? [f] : [...p, f]))
+      return
+    }
     setPointsOnModel(side === 'model')
-    if (toolRef.current === 'distance') setPoints((m) => (m.length >= 2 ? [hit.point.clone()] : [...m, hit.point.clone()]))
-    else if (toolRef.current === 'angle') setPoints((m) => (m.length >= 3 ? [hit.point.clone()] : [...m, hit.point.clone()]))
+    if (toolRef.current === 'angle') setPoints((m) => (m.length >= 3 ? [hit.point.clone()] : [...m, hit.point.clone()]))
     else {
       let d: number | null = null
       if (hit.object === mesh && hit.face && snapshotN.current !== null) {
@@ -382,7 +409,7 @@ export function Viewer({
   }
 
   /** The model's face or edge under a click: an edge when the click is within a few pixels of one in front. */
-  const featureAt = (ray: THREE.Raycaster, perPixel: number, solid: THREE.Mesh, clipped: (h: THREE.Intersection) => boolean): FeaturePick | null => {
+  const featureAt = (ray: THREE.Raycaster, perPixel: number, solid: THREE.Mesh): FeaturePick | null => {
     const faceHit = ray.intersectObject(solid, false).filter(clipped)[0]
     const edges = model.current?.getObjectByName('edges')
     const f = features.current
@@ -412,6 +439,7 @@ export function Viewer({
       solid: (m, on) => applyLook(m, appearanceRef.current, on || solidWanted.current),
       look: (dir) => lookRef.current(dir, 250),
       click: (c) => click.current(c),
+      hover: (c) => hover.current(c),
     })
     world.current = w
     return () => {
@@ -714,14 +742,16 @@ export function Viewer({
     const edges = model.current?.getObjectByName('edges') as THREE.LineSegments | undefined
     for (const p of picks) {
       if (p.lit?.kind === 'face' && f && solid) own.add(litFace(solid.geometry, f.faceOf, p.lit.index, PICK_COLOR))
-      else if (p.lit?.kind === 'edge' && f && edges) own.add(litEdge(edges.geometry, f.edgeOf, p.lit.index, PICK_COLOR))
-      else dot(new THREE.Vector3(...p.at), PICK_COLOR, own)
+      else if (p.lit?.kind === 'edge' && f && edges) own.add(thickEdge(edges.geometry, f.edgeOf, p.lit.index, PICK_COLOR))
+      else dot(new THREE.Vector3(...p.at), PICK_COLOR, p.onScan ? group : own)
     }
     if (measured?.from && measured.to) {
+      // Between a scan point and anything, the dimension is drawn in both pictures.
+      const on = picks.some((p) => p.onScan) ? group : own
       const [a, b] = [new THREE.Vector3(...measured.from), new THREE.Vector3(...measured.to)]
-      line([a, b], PICK_COLOR, own)
-      dot(a, PICK_COLOR, own)
-      dot(b, PICK_COLOR, own)
+      line([a, b], PICK_COLOR, on)
+      dot(a, PICK_COLOR, on)
+      dot(b, PICK_COLOR, on)
     }
     w.scene.add(group, own)
     w.render()
@@ -732,6 +762,31 @@ export function Viewer({
       w.render()
     }
   }, [points, probe, picks, modelReady])
+
+  // The face or edge under the pointer, lit fainter than a pick.
+  useEffect(() => {
+    const w = world.current!
+    const f = features.current
+    if (!hoverLit || !f) return
+    const own = new THREE.Group()
+    own.userData.modelOnly = true
+    const solid = model.current?.getObjectByName('solid') as THREE.Mesh | undefined
+    const edges = model.current?.getObjectByName('edges') as THREE.LineSegments | undefined
+    if (hoverLit.kind === 'face' && solid) {
+      const m = litFace(solid.geometry, f.faceOf, hoverLit.index, HOVER_COLOR)
+      ;(m.material as THREE.MeshBasicMaterial).opacity = 0.25
+      own.add(m)
+    } else if (hoverLit.kind === 'edge' && edges) own.add(thickEdge(edges.geometry, f.edgeOf, hoverLit.index, HOVER_COLOR))
+    w.scene.add(own)
+    w.render()
+    return () => {
+      w.scene.remove(own)
+      disposeTree(own)
+      w.render()
+    }
+  }, [hoverLit, modelReady])
+  // Another tool, or another model: nothing is under the pointer any more.
+  useEffect(() => setHoverLit(null), [tool, modelReady])
 
   // Note pins ride on the scan mesh, so its pose moves them with it.
   const pinKey = markers.map((m) => `${m.point}|${m.radius}|${m.status}`).join(';')
@@ -845,8 +900,11 @@ export function Viewer({
     setProbe(null)
     setPicks([])
   }
+  /** The mode the measuring button opens on: the last one used. */
+  const [measureMode, setMeasureMode] = useSaved<MeasureMode>('eitri.view.measureMode', 'measure')
   const choose = (next: Tool) => {
     setTool(tool === next ? 'none' : next)
+    if (next !== 'none') setMeasureMode(next)
     clearMeasures()
   }
   const toggleProfile = () => {
@@ -861,10 +919,9 @@ export function Viewer({
     const act: Record<string, () => void> = {
       f: () => frame(),
       o: () => setProjection(projection === 'ortho' ? 'perspective' : 'ortho'),
-      d: () => choose('distance'),
+      d: () => choose(tool === 'none' ? measureMode : 'none'),
       r: () => choose('angle'),
       p: () => choose('probe'),
-      x: () => choose('feature'),
       c: () => setClip({ ...clip, on: !clip.on }),
       z: toggleProfile,
       g: () => setShowGrid(!showGrid),
@@ -913,15 +970,8 @@ export function Viewer({
   }
 
   const labels: { key: string; at: THREE.Vector3; text: string; onModel?: boolean }[] = []
-  if (tool === 'distance' && points.length === 2) {
-    const [a, b] = points
-    const d = b.clone().sub(a)
-    labels.push({ key: 'distance', at: a.clone().lerp(b, 0.5), text: t.tools.distanceLabel(mm(d.length()), mm(Math.abs(d.x)), mm(Math.abs(d.y)), mm(Math.abs(d.z))), onModel: pointsOnModel })
-  }
-  if (tool === 'angle' && points.length === 3) {
-    const [a, b, c] = points.map((p) => p.toArray() as Vec)
-    labels.push({ key: 'angle', at: points[1], text: `${angleAt(a, b, c).toFixed(2)}°`, onModel: pointsOnModel })
-  }
+  const angle = tool === 'angle' && points.length === 3 ? angleAt(...(points.map((p) => p.toArray()) as [Vec, Vec, Vec])) : null
+  if (angle !== null) labels.push({ key: 'angle', at: points[1], text: `${angle.toFixed(2)}°`, onModel: pointsOnModel })
   if (probe) {
     const p = probe.point
     labels.push({ key: 'probe', at: p, text: t.tools.probeLabel(xyz(p), probe.d === null ? null : `${probe.d >= 0 ? '+' : ''}${mm(probe.d)}`, probe.on), onModel: probe.on === 'model' })
@@ -929,22 +979,25 @@ export function Viewer({
   if (measured) {
     const names = picks.map((p) => geoName(p.geo)).join(' · ')
     const at = measured.from && measured.to ? new THREE.Vector3(...measured.from).lerp(new THREE.Vector3(...measured.to), 0.5) : new THREE.Vector3(...picks[picks.length - 1].at)
-    labels.push({ key: 'feature', at, text: `${names}: ${measured.readings.map(sayReading).join('  ')}`, onModel: true })
+    labels.push({ key: 'feature', at, text: `${names}: ${sayReadings(measured.readings).join('  ')}`, onModel: !picks.some((p) => p.onScan) })
   }
-  const toolHint: Record<Exclude<Tool, 'none'>, string> = {
-    distance: points.length === 1 ? t.tools.secondPoint : t.tools.firstPoint,
+  const toolHint: Record<MeasureMode, string> = {
+    measure: picks.length === 1 ? t.tools.featureSecond : fromCad ? t.tools.featureFirst : t.tools.featureNoCad,
     angle: t.tools.anglePoint(points.length === 3 ? 1 : points.length + 1),
     probe: t.tools.probeHint,
-    feature: fromCad ? (picks.length === 1 ? t.tools.featureSecond : t.tools.featureFirst) : t.tools.featureNoCad,
   }
+  /** What the measuring panel lists: what was picked, and each reading on its own line. */
+  const readout: { names: string; lines: string[] } | null =
+    tool === 'measure' && measured
+      ? { names: picks.map((p) => geoName(p.geo)).join(' · '), lines: sayReadings(measured.readings) }
+      : angle !== null
+        ? { names: t.tools.name.angle, lines: [`${angle.toFixed(2)}°`] }
+        : tool === 'probe' && probe
+          ? { names: t.tools.name.probe, lines: [`(${xyz(probe.point)})`, ...(probe.d === null ? [] : [`${t.tools.reading.deviation} ${probe.d >= 0 ? '+' : ''}${mm(probe.d)} mm`])] }
+          : null
   const two = mode !== 'overlay' && shown.scan && shown.model && snapshot?.hasModel
-  const toolButton = (k: Exclude<Tool, 'none'>, icon: Parameters<typeof Icon>[0]['name'], key: string) => (
-    <button className={`icon-btn${tool === k ? ' active' : ''}`} onClick={() => choose(k)} title={`${t.tools.hint[k]} (${key})`} aria-label={t.tools.name[k]} aria-pressed={tool === k}>
-      <Icon name={icon} />
-    </button>
-  )
   return (
-    <div ref={stage} className={`viewer${onPick || tool !== 'none' ? ' picking' : ''}`}>
+    <div ref={stage} className={`viewer${onPick || tool !== 'none' ? ' picking' : ''}${hoverLit ? ' hover-pick' : ''}`}>
       <div ref={host} className="viewer-canvas" />
       <div ref={cubeHost} className="view-cube" title={t.cubeHint} />
       <div ref={overlay} className="viewer-labels">
@@ -1040,10 +1093,9 @@ export function Viewer({
           <Icon name={projection === 'ortho' ? 'ortho' : 'persp'} />
         </button>
         <span className="sep" />
-        {toolButton('distance', 'ruler', 'D')}
-        {toolButton('angle', 'angle', 'R')}
-        {toolButton('feature', 'feature', 'X')}
-        {toolButton('probe', 'probe', 'P')}
+        <button className={`icon-btn${tool !== 'none' ? ' active' : ''}`} onClick={() => choose(tool === 'none' ? measureMode : 'none')} title={`${t.tools.measureTitle} (D)`} aria-label={t.tools.measureTitle} aria-pressed={tool !== 'none'}>
+          <Icon name="ruler" />
+        </button>
         <button className={`icon-btn${clip.on ? ' active' : ''}`} onClick={() => setClip({ ...clip, on: !clip.on })} title={`${t.tools.sectionHint} (C)`} aria-label={t.tools.section}>
           <Icon name="section" />
         </button>
@@ -1069,12 +1121,15 @@ export function Viewer({
         </button>
       </div>
 
-      {clip.on && <SectionBar clip={clip} set={setClip} profile={profileOpen} setProfile={setProfileOpen} />}
-      {clip.on && profileOpen && profile && <SectionProfile profile={profile} onClose={() => setProfileOpen(false)} />}
+      {/* The right-hand panels, stacked: the section, the measuring tool, the profile. */}
+      <div className="viewer-right">
+        {clip.on && <SectionBar clip={clip} set={setClip} profile={profileOpen} setProfile={setProfileOpen} />}
+        {tool !== 'none' && !onPick && <MeasurePanel mode={tool} choose={choose} hint={toolHint[tool]} readout={readout} clear={clearMeasures} close={() => choose('none')} />}
+        {clip.on && profileOpen && profile && <SectionProfile profile={profile} onClose={() => setProfileOpen(false)} />}
+      </div>
       {help && <KeysHelp />}
 
       {onPick && <div className="viewer-hint tool-hint">{t.pickHint}</div>}
-      {tool !== 'none' && !onPick && <div className="viewer-hint tool-hint">{toolHint[tool]}</div>}
       {snapshot && !snapshot.hasModel && <div className="viewer-hint">{t.noModel}</div>}
       {snapshot?.hasModel && shown.model && (
         <div className={`model-source${fromCad ? ' cad' : ''}${modelOf !== snapshot.n ? ' stale' : ''}`} title={fromCad ? t.cad.fromStepHint : t.cad.fromMeshHint}>

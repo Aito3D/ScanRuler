@@ -13,14 +13,18 @@ export const FOV = 40
 
 export type CompareMode = 'overlay' | 'curtain' | 'side'
 
-/** A click that did not move the view: the ray through it, in the picture clicked. */
-export interface Click {
-  event: PointerEvent
+/** The ray through a point of the view, in the picture it falls in. */
+export interface Cast {
   ray: THREE.Raycaster
   /** Which picture of two was clicked, or null when one is shown. */
   side: 'scan' | 'model' | null
   /** The size of a screen pixel at the point looked at, in model units. */
   perPixel: number
+}
+
+/** A click that did not move the view. */
+export interface Click extends Cast {
+  event: PointerEvent
 }
 
 export interface World {
@@ -55,6 +59,8 @@ export interface WorldHooks {
   /** The view cube asks to look from `dir`. */
   look: (dir: THREE.Vector3) => void
   click: (c: Click) => void
+  /** The pointer moved over the view, no button down (null: it left), at most once a frame. */
+  hover?: (c: Cast | null) => void
 }
 
 export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHooks): World {
@@ -273,10 +279,13 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
   const onDown = (e: PointerEvent) => (down = { x: e.clientX, y: e.clientY })
   const onUp = (e: PointerEvent) => {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
+    hooks.click({ event: e, ...cast(e) })
+  }
+  const cast = (e: PointerEvent): Cast => {
     const r = renderer.domElement.getBoundingClientRect()
     const p = hooks.pass()
     const two = p.both && hooks.model()
-    // Which picture was clicked, and where in it.
+    // Which picture the point is in, and where in it.
     let x0 = r.left
     let width = r.width
     let side: Click['side'] = null
@@ -291,10 +300,23 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
     if (two && p.mode === 'side') setAspect(aspect)
     const perPixel =
       camera === persp ? (2 * camera.position.distanceTo(controls.target) * Math.tan(THREE.MathUtils.degToRad(FOV / 2))) / r.height : (ortho.top - ortho.bottom) / ortho.zoom / r.height
-    hooks.click({ event: e, ray, side, perPixel })
+    return { ray, side, perPixel }
   }
+  let hoverQueued = false
+  const onMove = (e: PointerEvent) => {
+    // Orbiting or panning is not hovering.
+    if (!hooks.hover || e.buttons !== 0 || hoverQueued) return
+    hoverQueued = true
+    requestAnimationFrame(() => {
+      hoverQueued = false
+      hooks.hover?.(cast(e))
+    })
+  }
+  const onLeave = () => hooks.hover?.(null)
   renderer.domElement.addEventListener('pointerdown', onDown)
   renderer.domElement.addEventListener('pointerup', onUp)
+  renderer.domElement.addEventListener('pointermove', onMove)
+  renderer.domElement.addEventListener('pointerleave', onLeave)
   const resize = () => {
     const { clientWidth: w, clientHeight: h } = el
     renderer.setSize(w, h)

@@ -2,6 +2,9 @@
 // The 3D view's layers, built from plain data: the model as the view draws it,
 // note pins, the origin's axes and planes, and a picked face or edge lit up.
 import * as THREE from 'three'
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 
 /** The model as a solid, its CAD edges, and the same edges dashed through the faces (hidden lines, drawn when the style asks). */
 export function modelGroup(faces: THREE.BufferGeometry, lines: THREE.BufferGeometry): THREE.Group {
@@ -100,6 +103,18 @@ export function litEdge(lines: THREE.BufferGeometry, edgeOf: Uint32Array, edge: 
   const seg: number[] = []
   for (let k = 0; k < edgeOf.length; k++) if (edgeOf[k] === edge) for (let j = k * 6; j < k * 6 + 6; j++) seg.push(src[j])
   const l = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(seg, 3)), new THREE.LineBasicMaterial({ color, depthTest: false }))
+  l.renderOrder = 10
+  return l
+}
+
+/** One B-rep edge as litEdge draws it, but `px` screen pixels wide: a plain WebGL line is one pixel, too thin to see a circle lit. */
+export function thickEdge(lines: THREE.BufferGeometry, edgeOf: Uint32Array, edge: number, color: string, px = 3): LineSegments2 {
+  const thin = litEdge(lines, edgeOf, edge, color)
+  const g = new LineSegmentsGeometry().setPositions(thin.geometry.getAttribute('position').array as Float32Array)
+  thin.geometry.dispose()
+  ;(thin.material as THREE.Material).dispose()
+  const l = new LineSegments2(g, new LineMaterial({ linewidth: px, depthTest: false }))
+  l.material.color = new THREE.Color(color)
   l.renderOrder = 10
   return l
 }

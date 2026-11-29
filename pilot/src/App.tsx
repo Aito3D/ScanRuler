@@ -2,7 +2,7 @@
 // The pilot window: a pure observer of one job's journal. Scrubbing the
 // timeline or orbiting the view changes only this window.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { jobState } from '../../shared/src/jobState.ts'
+import { jobState, keptSnapshots } from '../../shared/src/jobState.ts'
 import { AddScan } from './AddScan.tsx'
 import { BriefCard, CriteriaCard, FeaturesCard, HotspotsCard, Questions, UsageCard, VerdictCard } from './Cards.tsx'
 import { Feed } from './Feed.tsx'
@@ -15,7 +15,7 @@ import { StageBar } from './Stages.tsx'
 import { Timeline, type CompareSpec } from './Timeline.tsx'
 import { useQueueInfo } from './server.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
-import { clock, fmt, sendToJob, store, typing, useNow, type Snap } from './util.ts'
+import { clock, fmt, sendToJob, store, typing, useNow } from './util.ts'
 import { Viewer, type Marker, type ViewSnapshot, type ViewStats } from './Viewer.tsx'
 
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
@@ -56,7 +56,8 @@ export function App() {
   const { events, connected } = useJournal(jobId)
   const [tab, setTab] = useState<'job' | 'queue'>('job')
   const state = useMemo(() => jobState(events), [events])
-  const snaps = useMemo(() => events.filter((e): e is Snap => e.type === 'snapshot.created'), [events])
+  // Snapshots dropped by a final part chosen before them are no longer in the history.
+  const snaps = useMemo(() => keptSnapshots(events), [events])
   const running = state.status === 'running' || state.status === 'paused'
   const now = useNow(running)
   const notify = useEndNotifications(jobs)

@@ -5,9 +5,10 @@
 // read from the jobs' journals. The queue writes only to journals of jobs that
 // are not running; a running job is reached through its own inbox file.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve, sep } from 'node:path'
 import { appendRequest, parseRequest } from './inbox.ts'
 import { Journal, jobState, readJournal, type JobState, type JournalEvent } from './journal.ts'
+import { keptSnapshots } from '../../shared/src/jobState.ts'
 import { createJob, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
 import type { Config } from './config.ts'
 import { readBilling } from './billing.ts'
@@ -154,8 +155,12 @@ export class Queue {
     if (!snap) throw new Error(`no snapshot ${n}`)
     const { step, project } = snap.data
     if (!step || !existsSync(step) || !project || !existsSync(project)) throw new Error(`snapshot ${n} has no STEP and project saved: only a checkpoint's can be the result`)
-    journal.append('job.result_chosen', { n, step, project, ...(rid ? { rid } : {}) })
+    // The history past the good part goes: its snapshots leave the timeline and their folders are deleted.
+    const later = keptSnapshots(journal.events()).filter((e) => e.data.n > n)
+    journal.append('job.result_chosen', { n, step, project, dropped: later.map((e) => e.data.n), ...(rid ? { rid } : {}) })
     journal.append('job.approved', {})
+    const own = join(dirname(journalOf(this.o.root, jobId)), 'snapshots') + sep
+    for (const e of later) if (resolve(e.data.dir).startsWith(own)) rmSync(e.data.dir, { recursive: true, force: true })
   }
 
   order(): string[] {

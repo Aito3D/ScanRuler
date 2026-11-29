@@ -116,7 +116,8 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .viewer-canvas { position: absolute; inset: 0; }
 .viewer-canvas canvas { display: block; }
 .viewer.picking .viewer-canvas { cursor: crosshair; }
-.glass, .viewer-display .seg, .viewer-tools, .viewer-section, .section-profile, .legend, .viewer-busy, .viewer-hint, .keys-help, .opacity {
+.viewer.hover-pick .viewer-canvas { cursor: pointer; }
+.glass, .viewer-display .seg, .viewer-tools, .viewer-section, .section-profile, .measure-panel, .legend, .viewer-busy, .viewer-hint, .keys-help, .opacity {
   background: var(--glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
 }
 .viewer-display { position: absolute; z-index: 3; top: 10px; left: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; max-width: 48%; }
@@ -134,11 +135,20 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .viewer-tools .icon-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #c4f4fb; }
 .viewer-tools .seg { background: transparent; border-color: transparent; }
 .viewer-tools .sep { width: 1px; height: 18px; background: var(--line); margin: 0 3px; }
-.viewer-section { position: absolute; z-index: 3; top: 52px; right: 12px; display: flex; align-items: center; gap: 8px; padding: 5px 8px; }
+/* The right-hand panels, stacked under the toolbar. */
+.viewer-right { position: absolute; z-index: 3; top: 52px; right: 12px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-height: calc(100% - 200px); pointer-events: none; }
+.viewer-right > * { pointer-events: auto; }
+.viewer-section { display: flex; align-items: center; gap: 8px; padding: 5px 8px; }
+.measure-panel { width: 270px; padding: 8px 10px; display: grid; gap: 6px; font-size: 12px; }
+.measure-panel header { display: flex; align-items: center; justify-content: space-between; }
+.measure-panel p { margin: 0; }
+.measure-readout { display: grid; gap: 2px; padding-top: 6px; border-top: 1px solid var(--line-soft); font-variant-numeric: tabular-nums; }
+.measure-line { font-size: 13px; color: var(--text); }
+.measure-readout .link { justify-self: start; margin-top: 4px; }
 .viewer-section input[type='range'] { width: 180px; }
 
 /* The section as a flat drawing, above the legend; resizable from its corner. */
-.section-profile { position: absolute; z-index: 3; top: 96px; right: 12px; width: 420px; height: 340px; min-width: 260px; min-height: 200px; max-width: calc(100% - 24px); max-height: calc(100% - 260px); resize: both; overflow: hidden; display: grid; grid-template-rows: auto 1fr auto; font-size: 12px; }
+.section-profile { position: relative; width: 420px; height: 340px; min-width: 260px; min-height: 200px; max-width: calc(100vw - 24px); flex-shrink: 1; resize: both; overflow: hidden; display: grid; grid-template-rows: auto 1fr auto; font-size: 12px; }
 .section-profile header, .section-profile footer { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
 .section-profile header strong { font-weight: 600; }
 .section-profile header .icon-btn { margin-left: 2px; }
