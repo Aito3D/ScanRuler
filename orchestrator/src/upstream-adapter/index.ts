@@ -347,7 +347,8 @@ export interface ModelReview {
 
 /** The model against the scan at a tolerance, in one read-only call (and the feature list). */
 export async function reviewModel(up: Upstream, tolerance: number): Promise<ModelReview> {
-  const built = await up.call('reverse_build')
+  // The feature rows come only when asked for.
+  const built = await up.call('reverse_build', { features: true })
   const bodies = Array.isArray(built?.bodies) ? built.bodies.length : 0
   const features = (built?.features ?? []).map((f: any) => ({ name: String(f.name), kind: String(f.kind) }))
   if (!bodies) return { bodies, byFeature: [], places: [], features }

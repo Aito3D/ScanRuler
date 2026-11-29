@@ -19,7 +19,7 @@ export const TOOLS_USED: Record<string, string[]> = {
   project_save: ['path'],
   scan_qa: [],
   scan_segment: ['limit'],
-  reverse_build: [],
+  reverse_build: ['features'],
   reverse_feature_list: ['detail'],
   reverse_feature_add: ['feature', 'features', 'detail'],
   reverse_feature_update: ['feature', 'set', 'detail'],
@@ -115,7 +115,7 @@ export async function checkAnswers(up: Upstream, scanPath: string): Promise<Cont
       }),
     [],
   )
-  await expect('answer reverse_build', () => up.call('reverse_build'), ['bodies.0.volume', 'features.0.name', 'features.0.kind'])
+  await expect('answer reverse_build', () => up.call('reverse_build', { features: true }), ['bodies.0.volume', 'features.0.name', 'features.0.kind'])
   await expect('answer reverse_feature_list', () => up.call('reverse_feature_list', { detail: 'brief' }), ['features.0.name'])
   await expect('answer reverse_body_compare', () => up.call('reverse_body_compare', { detail: 'score', tolerance: 0.1 }), ['withinShare', 'tolerance', 'rms', 'p95'])
   await expect('answer reverse_body_review', () => up.call('reverse_body_review', { tolerance: 0.1, picture: false }), ['score.withinT', 'score.rms', 'score.p95', 'volume.excess.share', 'volume.missing.share', 'byFeature', 'places'])
