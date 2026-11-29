@@ -97,6 +97,9 @@ function fakeQueue(chosen: unknown[], fail?: string): QueueControl {
     resume() {},
     add: () => 'x',
     takenPath: (n) => join(root, n),
+    hold() {},
+    release() {},
+    held: new Set<string>(),
     paused: null,
   }
 }

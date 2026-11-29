@@ -45,6 +45,8 @@ const EMPTY: ServerInfo = {
   agent: { models: [], defaultModel: null, defaultAuth: 'subscription', apiKey: false, onCreditExhausted: 'pause_queue' },
 }
 let asked: Promise<ServerInfo> | null = null
+/** After the settings change the defaults: the next reader asks the server again. */
+export const forgetServerInfo = () => void (asked = null)
 
 export function useServerInfo(): ServerInfo {
   const [info, setInfo] = useState(EMPTY)

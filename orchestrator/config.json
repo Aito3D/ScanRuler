@@ -28,6 +28,9 @@
     "maxWallClockMin": 60,
     "maxTokens": 3000000
   },
+  "queue": {
+    "maxParallel": 1
+  },
   "pricing": {
     "currency": "USD",
     "models": {}

@@ -9,7 +9,7 @@ import type { JobSummary } from './useJournal.ts'
 const { QueueView } = await import('./Queue.tsx')
 
 const job = (jobId: string, o: Partial<JobSummary> = {}): JobSummary => ({
-  jobId, scan: `${jobId}.stl`, status: 'queued', stage: null, snapshots: 0, created: null, position: null, mode: 'fresh', attempts: 0, endReason: null,
+  jobId, scan: `${jobId}.stl`, status: 'queued', stage: null, snapshots: 0, created: null, position: null, held: false, mode: 'fresh', attempts: 0, endReason: null,
   withinPct: null, tolerance: null, turns: 0, tokens: 0, criteriaMet: null, profile: null, runStarted: null, runEnded: null, model: null, auth: null, costUsd: null, ...o,
 })
 const queue = (jobs: JobSummary[], paused: string | null = null) => render(h(QueueView, { jobs, paused, onOpen: () => {} }))
@@ -37,20 +37,24 @@ test('queued jobs come first in run order, then the rest as listed', () => {
     [['1', 'a', 'Queued'], ['2', 'b', 'Queued'], ['', 'd', 'Done'], ['', 'f', 'Failed cancelled']],
   )
   // The first can't go up, the last queued can't go down; queued jobs cancel, ended ones re-queue or delete.
-  assert.match(rowOf(html, 'a'), /<button disabled="" title="Move up">↑<\/button><button title="Move down">↓<\/button><button>Cancel<\/button>/)
+  assert.match(rowOf(html, 'a'), /<button disabled="" title="Move up">↑<\/button><button title="Move down">↓<\/button><button title="Keep it in the queue[^"]*">Hold<\/button><button>Cancel<\/button>/)
   assert.match(rowOf(html, 'b'), /<button title="Move up">↑<\/button><button disabled="" title="Move down">↓<\/button>/)
   assert.match(rowOf(html, 'd'), /<button>Re-queue<\/button><button class="" title="Deletes the job, its STEP, report and project, and the scan the queue took">Delete<\/button>/)
   assert.doesNotMatch(rowOf(html, 'd'), /Cancel|↑/)
 })
 
-test('a running job: its stage, its run time ticking, cancel only', () => {
+test('a running job: its stage, its run time ticking, pause and cancel', () => {
   const html = queue([job('r', { status: 'running', stage: 'build', attempts: 2, runStarted: new Date(Date.now() - 75_000).toISOString(), endReason: 'stopped by the person' })])
   const [cells] = rows(html)
   assert.equal(cells[2], 'Running Build')
   assert.equal(cells[4], '2')
   assert.match(cells[6], /^1:1[56]$/)
-  assert.match(rowOf(html, 'r'), /<button>Cancel<\/button><\/div>/)
-  assert.doesNotMatch(rowOf(html, 'r'), /Re-queue|Delete/)
+  assert.match(rowOf(html, 'r'), /<button>Pause<\/button>(?:(?!<button).)*<button>Cancel<\/button><\/div>/)
+  assert.doesNotMatch(rowOf(html, 'r'), /Re-queue|Delete|Resume/)
+  const paused = rowOf(queue([job('p', { status: 'paused', stage: 'build' })]), 'p')
+  assert.match(paused, /<button>Resume<\/button>/)
+  assert.doesNotMatch(paused, /<button>Pause<\/button>/)
+  assert.doesNotMatch(rowOf(queue([job('q', { status: 'queued', position: 0 })]), 'q'), /Pause|Resume/, 'a queued job has no run to pause')
 })
 
 test('an ended run shows its duration, fit, criteria, tokens, cost and agent', () => {
@@ -86,4 +90,11 @@ test('a long queue draws every job', () => {
   assert.equal(r.length, 300)
   assert.equal(r[299][0], '300')
   assert.match(rowOf(queue(jobs), 'j299'), /disabled="" title="Move down"/)
+})
+
+test('a queued job holds; one on hold says so and releases', () => {
+  assert.match(rowOf(queue([job('a', { position: 0 })]), 'a'), /<button title="Keep it in the queue[^"]*">Hold<\/button>/)
+  const html = rowOf(queue([job('a', { position: 0, held: true })]), 'a')
+  assert.match(html, /on hold/)
+  assert.match(html, /<button title="Let the queue start it in its turn">Release<\/button>/)
 })

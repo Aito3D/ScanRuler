@@ -77,6 +77,9 @@ test('a scan sent from the window becomes a queued job; nothing else is taken', 
     setAgent: (_: string, model: string | null, auth: string | null) => (added.agent = [model, auth]),
     setBrief: (_: string, text: string) => (added.brief = text),
     resume() {},
+    hold() {},
+    release() {},
+    held: new Set<string>(),
     paused: null,
     add: (path: string, source?: string) => {
       Object.assign(added, { path, source })

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Eitri's settings: orchestrator/config.json (the defaults, in the repository),
 // overridden key by key by orchestrator/config.local.json (yours, git-ignored).
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Budgets, Criteria } from '../../shared/src/journal.ts'
 import type { AuthMode } from './agent.ts'
@@ -20,7 +20,21 @@ export interface Config {
   budgets: Budgets
   /** Prices per million tokens by model id, for the pilot window's cost estimate; none by default. */
   pricing: Pricing
+  /** maxParallel: how many jobs the queue runs at once, each with its own headless ScanRuler and agent. */
+  queue: { maxParallel: number }
 }
+
+/** What the pilot window's settings page changes; saved to config.local.json. */
+export interface Settings {
+  maxParallel: number
+  defaultProfile: string
+  /** null: the claude CLI's own default. */
+  model: string | null
+  onCreditExhausted: Config['auth']['onCreditExhausted']
+  budgets: Budgets
+}
+
+export const MAX_PARALLEL = 8
 
 /** A model id as the claude CLI's --model takes it: an alias (opus) or a full id. */
 export const MODEL_ID = /^[\w.:\[\]-]{1,80}$/
@@ -72,6 +86,9 @@ export function checkConfig(c: Config): Config {
   num(c.budgets.maxAgentTurns, 'budgets.maxAgentTurns')
   num(c.budgets.maxWallClockMin, 'budgets.maxWallClockMin')
   num(c.budgets.maxTokens, 'budgets.maxTokens')
+  c.queue ??= { maxParallel: 1 }
+  if (!Number.isInteger(c.queue.maxParallel) || c.queue.maxParallel < 1 || c.queue.maxParallel > MAX_PARALLEL) throw new Error(`config: queue.maxParallel is a whole number from 1 to ${MAX_PARALLEL}`)
+  if (c.agent.model !== null && !MODEL_ID.test(c.agent.model)) throw new Error('config: agent.model is a model id or null')
   if (!Number.isInteger(c.budgets.maxCorrectionIterations) || c.budgets.maxCorrectionIterations < 0) throw new Error('config: budgets.maxCorrectionIterations is a whole number ≥ 0')
   return c
 }
@@ -80,6 +97,37 @@ export function loadConfig(): Config {
   const base = JSON.parse(readFileSync(DEFAULTS, 'utf8'))
   const local = existsSync(LOCAL) ? JSON.parse(readFileSync(LOCAL, 'utf8')) : {}
   return checkConfig(merge(base, local))
+}
+
+export const settingsOf = (c: Config): Settings => ({
+  maxParallel: c.queue.maxParallel,
+  defaultProfile: c.defaultProfile,
+  model: c.agent.model,
+  onCreditExhausted: c.auth.onCreditExhausted,
+  budgets: { ...c.budgets },
+})
+
+/** Checks the settings the window sent, writes them to config.local.json over what is there, and applies them to
+ *  the running config in place: the queue, the runs and the window all hold that object, so the next job takes them. */
+export function saveSettings(c: Config, raw: unknown, localPath = LOCAL): Settings {
+  const s = (raw ?? {}) as Partial<Settings>
+  if (s.model != null && !c.agent.models.some((m) => m.id === s.model)) throw new Error(`no model ${s.model} in agent.models`)
+  const patch = {
+    queue: { maxParallel: s.maxParallel },
+    defaultProfile: s.defaultProfile,
+    agent: { model: s.model === undefined ? c.agent.model : s.model },
+    auth: { onCreditExhausted: s.onCreditExhausted },
+    budgets: s.budgets && typeof s.budgets === 'object' ? (({ maxCorrectionIterations, maxAgentTurns, maxWallClockMin, maxTokens }) => ({ maxCorrectionIterations, maxAgentTurns, maxWallClockMin, maxTokens }))(s.budgets) : undefined,
+  }
+  // merge keeps the old value where the patch has none; null for the model is a choice, kept by setting it above.
+  const next = checkConfig(merge(structuredClone(c), patch))
+  next.agent.model = patch.agent.model
+  const local = existsSync(localPath) ? JSON.parse(readFileSync(localPath, 'utf8')) : {}
+  const saved = merge(local, { queue: next.queue, defaultProfile: next.defaultProfile, auth: { onCreditExhausted: next.auth.onCreditExhausted }, budgets: next.budgets })
+  saved.agent = { ...saved.agent, model: next.agent.model }
+  writeFileSync(localPath, JSON.stringify(saved, null, 2) + '\n')
+  Object.assign(c, next)
+  return settingsOf(c)
 }
 
 /** The profile a job is judged by: its own, else the default. */

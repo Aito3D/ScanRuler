@@ -15,7 +15,7 @@ import { jobState, readJournal, type JournalEvent } from './journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
 import { appendRequest, NOTE_TEXT_MAX, parseRequest } from './inbox.ts'
 import { SCAN_EXTENSIONS } from './queue.ts'
-import type { Pricing } from './config.ts'
+import type { Pricing, Settings } from './config.ts'
 import { creditsLeft, readBilling, writeBilling } from './billing.ts'
 
 const PILOT_DIST = fileURLToPath(new URL('../../pilot/dist/', import.meta.url))
@@ -48,6 +48,8 @@ export interface JobSummary {
   created: string | null
   /** Place in the queue, 0 runs next; null when not queued. */
   position: number | null
+  /** Queued, but put on hold by the person: skipped until released. */
+  held: boolean
   mode: string
   attempts: number
   endReason: string | null
@@ -80,6 +82,9 @@ export interface QueueControl {
   setAgent(jobId: string, model: string | null, auth: 'subscription' | 'api_key' | null, rid?: string): void
   setBrief(jobId: string, text: string, rid?: string): void
   resume(): void
+  hold(jobId: string): void
+  release(jobId: string): void
+  readonly held: ReadonlySet<string>
   add(scanPath: string, source?: string): string
   takenPath(name: string): string
   paused: string | null
@@ -103,6 +108,7 @@ export async function startPilotServer({
   defaultProfile = null,
   pricing = { currency: 'USD', models: {} },
   agent = { models: [], defaultModel: null, defaultAuth: 'subscription', apiKey: false, onCreditExhausted: 'pause_queue' },
+  settings,
 }: {
   root: string
   port?: number
@@ -113,6 +119,8 @@ export async function startPilotServer({
   pricing?: Pricing
   /** The models offered, the defaults, and whether an API key is there to pay with. */
   agent?: AgentInfo
+  /** The settings page: read, and save (throws a message for the window). */
+  settings?: { get(): Settings; set(raw: unknown): Settings }
 }): Promise<PilotServer> {
   const jobsDir = join(root, 'jobs')
   /** A model and billing the window may choose: offered in the config, and a key there when it asks for credits. */
@@ -127,7 +135,7 @@ export async function startPilotServer({
   const jobDir = (id: string) => (JOB_ID.test(id) ? join(jobsDir, id) : null)
 
   // Each job's summary is kept until its journal changes: the window asks every 3 s, and most journals are done growing.
-  const summaries = new Map<string, { key: string; summary: Omit<JobSummary, 'position'> }>()
+  const summaries = new Map<string, { key: string; summary: Omit<JobSummary, 'position' | 'held'> }>()
   const listJobs = (): JobSummary[] => {
     const order = queue?.order() ?? []
     const ids = (existsSync(jobsDir) ? readdirSync(jobsDir) : []).filter((id) => JOB_ID.test(id) && existsSync(join(jobsDir, id, 'journal.jsonl')))
@@ -143,11 +151,11 @@ export async function startPilotServer({
           summaries.set(jobId, hit)
         }
         const at = order.indexOf(jobId)
-        return { ...hit.summary, position: at >= 0 ? at : null }
+        return { ...hit.summary, position: at >= 0 ? at : null, held: at >= 0 && Boolean(queue?.held.has(jobId)) }
       })
       .sort((a, b) => String(b.created).localeCompare(String(a.created)))
   }
-  const summarize = (jobId: string, events: JournalEvent[]): Omit<JobSummary, 'position'> => {
+  const summarize = (jobId: string, events: JournalEvent[]): Omit<JobSummary, 'position' | 'held'> => {
     const s = jobState(events)
     const metrics = keptSnapshots(events).filter((e) => e.data.metrics?.withinPct !== undefined).at(-1)?.data.metrics
     const usage = events.filter((e): e is JournalEvent<'usage.recorded'> => e.type === 'usage.recorded' && Boolean(e.data.total))
@@ -286,6 +294,15 @@ export async function startPilotServer({
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
       }
+      if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'settings' && parts.length === 2) {
+        if (!writeOk(req)) return send(res, 403, '{"error":"send JSON from the pilot window"}')
+        if (!settings) return send(res, 503, '{"error":"no settings: start Eitri with eitri serve"}')
+        try {
+          return send(res, 200, JSON.stringify(settings.set(JSON.parse(await readBody(req)))))
+        } catch (e) {
+          return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
+        }
+      }
       if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'queue' && parts.length === 2) {
         if (!writeOk(req)) return send(res, 403, '{"error":"send JSON from the pilot window"}')
         if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
@@ -300,8 +317,12 @@ export async function startPilotServer({
           if (body.action === 'move' && Number.isInteger(body.to)) queue.move(jobId, body.to as number)
           else if (body.action === 'cancel') queue.cancel(jobId)
           else if (body.action === 'requeue') queue.requeue(jobId, 'fresh')
+          else if (body.action === 'hold') queue.hold(jobId)
+          else if (body.action === 'release') queue.release(jobId)
+          // A result found wrong while its notes are still open: a correction pass carries on with them.
+          else if (body.action === 'rework') queue.requeue(jobId, 'correction', 'open notes on the result')
           else if (body.action === 'delete') queue.remove(jobId)
-          else throw new Error('action: move (with to), cancel, requeue, delete or resume')
+          else throw new Error('action: move (with to), cancel, requeue, rework, hold, release, delete or resume')
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
@@ -420,7 +441,8 @@ export async function startPilotServer({
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, '{"error":"method not allowed"}')
       if (parts[0] === 'api') {
         if (parts[1] === 'jobs' && parts.length === 2) return send(res, 200, JSON.stringify(listJobs()))
-        if (parts[1] === 'profiles' && parts.length === 2) return send(res, 200, JSON.stringify({ profiles, defaultProfile, pricing, agent: { ...agent, apiKey: agent.apiKey, defaultAuth: readBilling(root).defaultAuth ?? agent.defaultAuth } }))
+        if (parts[1] === 'settings' && parts.length === 2) return settings ? send(res, 200, JSON.stringify(settings.get())) : send(res, 404, '{"error":"no settings: start Eitri with eitri serve"}')
+        if (parts[1] === 'profiles' && parts.length === 2) return send(res, 200, JSON.stringify({ profiles, defaultProfile: settings?.get().defaultProfile ?? defaultProfile, pricing, agent: { ...agent, apiKey: agent.apiKey, defaultAuth: readBilling(root).defaultAuth ?? agent.defaultAuth } }))
         if (parts[1] === 'queue' && parts.length === 2) return send(res, 200, JSON.stringify(queueInfo()))
         if (parts[1] === 'billing' && parts.length === 2) return send(res, 200, JSON.stringify(billingInfo()))
         if (parts[1] === 'jobs' && parts[3] === 'report.md' && parts.length === 4) {

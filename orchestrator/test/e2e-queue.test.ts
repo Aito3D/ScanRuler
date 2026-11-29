@@ -15,6 +15,12 @@ import { Queue } from '../src/queue.ts'
 import { checkUpstreamBuilt, findChrome } from '../src/upstream-adapter/index.ts'
 import { loadConfig } from '../src/config.ts'
 
+// config.local.json may run jobs side by side; these tests count on one at a time unless they say otherwise.
+const oneAtATime = () => {
+  const c = loadConfig()
+  return { ...c, queue: { ...c.queue, maxParallel: 1 } }
+}
+
 const ready = (() => {
   try {
     checkUpstreamBuilt()
@@ -36,7 +42,7 @@ function setup(hole = '10') {
     return path
   }
   // The scan's hole is Ø10; the mock models it at `hole` and applies a note naming a diameter.
-  const queue = new Queue({ agent: 'mock', auth: 'subscription', maxTurns: 100, timeoutMin: 5, root, pollMs: 200, agentEnv: { EITRI_MOCK_HOLE: hole }, config: loadConfig() })
+  const queue = new Queue({ agent: 'mock', auth: 'subscription', maxTurns: 100, timeoutMin: 5, root, pollMs: 200, agentEnv: { EITRI_MOCK_HOLE: hole }, config: oneAtATime() })
   return { root, scan, queue }
 }
 const events = (root: string, jobId: string) => readJournal(join(root, 'jobs', jobId, 'journal.jsonl'))
@@ -140,5 +146,22 @@ test('notes: one left on a queued job reaches the agent at its start; one on a f
   } finally {
     await queue.stop()
     await pilot.close()
+  }
+})
+
+test('two jobs run side by side with maxParallel 2; one on hold waits until released', { skip, timeout: 400_000 }, async () => {
+  const { root, scan, queue } = setup()
+  ;(queue as unknown as { o: { config: { queue: { maxParallel: number } } } }).o.config.queue.maxParallel = 2
+  const [a, b, c] = ['a', 'b', 'c'].map((n) => queue.add(scan(n), `${n}.stl`))
+  queue.hold(c)
+  queue.start()
+  try {
+    await until('a and b done', () => status(root, a) === 'done' && status(root, b) === 'done')
+    assert.ok(ts(root, b, 'job.started') < ts(root, a, 'job.finished'), 'b started before a ended')
+    assert.equal(status(root, c), 'queued', 'c held')
+    queue.release(c)
+    await until('c done', () => status(root, c) === 'done')
+  } finally {
+    await queue.stop()
   }
 })

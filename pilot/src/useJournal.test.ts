@@ -47,3 +47,9 @@ test('an optimistic change answers what its request answered', async () => {
   assert.equal(await changeJobs((js) => js, async () => null), null)
   assert.deepEqual(order, ['request'], 'with no list shown, the change is never applied')
 })
+
+test('hold and release show at once, the job keeping its place', () => {
+  const held = queueChange({ action: 'hold', jobId: 'b' })(jobs)
+  assert.deepEqual([held.find((j) => j.jobId === 'b')!.held, view(held)], [true, view(jobs)])
+  assert.equal(queueChange({ action: 'release', jobId: 'b' })(held).find((j) => j.jobId === 'b')!.held, false)
+})

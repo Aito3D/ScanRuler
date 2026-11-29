@@ -61,10 +61,11 @@ test('the controls show only while the job runs and until the part is accepted',
   assert.equal(text(controls({ status: 'running', stopRequested: true })), 'Good part ✓')
 })
 
-test('the review offers good and bad, each with its hint', () => {
-  const html = render(h(Review, { jobId: 'j1' }))
+test('the review offers good and bad, bad saying whether it holds the job or finishes the open notes', () => {
+  const html = render(h(Review, { jobId: 'j1', openNotes: 0, onHold: () => {} }))
   assert.match(html, /<button class="good" title="The result is right: mark the job done">Good<\/button>/)
-  assert.match(html, /<button class="danger" title="Send it back to the agent for another pass">Bad<\/button>/)
+  assert.match(html, /<button class="danger" title="Put the job on hold[^"]*">Bad<\/button>/)
+  assert.match(render(h(Review, { jobId: 'j1', openNotes: 2, onHold: () => {} })), /<button class="danger" title="Send it back to the agent to finish the notes still open">Bad<\/button>/)
 })
 
 test('who pays by default follows the billing the server sent', async () => {

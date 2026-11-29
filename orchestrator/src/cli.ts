@@ -13,7 +13,7 @@ import { writeSyntheticFixtures } from './fixtures.ts'
 import { startPilotServer, type PilotServer } from './pilot-server.ts'
 import { recoverJob, runJob, type RunOptions } from './run.ts'
 import { Queue } from './queue.ts'
-import { loadConfig } from './config.ts'
+import { loadConfig, saveSettings, settingsOf } from './config.ts'
 import { apiKeyConfigured } from './agent.ts'
 import { regress, regressTable, saveRegress } from './regress.ts'
 import { pinUpstream } from './sync-check.ts'
@@ -70,14 +70,20 @@ async function pilot(queue?: Queue): Promise<PilotServer> {
     pricing: config.pricing,
     agent: {
       models: config.agent.models,
-      defaultModel: values.model ?? config.agent.model,
+      // Getters: the settings page changes these while the server runs.
+      get defaultModel() {
+        return values.model ?? config.agent.model
+      },
       defaultAuth: (queue ? config.auth.queueMode : null) ?? config.auth.mode,
       // Read on each ask: a key added to orchestrator/.env shows without a restart.
       get apiKey() {
         return apiKeyConfigured()
       },
-      onCreditExhausted: config.auth.onCreditExhausted,
+      get onCreditExhausted() {
+        return config.auth.onCreditExhausted
+      },
     },
+    ...(queue ? { settings: { get: () => settingsOf(config), set: (raw: unknown) => saveSettings(config, raw) } } : {}),
   }
   try {
     return await startPilotServer({ ...o, port })
@@ -110,16 +116,21 @@ if (command === 'regress') {
   for (const path of writeSyntheticFixtures(values.dir)) console.log(path)
 } else if (command === 'serve') {
   const queue = new Queue({ ...runOptions(), root: values.root, inboxDir: values.inbox, config })
+  try {
+    queue.start()
+  } catch (e) {
+    console.error(`[eitri] ${e instanceof Error ? e.message : e}`)
+    process.exit(1)
+  }
   const server = await pilot(queue)
-  queue.start()
   console.error(`[eitri] watching ${values.inbox ?? join(values.root, 'inbox')}; pilot window: ${server.url}  (Ctrl-C to stop)`)
   let stopping = false
-  // SIGTERM (kill, a service manager) stops the same way as Ctrl-C: the running job finishes first.
+  // SIGTERM (kill, a service manager) stops the same way as Ctrl-C: the running jobs finish first.
   const stop = async () => {
     // A second Ctrl-C leaves at once; the job running is recovered from its journal next time.
     if (stopping) process.exit(130)
     stopping = true
-    console.error(queue.current ? `[eitri] finishing ${queue.current}; Ctrl-C again to quit now` : '[eitri] stopping')
+    console.error(queue.current.length ? `[eitri] finishing ${queue.current.join(', ')}; Ctrl-C again to quit now` : '[eitri] stopping')
     await queue.stop()
     await server.close()
     process.exit(0)

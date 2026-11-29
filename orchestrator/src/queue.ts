@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The job queue behind `eitri serve`: scans dropped in inbox/ become jobs, run
-// one at a time in queue order; the person reorders, cancels and re-queues from
-// the pilot window. The order is kept in jobs/queue.json; everything else is
+// in queue order, up to queue.maxParallel at once; the person reorders, holds,
+// cancels and re-queues from the pilot window. The order and the jobs on hold
+// are kept in jobs/queue.json; everything else is
 // read from the jobs' journals. The queue writes only to journals of jobs that
 // are not running; a running job is reached through its own inbox file.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -22,6 +23,16 @@ export interface QueueOptions extends RunOptions {
   inboxDir?: string
   pollMs?: number
   config: Config
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    // EPERM: alive, someone else's.
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
 }
 
 const journalOf = (root: string, jobId: string) => join(root, 'jobs', jobId, 'journal.jsonl')
@@ -71,7 +82,10 @@ export class Queue {
   private wake: (() => void) | null = null
   private loopDone: Promise<void> | null = null
   private watcher: ReturnType<typeof setInterval> | null = null
-  current: string | null = null
+  /** The jobs running now, each with its run. */
+  private readonly running = new Map<string, Promise<void>>()
+  /** Queued jobs the person put on hold: they keep their place and are skipped until released. */
+  readonly held = new Set<string>()
   /** Set when the API key ran out of credit (auth.onCreditExhausted: pause_queue). */
   paused: string | null = null
   /** The subscription stands in for the key once its credit ran out (fallback_subscription). */
@@ -81,15 +95,26 @@ export class Queue {
     this.o = o
     this.orderPath = join(o.root, 'jobs', 'queue.json')
     this.inboxDir = o.inboxDir ?? join(o.root, 'inbox')
-    this.paused = this.file().paused
+    const f = this.file()
+    this.paused = f.paused
+    for (const id of f.held) this.held.add(id)
   }
 
-  private file(): { order: string[]; paused: string | null } {
+  get current(): string[] {
+    return [...this.running.keys()]
+  }
+
+  /** Runs that hold a parallel slot: a paused one waits on the person, so it leaves its slot to the next job. */
+  get busy(): number {
+    return [...this.running.keys()].filter((id) => this.stateOf(id).status !== 'paused').length
+  }
+
+  private file(): { order: string[]; paused: string | null; held: string[] } {
     try {
-      const f = JSON.parse(readFileSync(this.orderPath, 'utf8')) as { order?: string[]; paused?: string | null }
-      return { order: f.order ?? [], paused: f.paused ?? null }
+      const f = JSON.parse(readFileSync(this.orderPath, 'utf8')) as { order?: string[]; paused?: string | null; held?: string[] }
+      return { order: f.order ?? [], paused: f.paused ?? null, held: f.held ?? [] }
     } catch {
-      return { order: [], paused: null }
+      return { order: [], paused: null, held: [] }
     }
   }
 
@@ -99,7 +124,21 @@ export class Queue {
 
   private save(order: string[], paused = this.paused) {
     mkdirSync(join(this.o.root, 'jobs'), { recursive: true })
-    writeFileSync(this.orderPath, JSON.stringify({ order, paused }, null, 1))
+    writeFileSync(this.orderPath, JSON.stringify({ order, paused, held: [...this.held] }, null, 1))
+  }
+
+  /** A queued job waits, keeping its place, until released. */
+  hold(jobId: string) {
+    const s = this.stateOf(jobId)
+    if (s.status !== 'queued') throw new Error(`${jobId} is ${s.status}: only a queued job is put on hold`)
+    this.held.add(jobId)
+    this.save(this.order())
+  }
+
+  release(jobId: string) {
+    this.held.delete(jobId)
+    this.save(this.order())
+    this.wake?.()
   }
 
   /** The queue picks no new job until resumed (a run in progress goes on). */
@@ -206,6 +245,7 @@ export class Queue {
     const s = this.stateOf(jobId)
     if (s.status === 'queued' || s.status === 'running' || s.status === 'paused') throw new Error(`${jobId} is ${s.status}`)
     const m = mode === 'correction' && s.lastResult ? 'correction' : 'fresh'
+    this.held.delete(jobId)
     new Journal(journalOf(this.o.root, jobId)).append('job.queued', { reason, mode: m })
     this.wake?.()
   }
@@ -218,6 +258,7 @@ export class Queue {
     if (s.scan && dirname(resolve(s.scan)) === resolve(this.inboxDir, 'taken')) rmSync(s.scan, { force: true })
     rmSync(join(this.o.root, 'outbox', jobId), { recursive: true, force: true })
     rmSync(join(this.o.root, 'jobs', jobId), { recursive: true, force: true })
+    if (this.held.delete(jobId)) this.save(this.order())
     this.o.log?.(`deleted ${jobId}`)
   }
 
@@ -238,7 +279,18 @@ export class Queue {
     }
   }
 
+  /** jobs/serve.lock holds the pid of the queue that owns the jobs: a second one would recover the same jobs,
+   *  kill the first one's ScanRuler on the way and run past maxParallel. */
+  private lock() {
+    const path = join(this.o.root, 'jobs', 'serve.lock')
+    mkdirSync(dirname(path), { recursive: true })
+    const pid = Number(existsSync(path) ? readFileSync(path, 'utf8') : 0)
+    if (pid && pid !== process.pid && alive(pid)) throw new Error(`another eitri serve (pid ${pid}) runs these jobs; stop it first`)
+    writeFileSync(path, String(process.pid))
+  }
+
   start() {
+    this.lock()
     mkdirSync(this.inboxDir, { recursive: true })
     this.watcher = setInterval(() => {
       try {
@@ -250,20 +302,25 @@ export class Queue {
     this.loopDone = this.loop()
   }
 
-  /** Stops taking new jobs and waits for the one running to end. */
+  /** Stops taking new jobs and waits for those running to end. */
   async stop() {
     this.stopped = true
     if (this.watcher) clearInterval(this.watcher)
     this.wake?.()
     await this.loopDone
+    rmSync(join(this.o.root, 'jobs', 'serve.lock'), { force: true })
   }
 
   private async loop() {
     // Jobs a crash left running are picked up first, from their journals.
     const crashed = readJobs(this.o.root).filter((j) => j.state.status === 'running' || j.state.status === 'paused').map((j) => j.jobId)
     while (!this.stopped) {
-      const recover = crashed.shift()
-      const next = recover ?? (this.paused ? undefined : this.order()[0])
+      // Read each time: the settings page changes it while the queue runs.
+      // running.size first: the journals are only read when every slot looks taken.
+      const free = this.running.size < this.o.config.queue.maxParallel || this.busy < this.o.config.queue.maxParallel
+      const recover = free ? crashed.shift() : undefined
+      // A job just started is still queued in its journal until its run writes job.started: running keeps it from starting twice.
+      const next = recover ?? (free && !this.paused ? this.order().find((id) => !this.running.has(id) && !this.held.has(id)) : undefined)
       if (!next) {
         await new Promise<void>((done) => {
           this.wake = done
@@ -272,32 +329,42 @@ export class Queue {
         this.wake = null
         continue
       }
-      this.current = next
-      // The credit fallback wins over the job's own choice: a key run dry cannot pay for it.
-      const defaultAuth = () => this.authOverride ?? readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
-      const auth = this.authOverride ?? this.stateOf(next).agentAuth ?? defaultAuth()
-      try {
-        const r = recover ? await recoverJob(next, { ...this.o, auth, defaultAuth }) : await startQueuedJob(next, { ...this.o, auth, defaultAuth })
-        this.o.log?.(`${next}: ${r.status}${r.error ? ` (${r.error})` : ''}`)
-        if (r.creditExhausted) {
-          // The job goes back to the front: it is not the part's fault the key ran dry.
-          this.requeue(next, 'fresh', 'API credit exhausted')
-          this.save([next, ...this.order().filter((id) => id !== next)])
-          if (this.o.config.auth.onCreditExhausted === 'fallback_subscription') {
-            this.authOverride = 'subscription'
-            this.o.log?.('API credit exhausted: the queue goes on with the subscription')
-          } else {
-            this.pause('API credit exhausted')
-            this.o.log?.('API credit exhausted: the queue is paused until resumed from the pilot window')
-          }
+      this.running.set(
+        next,
+        this.runOne(next, Boolean(recover)).finally(() => {
+          this.running.delete(next)
+          this.wake?.()
+        }),
+      )
+    }
+    await Promise.all(this.running.values())
+  }
+
+  private async runOne(next: string, recover: boolean) {
+    // The credit fallback wins over the job's own choice: a key run dry cannot pay for it.
+    const defaultAuth = () => this.authOverride ?? readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
+    const auth = this.authOverride ?? this.stateOf(next).agentAuth ?? defaultAuth()
+    try {
+      const r = recover ? await recoverJob(next, { ...this.o, auth, defaultAuth }) : await startQueuedJob(next, { ...this.o, auth, defaultAuth })
+      this.o.log?.(`${next}: ${r.status}${r.error ? ` (${r.error})` : ''}`)
+      if (r.creditExhausted) {
+        // The job goes back to the front: it is not the part's fault the key ran dry.
+        this.requeue(next, 'fresh', 'API credit exhausted')
+        this.save([next, ...this.order().filter((id) => id !== next)])
+        if (this.o.config.auth.onCreditExhausted === 'fallback_subscription') {
+          this.authOverride = 'subscription'
+          this.o.log?.('API credit exhausted: the queue goes on with the subscription')
+        } else if (!this.paused) {
+          // Jobs running beside it go on; each that runs dry comes back to the queue the same way.
+          this.pause('API credit exhausted')
+          this.o.log?.('API credit exhausted: the queue is paused until resumed from the pilot window')
         }
-      } catch (e) {
-        this.o.log?.(`${next}: could not run: ${e instanceof Error ? e.message : e}`)
-        // A job that cannot even start must not block the queue.
-        const s = jobState(readJournal(journalOf(this.o.root, next)))
-        if (s.status === 'queued' || s.status === 'running') new Journal(journalOf(this.o.root, next)).append('job.failed', { error: e instanceof Error ? e.message : String(e), durationMs: 0 })
       }
-      this.current = null
+    } catch (e) {
+      this.o.log?.(`${next}: could not run: ${e instanceof Error ? e.message : e}`)
+      // A job that cannot even start must not block the queue.
+      const s = jobState(readJournal(journalOf(this.o.root, next)))
+      if (s.status === 'queued' || s.status === 'running') new Journal(journalOf(this.o.root, next)).append('job.failed', { error: e instanceof Error ? e.message : String(e), durationMs: 0 })
     }
   }
 }

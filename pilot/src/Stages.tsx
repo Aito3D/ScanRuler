@@ -48,7 +48,7 @@ export function stageRows(events: JournalEvent[], live: boolean, now: number): S
 export function StageBar({ events, state, now, clock }: { events: JournalEvent[]; state: JobState; now: number; clock: (ms: number) => string }) {
   const live = state.status === 'running' || state.status === 'paused'
   const rows = stageRows(events, live, now)
-  if (!rows.some((r) => r.status !== 'todo')) return null
+  // Drawn before any stage too: a queued job shows the stages to come, and the page grid keeps its rows.
   return (
     <ol className="stagebar" aria-label={t.stagesTitle}>
       {rows.map((r) => (

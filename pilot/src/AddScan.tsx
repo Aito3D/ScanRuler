@@ -46,6 +46,7 @@ const sendingRow = (file: File, i: number, profile: string): JobSummary => ({
   snapshots: 0,
   created: new Date().toISOString(),
   position: null,
+  held: false,
   mode: 'fresh',
   attempts: 0,
   endReason: null,

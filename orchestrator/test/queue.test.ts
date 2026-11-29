@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Queue, queueOrder, settledFiles } from '../src/queue.ts'
-import { loadConfig } from '../src/config.ts'
+import { loadConfig, saveSettings } from '../src/config.ts'
 import { Journal, readJournal } from '../src/journal.ts'
 import { jobState, keptSnapshots } from '../../shared/src/jobState.ts'
 import { emptyJobState, type JobState } from '../src/journal.ts'
@@ -90,4 +90,66 @@ test('an earlier snapshot with its STEP and project becomes the result of an end
   // A pass after the choice adds snapshots that stay, past a cut made before them.
   snap(4, null, null)
   assert.deepEqual(keptSnapshots(journal.events()).map((e) => e.data.n), [1, 4])
+})
+
+test('a queued job put on hold keeps its place, is kept in queue.json, and only a queued job is held', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-hold-'))
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  writeFileSync(join(root, 'part.stl'), 'solid')
+  const [a, b] = [q.add(join(root, 'part.stl')), q.add(join(root, 'part.stl'))]
+  q.hold(a)
+  assert.deepEqual(q.order(), [a, b], 'held, still in its place')
+  assert.deepEqual([...new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() }).held], [a], 'kept across a restart')
+  q.release(a)
+  assert.equal(q.held.size, 0)
+  new Journal(join(root, 'jobs', b, 'journal.jsonl')).append('job.failed', { error: 'x', durationMs: 0 })
+  assert.throws(() => q.hold(b), /only a queued job/)
+})
+
+test('a paused job does not hold one of the parallel slots', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-slots-'))
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  writeFileSync(join(root, 'part.stl'), 'solid')
+  const [a, b] = [q.add(join(root, 'part.stl')), q.add(join(root, 'part.stl'))]
+  for (const id of [a, b]) new Journal(join(root, 'jobs', id, 'journal.jsonl')).append('job.started', { mode: 'fresh', attempt: 1 })
+  const running = (q as unknown as { running: Map<string, Promise<void>> }).running
+  running.set(a, new Promise(() => {}))
+  running.set(b, new Promise(() => {}))
+  assert.equal(q.busy, 2)
+  new Journal(join(root, 'jobs', a, 'journal.jsonl')).append('job.paused', {})
+  assert.equal(q.busy, 1, 'the paused run leaves its slot to the next job')
+  new Journal(join(root, 'jobs', a, 'journal.jsonl')).append('job.resumed', {})
+  assert.equal(q.busy, 2)
+})
+
+test('settings are checked, written over config.local.json and applied to the running config', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'eitri-settings-')), 'config.local.json')
+  writeFileSync(path, JSON.stringify({ pricing: { currency: 'EUR', models: {} } }))
+  const c = loadConfig()
+  const before = c.budgets
+  const s = saveSettings(c, { maxParallel: 3, model: c.agent.models[0].id, budgets: { ...before, maxAgentTurns: 80 } }, path)
+  assert.deepEqual([s.maxParallel, c.queue.maxParallel, c.budgets.maxAgentTurns, s.model], [3, 3, 80, c.agent.models[0].id])
+  const saved = JSON.parse(readFileSync(path, 'utf8'))
+  assert.deepEqual([saved.pricing.currency, saved.queue.maxParallel, saved.budgets.maxAgentTurns], ['EUR', 3, 80], 'what was there stays')
+  assert.equal(saveSettings(c, { model: null }, path).model, null, 'null: the CLI default')
+  assert.throws(() => saveSettings(c, { maxParallel: 0 }, path), /maxParallel/)
+  assert.throws(() => saveSettings(c, { model: 'nope' }, path), /no model/)
+  assert.throws(() => saveSettings(c, { defaultProfile: 'nope' }, path), /defaultProfile/)
+  assert.equal(c.queue.maxParallel, 3, 'a refused save changes nothing')
+})
+
+test('a second queue on the same jobs refuses to start while the first one lives', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-lock-'))
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig() })
+  q.start()
+  // pid 1 (launchd/init) is always alive: it stands for another eitri serve.
+  writeFileSync(join(root, 'jobs', 'serve.lock'), '1')
+  assert.throws(() => new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() }).start(), /another eitri serve \(pid 1\)/)
+  writeFileSync(join(root, 'jobs', 'serve.lock'), String(process.pid))
+  await q.stop()
+  assert.equal(existsSync(join(root, 'jobs', 'serve.lock')), false)
+  writeFileSync(join(root, 'jobs', 'serve.lock'), '999999')
+  const again = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig() })
+  again.start()
+  await again.stop()
 })

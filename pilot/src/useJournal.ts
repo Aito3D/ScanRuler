@@ -93,6 +93,8 @@ export interface JobSummary {
   snapshots: number
   created: string | null
   position: number | null
+  /** Queued, but on hold: skipped until released. */
+  held: boolean
   mode: string
   attempts: number
   endReason: string | null
@@ -175,7 +177,7 @@ export function useJobs(): JobSummary[] | null {
   return useMemo(() => jobs && [...jobChanges].reduce((js, f) => f(js), jobs), [jobs, tick])
 }
 
-export type QueueAction = { action: 'move'; jobId: string; to: number } | { action: 'cancel' | 'requeue' | 'delete'; jobId: string }
+export type QueueAction = { action: 'move'; jobId: string; to: number } | { action: 'cancel' | 'requeue' | 'delete' | 'hold' | 'release'; jobId: string }
 
 /** What a queue action will do to the job list, shown before the server has done it. */
 export function queueChange(a: QueueAction): JobsChange {
@@ -185,6 +187,7 @@ export function queueChange(a: QueueAction): JobsChange {
     const set = (o: Partial<JobSummary>) => jobs.map((j) => (j.jobId === a.jobId ? { ...j, ...o } : j))
     let list = jobs
     if (a.action === 'delete') list = jobs.filter((j) => j.jobId !== a.jobId)
+    else if (a.action === 'hold' || a.action === 'release') list = set({ held: a.action === 'hold' })
     else if (a.action === 'requeue') {
       order.push(a.jobId)
       list = set({ status: 'queued', endReason: null })

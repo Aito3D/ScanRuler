@@ -2,11 +2,11 @@
 // The header's job controls: run time and usage, the job's agent and profile, pause/stop and the review.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AuthMode, JournalEvent, NoteAnchor, NotePriority } from '../../shared/src/journal.ts'
+import type { AuthMode, JournalEvent } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
 import { t } from './locale.ts'
 import { useBilling, useServerInfo } from './server.ts'
-import { clock, modelLabel, money, sendToJob, tokens, usageOf, type UsageEvent } from './util.ts'
+import { clock, modelLabel, money, post, sendToJob, tokens, usageOf, type UsageEvent } from './util.ts'
 
 /** How long the run has taken: ticking while it runs, its final time once it ended. */
 export function Elapsed({ state, now }: { state: JobState; now: number }) {
@@ -163,47 +163,29 @@ export function Controls({ jobId, state }: { jobId: string; state: JobState }) {
   )
 }
 
-/** A result that needs review: good marks it done; bad sends it back for a correction pass with a note saying why. */
-export function Review({ jobId }: { jobId: string }) {
-  const [why, setWhy] = useState<string | null>(null)
+/** A result that needs review: good marks it done. Bad asks no reason: with notes still open the agent goes back to them at once;
+ *  with none the job waits for the person's notes, and the first one sent re-queues it for a correction pass. */
+export function Review({ jobId, openNotes, onHold }: { jobId: string; openNotes: number; onHold: () => void }) {
+  const [held, setHeld] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const good = async () => setError(await sendToJob(jobId, 'control', { type: 'approve' }, 'job.approved', (rid) => ({ rid })))
   const bad = async () => {
-    const text = why?.trim() || t.review.badDefault
-    const priority: NotePriority = 'correction'
-    const anchor: NoteAnchor = { kind: 'part' }
-    setWhy(null)
-    setError(await sendToJob(jobId, 'notes', { text, priority, anchor }, 'note.created', (noteId) => ({ noteId, text, priority, anchor })))
+    if (openNotes) return setError(await post(jobId, 'queue', { action: 'rework', jobId }))
+    setHeld(true)
+    onHold()
   }
   return (
     <div className="controls">
-      {why === null ? (
+      {held ? (
+        <span className="warn">{t.review.held}</span>
+      ) : (
         <>
           <button className="good" onClick={good} title={t.review.goodHint}>
             {t.review.good}
           </button>
-          <button className="danger" onClick={() => setWhy('')} title={t.review.badHint}>
+          <button className="danger" onClick={bad} title={openNotes ? t.review.badOpenHint : t.review.badHint}>
             {t.review.bad}
           </button>
-        </>
-      ) : (
-        <>
-          <input
-            autoFocus
-            value={why}
-            maxLength={4000}
-            placeholder={t.review.why}
-            aria-label={t.review.why}
-            onChange={(e) => setWhy(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') bad()
-              if (e.key === 'Escape') setWhy(null)
-            }}
-          />
-          <button className="danger" onClick={bad}>
-            {t.review.sendBack}
-          </button>
-          <button onClick={() => setWhy(null)}>{t.controls.cancel}</button>
         </>
       )}
       {error && <span className="warn">{t.sendFailed(error)}</span>}

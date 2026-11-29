@@ -6,12 +6,13 @@ import { BillingChip } from './Billing.tsx'
 import { t } from './locale.ts'
 import { useServerInfo } from './server.ts'
 import { changeJobs, queueChange, type JobSummary, type QueueAction } from './useJournal.ts'
-import { clock, fmt, modelLabel, money, post, useNow } from './util.ts'
+import { clock, fmt, modelLabel, money, post, sendToJob, useNow } from './util.ts'
 
 export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused: string | null; onOpen: (jobId: string) => void }) {
   const [error, setError] = useState<string | null>(null)
   const { agent } = useServerInfo()
   const act = async (a: QueueAction) => setError(await changeJobs(queueChange(a), () => post(null, 'queue', a)))
+  const control = async (jobId: string, type: 'pause' | 'resume') => setError(await sendToJob(jobId, 'control', { type }, type === 'pause' ? 'job.paused' : 'job.resumed', (rid) => ({ rid })))
   // Resuming hides the banner at once; it comes back if the server refuses.
   const [resumed, setResumed] = useState(false)
   useEffect(() => {
@@ -106,6 +107,7 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                   </td>
                   <td>
                     <span className={`chip chip-${j.status}`}>{sending ? t.addScan.row : t.status[j.status as keyof typeof t.status] ?? j.status}</span>
+                    {j.held && <small className="warn"> {t.queue.held}</small>}
                     {live && j.stage && <small> {t.stage[j.stage as keyof typeof t.stage]}</small>}
                     {j.endReason && !live && (j.status !== 'done' || j.endReason === 'approved') && <small className="muted"> {t.reasons[j.endReason] ?? j.endReason}</small>}
                   </td>
@@ -131,6 +133,14 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                           ↓
                         </button>
                       </>
+                    )}
+                    {live && (
+                      <button onClick={() => control(j.jobId, j.status === 'running' ? 'pause' : 'resume')}>{j.status === 'running' ? t.controls.pause : t.controls.resume}</button>
+                    )}
+                    {j.status === 'queued' && (
+                      <button title={j.held ? t.queue.releaseHint : t.queue.holdHint} onClick={() => act({ action: j.held ? 'release' : 'hold', jobId: j.jobId })}>
+                        {j.held ? t.queue.release : t.queue.hold}
+                      </button>
                     )}
                     {(j.status === 'queued' || live) && <button onClick={() => act({ action: 'cancel', jobId: j.jobId })}>{t.queue.cancel}</button>}
                     {!live && j.status !== 'queued' && <button onClick={() => act({ action: 'requeue', jobId: j.jobId })}>{t.queue.requeue}</button>}

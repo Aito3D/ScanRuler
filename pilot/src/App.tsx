@@ -4,6 +4,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { jobState, keptSnapshots } from '../../shared/src/jobState.ts'
 import { AddScan } from './AddScan.tsx'
+import { SettingsView } from './Settings.tsx'
+import { JobPicker } from './JobPicker.tsx'
 import { BriefCard, CriteriaCard, FeaturesCard, HotspotsCard, Questions, UsageCard, VerdictCard } from './Cards.tsx'
 import { Feed } from './Feed.tsx'
 import { AgentPicker, Controls, Elapsed, ProfilePicker, Review, RunUsage } from './Header.tsx'
@@ -54,7 +56,7 @@ export function App() {
     if (jobId) history.replaceState(null, '', `#job=${encodeURIComponent(jobId)}`)
   }, [jobId])
   const { events, connected } = useJournal(jobId)
-  const [tab, setTab] = useState<'job' | 'queue'>('job')
+  const [tab, setTab] = useState<'job' | 'queue' | 'settings'>('job')
   const state = useMemo(() => jobState(events), [events])
   // Snapshots dropped by a final part chosen before them are no longer in the history.
   const snaps = useMemo(() => keptSnapshots(events), [events])
@@ -201,17 +203,18 @@ export function App() {
           <button className={tab === 'queue' ? 'on' : ''} onClick={() => setTab('queue')}>
             {t.tabs.queue(jobs?.filter((j) => j.status === 'queued').length ?? 0)}
           </button>
+          <button className={tab === 'settings' ? 'on' : ''} onClick={() => setTab('settings')}>
+            {t.tabs.settings}
+          </button>
         </nav>
-        <label className="job-pick">
-          <span className="sr-only">{t.job}</span>
-          <select value={jobId ?? ''} onChange={(e) => setPicked(e.target.value)} aria-label={t.job}>
-            {made?.map((j) => (
-              <option key={j.jobId} value={j.jobId}>
-                {j.jobId} — {t.status[j.status as keyof typeof t.status] ?? j.status}
-              </option>
-            ))}
-          </select>
-        </label>
+        <JobPicker
+          jobs={made ?? []}
+          value={jobId}
+          onPick={(id) => {
+            setPicked(id)
+            setTab('job')
+          }}
+        />
         <span key={landed} className={`chip chip-${state.status}${landed ? ' landed' : ''}`}>
           {state.endReason === 'approved' ? t.review.approved : t.status[state.status]}
         </span>
@@ -224,7 +227,7 @@ export function App() {
           serving={queueInfo.serving}
           onAdded={(id) => {
             setPicked(id)
-            setTab('queue')
+            setTab('job')
           }}
         />
         {jobId && <ProfilePicker key={`profile:${jobId}`} jobId={jobId} state={state} />}
@@ -244,10 +247,21 @@ export function App() {
           </button>
         )}
         {jobId && connected && <Controls key={`controls:${jobId}`} jobId={jobId} state={state} />}
-        {jobId && connected && state.status === 'needs_review' && <Review key={`review:${jobId}`} jobId={jobId} />}
+        {jobId && connected && state.status === 'needs_review' && (
+          <Review
+            key={`review:${jobId}`}
+            jobId={jobId}
+            openNotes={openNotes}
+            onHold={() => {
+              setPanel('notes')
+              setTimeout(() => document.getElementById('note-text')?.focus())
+            }}
+          />
+        )}
       </header>
       {tab === 'job' && <StageBar events={events} state={state} now={now} clock={clock} />}
 
+      {tab === 'settings' && <SettingsView />}
       {tab === 'queue' && (
         <QueueView
           jobs={jobs ?? []}

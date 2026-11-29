@@ -26,9 +26,13 @@ const run = [
   ev(75, 'stage.started', { stage: 'build' }),
 ]
 
-test('before any stage the bar is not drawn', () => {
-  assert.equal(bar([], 'queued', 0), '')
-  assert.equal(bar([ev(0, 'job.created')], 'queued', 0), '')
+test('before any stage the bar shows every stage still to come', () => {
+  for (const events of [[], [ev(0, 'job.created')]]) {
+    const html = bar(events, 'queued', 0)
+    assert.match(html, /^<ol class="stagebar"/)
+    assert.doesNotMatch(html, /stg-(done|active|failed|skipped)/)
+    assert.equal((html.match(/class="stg stg-todo"/g) ?? []).length, (html.match(/<li /g) ?? []).length)
+  }
 })
 
 test('a running job: done stages with their time, the current one ticking, one passed over marked skipped', () => {
