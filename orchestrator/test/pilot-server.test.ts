@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Journal } from '../src/journal.ts'
@@ -17,6 +17,9 @@ new Journal(join(root, 'jobs', 'waiting', 'journal.jsonl')).append('job.created'
 const ended = new Journal(join(root, 'jobs', 'ended', 'journal.jsonl'))
 ended.append('job.created', { jobId: 'ended', scan: '/s.stl', units: 'mm' })
 ended.append('job.failed', { error: 'x', durationMs: 1 })
+const review = new Journal(join(root, 'jobs', 'review', 'journal.jsonl'))
+review.append('job.created', { jobId: 'review', scan: '/s.stl', units: 'mm' })
+review.append('job.finished', { status: 'needs_review', step: 's.step', project: 'p.json', durationMs: 1 })
 
 const post = (port: number, path: string, body: string, headers: Record<string, string>) =>
   new Promise<number>((done, fail) => {
@@ -53,6 +56,124 @@ test('writes are accepted only from the window, well-formed, for a live job', as
     assert.equal(await post(port, '/api/jobs/ended/control', '{"type":"profile","profile":"usine"}', json), 409, 'not once the job has ended')
     assert.equal(await post(port, '/api/jobs/nope/notes', note, json), 404)
     assert.ok(!existsSync(join(root, 'jobs', 'ended', 'inbox.jsonl')))
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('a scan sent from the window becomes a queued job; nothing else is taken', async () => {
+  const taken = join(root, 'taken')
+  const added: { path: string; source?: string; profile?: string; first?: boolean; agent?: [string | null, string | null]; brief?: string; approved?: string } = { path: '' }
+  const queue = {
+    order: () => [],
+    move: (_: string, to: number) => (added.first = to === 0),
+    cancel() {},
+    requeue() {},
+    approve: (jobId: string) => (added.approved = jobId),
+    remove() {},
+    setProfile: (_: string, p: string) => (added.profile = p),
+    setAgent: (_: string, model: string | null, auth: string | null) => (added.agent = [model, auth]),
+    setBrief: (_: string, text: string) => (added.brief = text),
+    resume() {},
+    paused: null,
+    add: (path: string, source?: string) => {
+      Object.assign(added, { path, source })
+      return 'new-job'
+    },
+    takenPath: (name: string) => {
+      mkdirSync(taken, { recursive: true })
+      return join(taken, name)
+    },
+  }
+  const agent = { models: [{ id: 'claude-sonnet-5-5', label: 'Sonnet' }], defaultModel: null, defaultAuth: 'subscription' as const, apiKey: false, onCreditExhausted: 'pause_queue' as const }
+  const pilot = await startPilotServer({ root, port: 0, queue, agent, profiles: [{ name: 'usine', label: 'Usinée', tolerance: 0.1, minWithinPct: 90, maxDeviation: 0.3, maxVolumeErrorPct: 2 }] })
+  const port = Number(new URL(pilot.url).port)
+  const bin = { 'content-type': 'application/octet-stream', origin: `http://127.0.0.1:${port}` }
+  try {
+    assert.equal(await post(port, '/api/scans?name=../../part%201.stl&profile=usine&first=1', 'solid x', bin), 201)
+    assert.equal(added.path, join(taken, 'part 1.stl'), 'the name is stripped of any folder')
+    assert.equal(readFileSync(added.path, 'utf8'), 'solid x')
+    assert.deepEqual([added.source, added.profile, added.first], ['part 1.stl', 'usine', true])
+    assert.equal(await post(port, '/api/scans?name=b.stl&model=claude-sonnet-5-5&auth=subscription', 'x', bin), 201)
+    assert.deepEqual(added.agent, ['claude-sonnet-5-5', 'subscription'], 'the model and billing chosen go with the job')
+    const brief = 'Bouton de réglage : la fente de clé est cassée, la reconstruire. '.repeat(60).slice(0, 4000)
+    assert.equal(await post(port, `/api/scans?name=d.stl&brief=${encodeURIComponent(brief)}`, 'x', bin), 201, 'a long brief fits in the query')
+    assert.equal(added.brief, brief.trim(), 'the brief goes with the job, set before the queue can start it')
+    assert.equal(await post(port, `/api/scans?name=e.stl&brief=${'x'.repeat(4001)}`, 'x', bin), 400, 'not too long')
+    assert.equal(await post(port, '/api/scans?name=c.stl&model=gpt-9', 'x', bin), 400, 'only a model the config offers')
+    assert.equal(await post(port, '/api/scans?name=c.stl&auth=api_key', 'x', bin), 400, 'no credits without a key')
+    const json = { 'content-type': 'application/json', origin: bin.origin }
+    added.agent = undefined
+    assert.equal(await post(port, '/api/jobs/waiting/control', '{"type":"agent","model":"claude-sonnet-5-5","auth":null}', json), 202, 'a queued job takes a model')
+    assert.deepEqual(added.agent, ['claude-sonnet-5-5', null])
+    assert.equal(await post(port, '/api/jobs/live/control', '{"type":"agent","model":null,"auth":null,"rid":"rAgent01"}', json), 202, 'a running agent switches at its next safe point')
+    assert.match(readFileSync(join(root, 'jobs', 'live', 'inbox.jsonl'), 'utf8'), /"type":"agent"/)
+    assert.equal(await post(port, '/api/jobs/waiting/control', JSON.stringify({ type: 'brief', text: '  Knob, the key slot is broken: rebuild it  ' }), json), 202, 'a queued job takes a brief')
+    assert.equal(added.brief, 'Knob, the key slot is broken: rebuild it')
+    assert.equal(await post(port, '/api/jobs/live/control', '{"type":"brief","text":"x"}', json), 409, 'a running job takes notes, not a brief')
+    assert.equal(await post(port, '/api/jobs/waiting/control', JSON.stringify({ type: 'brief', text: 'x'.repeat(4001) }), json), 400, 'not too long')
+    assert.equal(await post(port, '/api/jobs/ended/control', '{"type":"approve"}', json), 409, 'a failed job is not approved')
+    assert.equal(await post(port, '/api/jobs/review/control', '{"type":"approve"}', json), 202, 'a result that needs review is')
+    assert.equal(added.approved, 'review')
+    assert.equal(await post(port, '/api/scans?name=evil.sh', 'x', bin), 400, 'only scan files')
+    assert.equal(await post(port, '/api/scans?name=a.stl&profile=nope', 'x', bin), 400, 'only a known profile')
+    assert.equal(await post(port, '/api/scans?name=a.stl', '', bin), 400, 'not empty')
+    assert.equal(await post(port, '/api/scans?name=a.stl', 'x', { ...bin, 'content-type': 'text/plain' }), 403, 'a cross-site form cannot send one')
+    assert.equal(await post(port, '/api/scans?name=a.stl', 'x', { ...bin, origin: 'https://evil.example' }), 403)
+    assert.deepEqual(readdirSync(taken).sort(), ['b.stl', 'd.stl', 'part 1.stl'], 'refused uploads leave no file')
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('without the queue a scan cannot be sent', async () => {
+  const pilot = await startPilotServer({ root, port: 0 })
+  const port = Number(new URL(pilot.url).port)
+  try {
+    assert.equal(await post(port, '/api/scans?name=a.stl', 'x', { 'content-type': 'application/octet-stream', origin: `http://127.0.0.1:${port}` }), 503)
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('billing: the Console balance and who pays for new jobs, set from the window', async () => {
+  const pilot = await startPilotServer({ root, port: 0 })
+  const port = Number(new URL(pilot.url).port)
+  const json = { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` }
+  try {
+    assert.equal(await post(port, '/api/billing', '{"balanceUsd":200}', json), 200)
+    assert.equal(await post(port, '/api/billing', '{"defaultAuth":"api_key"}', json), 400, 'no credits without a key')
+    assert.equal(await post(port, '/api/billing', '{"balanceUsd":-5}', json), 400)
+    assert.equal(await post(port, '/api/billing', '{"defaultAuth":"subscription"}', { ...json, origin: 'https://evil.example' }), 403)
+    const b = await (await fetch(`${pilot.url}api/billing`)).json()
+    assert.equal(b.credits.balanceUsd, 200)
+    assert.equal(b.credits.leftUsd, 200)
+    assert.equal(b.apiKey, false)
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('a report is asked for by a real job id only', async () => {
+  const pilot = await startPilotServer({ root, port: 0 })
+  try {
+    for (const id of ['nope', '..', 'a%2F..%2F..', 'live']) assert.equal((await fetch(`${pilot.url}api/jobs/${id}/report.md`)).status, 404, id)
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('the job list follows a journal as it grows, though summaries are kept between asks', async () => {
+  const pilot = await startPilotServer({ root, port: 0 })
+  const grow = new Journal(join(root, 'jobs', 'grow', 'journal.jsonl'))
+  grow.append('job.created', { jobId: 'grow', scan: '/s.stl', units: 'mm' })
+  const status = async () => ((await (await fetch(`${pilot.url}api/jobs`)).json()) as { jobId: string; status: string }[]).find((j) => j.jobId === 'grow')?.status
+  try {
+    const before = await status()
+    assert.equal(await status(), before)
+    grow.append('job.started', { mode: 'fresh', attempt: 1 })
+    assert.equal(await status(), 'running')
+    assert.notEqual(before, 'running')
   } finally {
     await pilot.close()
   }

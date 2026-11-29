@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The job as its journal tells it: the one reading of the journal that the
 // orchestrator (recovery, queue) and the pilot window share.
-import type { EventMap, JobStatus, JournalEvent, NoteAnchor, NotePriority, RunMode, Stage } from './journal.ts'
+import type { AuthMode, EventMap, JobStatus, JournalEvent, NoteAnchor, NotePriority, RunMode, Stage } from './journal.ts'
 
 export interface NoteState {
   noteId: string
@@ -26,6 +26,8 @@ export interface JobState {
   progress: string[]
   notes: NoteState[]
   stopRequested: boolean
+  /** The stop is the person accepting the model as it stands. */
+  accepted: boolean
   /** Request ids from the pilot window already applied. */
   rids: Set<string>
   /** Runs begun so far, and the mode the next (or current) run takes. */
@@ -43,6 +45,14 @@ export interface JobState {
   runStarted: string | null
   runEnded: string | null
   stageStarted: string | null
+  /** The model and billing chosen for the next run (null: the configured default)… */
+  agentModel: string | null
+  agentAuth: AuthMode | null
+  /** …and what the current or last run used. */
+  runModel: string | null
+  runAuth: AuthMode | null
+  /** The person's brief on the part, handed to the planner and every agent session. */
+  brief: string | null
 }
 
 export const emptyJobState = (): JobState => ({
@@ -57,6 +67,7 @@ export const emptyJobState = (): JobState => ({
   progress: [],
   notes: [],
   stopRequested: false,
+  accepted: false,
   rids: new Set(),
   attempts: 0,
   mode: 'fresh',
@@ -68,6 +79,11 @@ export const emptyJobState = (): JobState => ({
   runStarted: null,
   runEnded: null,
   stageStarted: null,
+  agentModel: null,
+  agentAuth: null,
+  runModel: null,
+  runAuth: null,
+  brief: null,
 })
 
 /** One event folded into the state, in place: a live reader keeps its state
@@ -88,10 +104,24 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
     case 'validation.result':
       s.lastValidation = e.data
       break
+    case 'job.brief_set':
+      s.brief = e.data.text.trim() || null
+      if (e.data.rid) s.rids.add(e.data.rid)
+      break
+    case 'job.agent_set':
+      s.agentModel = e.data.model
+      s.agentAuth = e.data.auth
+      if (e.data.rid) s.rids.add(e.data.rid)
+      break
+    case 'agent.switched':
+      s.runAuth = e.data.auth
+      s.runModel = e.data.model
+      break
     case 'job.queued':
       s.status = 'queued'
       s.mode = e.data.mode
       s.stopRequested = false
+      s.accepted = false
       break
     case 'job.started':
       s.runStarted = e.ts
@@ -99,8 +129,11 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.status = 'running'
       s.mode = e.data.mode
       s.attempts = e.data.attempt
+      s.runAuth = e.data.auth ?? null
+      s.runModel = e.data.model ?? null
       s.finished = null
       s.stopRequested = false
+      s.accepted = false
       s.endReason = null
       break
     case 'job.recovered':
@@ -108,6 +141,7 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.runEnded = null
       s.status = 'running'
       s.stopRequested = false
+      s.accepted = false
       break
     case 'job.paused':
       s.status = 'paused'
@@ -119,6 +153,7 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       break
     case 'job.stop_requested':
       s.stopRequested = true
+      if (e.data.accepted) s.accepted = true
       if (e.data.rid) s.rids.add(e.data.rid)
       break
     case 'job.finished':
@@ -126,6 +161,11 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.status = e.data.status
       s.lastResult = { step: e.data.step, project: e.data.project }
       s.endReason = e.data.reason ?? null
+      break
+    case 'job.approved':
+      s.status = 'done'
+      s.endReason = 'approved'
+      if (e.data.rid) s.rids.add(e.data.rid)
       break
     case 'job.failed':
       s.runEnded = e.ts
@@ -153,6 +193,12 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.rids.add(e.data.noteId)
       s.notes.push({ noteId: e.data.noteId, text: e.data.text, priority: e.data.priority, anchor: e.data.anchor, ts: e.ts, status: 'pending' })
       break
+    case 'note.priority_set': {
+      if (e.data.rid) s.rids.add(e.data.rid)
+      const n = s.notes.find((x) => x.noteId === e.data.noteId)
+      if (n && n.status === 'pending' && n.priority !== 'stop') n.priority = e.data.priority
+      break
+    }
     case 'note.read': {
       const n = s.notes.find((x) => x.noteId === e.data.noteId)
       if (n && n.status === 'pending') n.status = 'read'

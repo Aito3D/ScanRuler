@@ -187,6 +187,8 @@ export function createViewCube(
       el.removeEventListener('pointerup', onUp)
       el.removeEventListener('pointerleave', onLeave)
       renderer.dispose()
+      // Its own WebGL context: let it go now, the browser keeps only a few.
+      renderer.forceContextLoss()
       host.removeChild(renderer.domElement)
     },
   }

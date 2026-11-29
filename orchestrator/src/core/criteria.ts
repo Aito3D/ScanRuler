@@ -15,5 +15,40 @@ export function evaluate(m: Metrics, c: Criteria): { met: boolean; failed: Faile
   if (m.withinPct === undefined || m.withinPct < c.minWithinPct) failed.push({ criterion: 'within', value: m.withinPct ?? null, limit: c.minWithinPct })
   if (m.p99 === undefined || m.p99 > c.maxDeviation) failed.push({ criterion: 'deviation', value: m.p99 ?? null, limit: c.maxDeviation })
   if (m.volumeErrorPct === undefined || m.volumeErrorPct > c.maxVolumeErrorPct) failed.push({ criterion: 'volume', value: m.volumeErrorPct ?? null, limit: c.maxVolumeErrorPct })
+  // Not failed when unread: an older journal has no such reading.
+  if (m.worstPlace !== undefined && m.worstPlace > c.maxDeviation) failed.push({ criterion: 'place', value: m.worstPlace, limit: c.maxDeviation })
   return { met: failed.length === 0, failed }
+}
+
+type V3 = number[]
+export interface ReviewPlace { kind: string; mm3?: number; maxDepth?: number; maker: string | null; at?: V3; box?: { min: V3; max: V3 } }
+/** Why the model may differ from the scan on purpose, in the part frame. */
+export interface Excuses {
+  /** Where the person left a note (region notes), and the features notes name. */
+  regions: { point: V3; radius: number; why: string }[]
+  features: { feature: string; why: string }[]
+  /** Places the agent kept on purpose at hand-over: a broken or unscanned part restored. */
+  deliberate: { at: V3; why: string }[]
+}
+/** How far from a place's box a deliberate point may lie, mm: the agent names the place by a point read off the review. */
+const DELIBERATE_SLACK = 2
+
+const boxGap = (p: V3, b: { min: V3; max: V3 }) => Math.hypot(...[0, 1, 2].map((i) => Math.max(b.min[i] - p[i], 0, p[i] - b.max[i])))
+
+/** Splits the review's places into those held against the model and those it differs on by the
+ *  person's word (a note there) or by restoring what the scan lacks (an excess place the agent kept
+ *  on purpose). The agent alone never excuses missing material. */
+export function excusePlaces(places: ReviewPlace[], e: Excuses): { held: ReviewPlace[]; excused: (ReviewPlace & { why: string })[] } {
+  const held: ReviewPlace[] = []
+  const excused: (ReviewPlace & { why: string })[] = []
+  for (const p of places) {
+    const box = p.box ?? (p.at ? { min: p.at, max: p.at } : null)
+    const why =
+      (box && e.regions.find((r) => boxGap(r.point, box) <= r.radius)?.why) ||
+      (p.maker && e.features.find((f) => f.feature === p.maker)?.why) ||
+      (box && p.kind === 'excess' && e.deliberate.find((d) => boxGap(d.at, box) <= DELIBERATE_SLACK)?.why)
+    if (why) excused.push({ ...p, why })
+    else held.push(p)
+  }
+  return { held, excused }
 }

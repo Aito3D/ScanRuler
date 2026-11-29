@@ -23,6 +23,8 @@ const JOURNAL_TEXT = 16_000
 /** A snapshot saves the project at most this often, besides every checkpoint:
  *  a project holds the whole scan, so saving after every call is too heavy. */
 const PROJECT_EVERY_MS = 60_000
+/** A snapshot's STEP slower than this is made at checkpoints only from then on. */
+const STEP_QUICK_MS = 5000
 
 const STAGES: Stage[] = ['ingest', 'analyze', 'plan', 'build', 'validate', 'correct', 'export']
 const SUPPORT: Support[] = ['measured', 'partly_supported', 'inferred']
@@ -75,6 +77,12 @@ const OWN_TOOLS = [
             properties: { what: { type: 'string' }, measured: { type: 'number' }, nominal: { type: 'number' }, why: { type: 'string' } },
             required: ['what', 'measured', 'nominal', 'why'],
           },
+        },
+        deliberate: {
+          type: 'array',
+          description:
+            "Excess places of reverse_body_review the model keeps on purpose: material the scan lacks because the part is broken or the scan did not reach it, restored as the brief or a note asks. at: the place's at, as the review gave it; why: which brief line or note, in a few words. Eitri leaves these out of the exit criteria and lists them in the report for the person to check. Never a place the model simply fits badly.",
+          items: { type: 'object', properties: { at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, why: { type: 'string' } }, required: ['at', 'why'] },
         },
       },
       required: ['summary', 'features', 'roundings'],
@@ -129,6 +137,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   let toolId = live.lastToolId
   let snapshotN = live.snapshots
   let lastProjectAt = 0
+  let slowStep = false
   let queue: Promise<unknown> = Promise.resolve()
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = queue.then(fn, fn)
@@ -141,16 +150,27 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     const dir = join(o.jobDir, 'snapshots', String(n))
     mkdirSync(dir, { recursive: true })
     const saveProject = forceProject || Date.now() - lastProjectAt >= PROJECT_EVERY_MS
-    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.() })
+    // A STEP for the window's CAD view each time, while it is quick; once one is slow, at checkpoints only.
+    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.(), step: forceProject || !slowStep })
     if (s.project) lastProjectAt = Date.now()
-    journal.append('snapshot.created', { n, afterTool, dir, ...s })
+    if (s.stepMs !== null) slowStep = s.stepMs > STEP_QUICK_MS
+    const { stepMs: _ms, ...rest } = s
+    journal.append('snapshot.created', { n, afterTool, dir, ...rest })
     return s
   }
 
+  /** Each place on the model as it is now, one call at a time: the app has one tab. */
+  const locateAll = async (places: { point: [number, number, number]; radius: number }[]) => {
+    const out = []
+    for (const p of places) out.push({ ...(await locateScanPoint(up, p.point)), radius: p.radius })
+    return out
+  }
   /** A note as the agent reads it: a region placed on the model as it is now. */
   const noteForAgent = async (n: NoteState) => {
     const where =
-      n.anchor.kind === 'region'
+      n.anchor.kind === 'region' && n.anchor.also?.length
+        ? { regions: await locateAll([n.anchor, ...n.anchor.also]) }
+        : n.anchor.kind === 'region'
         ? { region: { ...(await locateScanPoint(up, n.anchor.point)), radius: n.anchor.radius } }
         : n.anchor.kind === 'feature'
           ? { feature: n.anchor.feature }
@@ -210,7 +230,11 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
             return text(`finish_job: label every feature by its exact name. The model's features: ${JSON.stringify(names)}.${missing.length ? ` Not labelled: ${JSON.stringify(missing)}.` : ''}${unknown.length ? ` Not in the model: ${JSON.stringify(unknown)}.` : ''} Call finish_job again.`, true)
         }
         const roundings = Array.isArray(args.roundings) ? args.roundings : []
-        journal.append('agent.finished', { summary: String(args.summary ?? ''), features, roundings })
+        const deliberate = (Array.isArray(args.deliberate) ? args.deliberate : [])
+          .filter((d: any) => Array.isArray(d?.at) && d.at.length === 3 && d.at.every(Number.isFinite) && typeof d.why === 'string' && d.why.trim())
+          .slice(0, 20)
+          .map((d: any) => ({ at: d.at.map(Number), why: d.why.trim().slice(0, 300) }))
+        journal.append('agent.finished', { summary: String(args.summary ?? ''), features, roundings, ...(deliberate.length ? { deliberate } : {}) })
         return text('Handed over. Stop now: Eitri exports and writes the report.')
       }
     }
@@ -245,7 +269,8 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
           stopAnswered = true
           setTimeout(() => o.onStop?.(), 0)
         }
-        return text(`The person stopped this job. Do not call any more tools; end your turn now with a one-line summary.${said}`, true)
+        const why = live.accepted ? 'The person is satisfied with the model as it stands: it is validated and exported as is.' : 'The person stopped this job.'
+        return text(`${why} Do not call any more tools; end your turn now with a one-line summary.${said}`, true)
       }
       const hit = o.overBudget?.()
       if (hit && !OWN_TOOLS.some((t) => t.name === tool && WHILE_OVER_BUDGET.has(t.name))) {

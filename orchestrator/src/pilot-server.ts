@@ -5,19 +5,33 @@
 // or scrubbing never touches the running job. Heavy work (the scan mesh, the
 // deviation maps) is cached on disk and the deviation runs in a worker thread.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
-import { dirname, extname, join, normalize, sep } from 'node:path'
+import { closeSync, createReadStream, createWriteStream, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { basename, dirname, extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { made, runningMeshTasks } from './mesh-worker.ts'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { jobState, readJournal, type JournalEvent } from './journal.ts'
-import { appendRequest, parseRequest } from './inbox.ts'
+import { appendRequest, NOTE_TEXT_MAX, parseRequest } from './inbox.ts'
+import { SCAN_EXTENSIONS } from './queue.ts'
+import type { Pricing } from './config.ts'
+import { creditsLeft, readBilling, writeBilling } from './billing.ts'
 
 const PILOT_DIST = fileURLToPath(new URL('../../pilot/dist/', import.meta.url))
 const TAIL_MS = 300
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' }
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.wasm': 'application/wasm' }
 const JOB_ID = /^[\w.-]+$/
 const BODY_MAX = 64 * 1024
+/** A scan sent from the window; real scans run to a few hundred megabytes. */
+const UPLOAD_MAX = 2 * 1024 ** 3
+
+export interface AgentInfo {
+  models: { id: string; label: string }[]
+  defaultModel: string | null
+  defaultAuth: 'subscription' | 'api_key'
+  apiKey: boolean
+  onCreditExhausted: 'pause_queue' | 'fallback_subscription'
+}
 
 export interface PilotServer {
   url: string
@@ -45,6 +59,11 @@ export interface JobSummary {
   profile: string | null
   runStarted: string | null
   runEnded: string | null
+  /** The run's model and billing, else those chosen for the next run; null: the default. */
+  model: string | null
+  auth: 'subscription' | 'api_key' | null
+  /** What the runs cost, as the claude CLI reckons it (an API equivalent when on the subscription). */
+  costUsd: number | null
 }
 
 /** What the window may ask of the queue, when `eitri serve` runs it. */
@@ -53,8 +72,14 @@ export interface QueueControl {
   move(jobId: string, to: number): void
   cancel(jobId: string): void
   requeue(jobId: string, mode?: 'fresh' | 'correction', reason?: string): void
-  setProfile(jobId: string, profile: string): void
+  approve(jobId: string, rid?: string): void
+  remove(jobId: string): void
+  setProfile(jobId: string, profile: string, rid?: string): void
+  setAgent(jobId: string, model: string | null, auth: 'subscription' | 'api_key' | null, rid?: string): void
+  setBrief(jobId: string, text: string, rid?: string): void
   resume(): void
+  add(scanPath: string, source?: string): string
+  takenPath(name: string): string
   paused: string | null
 }
 
@@ -74,49 +99,78 @@ export async function startPilotServer({
   queue,
   profiles = [],
   defaultProfile = null,
+  pricing = { currency: 'USD', models: {} },
+  agent = { models: [], defaultModel: null, defaultAuth: 'subscription', apiKey: false, onCreditExhausted: 'pause_queue' },
 }: {
   root: string
   port?: number
   queue?: QueueControl
   profiles?: ProfileInfo[]
   defaultProfile?: string | null
+  /** Token prices, for the window's cost estimate. */
+  pricing?: Pricing
+  /** The models offered, the defaults, and whether an API key is there to pay with. */
+  agent?: AgentInfo
 }): Promise<PilotServer> {
   const jobsDir = join(root, 'jobs')
+  /** A model and billing the window may choose: offered in the config, and a key there when it asks for credits. */
+  const checkAgent = (model: string | null, auth: string | null): string | null =>
+    model !== null && !agent.models.some((m) => m.id === model)
+      ? `no model ${model} in agent.models`
+      : auth !== null && auth !== 'subscription' && auth !== 'api_key'
+        ? 'auth: subscription or api_key'
+        : auth === 'api_key' && !agent.apiKey
+          ? 'no API key in orchestrator/.env'
+          : null
   const jobDir = (id: string) => (JOB_ID.test(id) ? join(jobsDir, id) : null)
 
-  // shortcut: every journal is read on each list (the window asks every 3 s); cache by file size if jobs pile up.
+  // Each job's summary is kept until its journal changes: the window asks every 3 s, and most journals are done growing.
+  const summaries = new Map<string, { key: string; summary: Omit<JobSummary, 'position'> }>()
   const listJobs = (): JobSummary[] => {
     const order = queue?.order() ?? []
-    return (existsSync(jobsDir) ? readdirSync(jobsDir) : [])
-      .filter((id) => JOB_ID.test(id) && existsSync(join(jobsDir, id, 'journal.jsonl')))
+    const ids = (existsSync(jobsDir) ? readdirSync(jobsDir) : []).filter((id) => JOB_ID.test(id) && existsSync(join(jobsDir, id, 'journal.jsonl')))
+    for (const id of summaries.keys()) if (!ids.includes(id)) summaries.delete(id)
+    return ids
       .map((jobId) => {
-        const events = readJournal(join(jobsDir, jobId, 'journal.jsonl'))
-        const s = jobState(events)
-        const metrics = events.filter((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && Boolean(e.data.metrics?.withinPct !== undefined)).at(-1)?.data.metrics
-        const usage = events.filter((e): e is JournalEvent<'usage.recorded'> => e.type === 'usage.recorded' && Boolean(e.data.total))
-        const at = order.indexOf(jobId)
-        return {
-          jobId,
-          scan: s.scan,
-          status: s.status,
-          stage: s.stage,
-          snapshots: s.snapshots,
-          created: s.created,
-          position: at >= 0 ? at : null,
-          mode: s.mode,
-          attempts: s.attempts,
-          endReason: s.endReason,
-          withinPct: metrics?.withinPct ?? null,
-          tolerance: metrics?.tolerance ?? null,
-          turns: usage.reduce((n, e) => n + e.data.turn, 0),
-          criteriaMet: s.lastValidation?.phase === 'final' ? s.lastValidation.met : null,
-          profile: s.profile,
-          runStarted: s.runStarted,
-          runEnded: s.runEnded,
-          tokens: usage.reduce((n, e) => n + e.data.usage.input_tokens + e.data.usage.output_tokens + (e.data.usage.cache_read_input_tokens ?? 0) + (e.data.usage.cache_creation_input_tokens ?? 0), 0),
+        const path = join(jobsDir, jobId, 'journal.jsonl')
+        const st = statSync(path)
+        const key = `${st.size}:${st.mtimeMs}`
+        let hit = summaries.get(jobId)
+        if (hit?.key !== key) {
+          hit = { key, summary: summarize(jobId, readJournal(path)) }
+          summaries.set(jobId, hit)
         }
+        const at = order.indexOf(jobId)
+        return { ...hit.summary, position: at >= 0 ? at : null }
       })
       .sort((a, b) => String(b.created).localeCompare(String(a.created)))
+  }
+  const summarize = (jobId: string, events: JournalEvent[]): Omit<JobSummary, 'position'> => {
+    const s = jobState(events)
+    const metrics = events.filter((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && Boolean(e.data.metrics?.withinPct !== undefined)).at(-1)?.data.metrics
+    const usage = events.filter((e): e is JournalEvent<'usage.recorded'> => e.type === 'usage.recorded' && Boolean(e.data.total))
+    return {
+      jobId,
+      scan: s.scan,
+      status: s.status,
+      stage: s.stage,
+      snapshots: s.snapshots,
+      created: s.created,
+      mode: s.mode,
+      attempts: s.attempts,
+      endReason: s.endReason,
+      withinPct: metrics?.withinPct ?? null,
+      tolerance: metrics?.tolerance ?? null,
+      turns: usage.reduce((n, e) => n + e.data.turn, 0),
+      criteriaMet: s.lastValidation?.phase === 'final' ? s.lastValidation.met : null,
+      profile: s.profile,
+      runStarted: s.runStarted,
+      runEnded: s.runEnded,
+      model: s.runModel ?? s.agentModel,
+      auth: s.runAuth ?? s.agentAuth,
+      costUsd: usage.some((e) => e.data.costUsd !== undefined) ? usage.reduce((n, e) => n + (e.data.costUsd ?? 0), 0) : null,
+      tokens: usage.reduce((n, e) => n + e.data.usage.input_tokens + e.data.usage.output_tokens + (e.data.usage.cache_read_input_tokens ?? 0) + (e.data.usage.cache_creation_input_tokens ?? 0), 0),
+    }
   }
 
   /** The scan as one indexed mesh, made once per job. */
@@ -138,8 +192,10 @@ export async function startPilotServer({
     res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' })
     res.end(body)
   }
-  const sendFile = (res: ServerResponse, path: string, type = 'application/octet-stream') => {
-    res.writeHead(200, { 'content-type': type, 'content-length': statSync(path).size })
+  // A built asset's name carries its hash and a snapshot's files are never rewritten: the browser keeps them.
+  const FOREVER = 'private, max-age=31536000, immutable'
+  const sendFile = (res: ServerResponse, path: string, type = 'application/octet-stream', cache?: string) => {
+    res.writeHead(200, { 'content-type': type, 'content-length': statSync(path).size, ...(cache ? { 'cache-control': cache } : {}) })
     createReadStream(path).pipe(res)
   }
 
@@ -165,11 +221,33 @@ export async function startPilotServer({
   const writeOk = (req: IncomingMessage) =>
     /^application\/json\b/.test(req.headers['content-type'] ?? '') && (req.headers.origin === undefined || req.headers.origin === `http://${req.headers.host}`)
 
-  const http = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  // A scan's brief rides in its upload's query (set in the same tick as the job, so the queue cannot start it first): room for 4000 characters, encoded.
+  const http = createServer({ maxHeaderSize: 64 * 1024 }, async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const parts = url.pathname.split('/').filter(Boolean)
     if (!hostOk(req)) return send(res, 421, '{"error":"wrong host"}')
     try {
+      // POST /api/billing { defaultAuth?: subscription | api_key | null, balanceUsd?: number | null }: who pays for new jobs, the Console's balance.
+      if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'billing' && parts.length === 2) {
+        if (!writeOk(req)) return send(res, 403, '{"error":"send JSON from the pilot window"}')
+        try {
+          const body = JSON.parse(await readBody(req)) as { defaultAuth?: unknown; balanceUsd?: unknown }
+          const b = readBilling(root)
+          if (body.defaultAuth !== undefined) {
+            if (body.defaultAuth !== null && body.defaultAuth !== 'subscription' && body.defaultAuth !== 'api_key') throw new Error('defaultAuth: subscription, api_key or null')
+            if (body.defaultAuth === 'api_key' && !agent.apiKey) throw new Error('no API key in orchestrator/.env')
+            b.defaultAuth = body.defaultAuth
+          }
+          if (body.balanceUsd !== undefined) {
+            if (body.balanceUsd !== null && (typeof body.balanceUsd !== 'number' || !Number.isFinite(body.balanceUsd) || body.balanceUsd < 0 || body.balanceUsd > 1e7)) throw new Error('balanceUsd: the Console balance in USD')
+            b.credits = body.balanceUsd === null ? null : { balanceUsd: body.balanceUsd, asOf: new Date().toISOString() }
+          }
+          writeBilling(root, b)
+          return send(res, 200, JSON.stringify({ defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b) }))
+        } catch (e) {
+          return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
+        }
+      }
       if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'queue' && parts.length === 2) {
         if (!writeOk(req)) return send(res, 403, '{"error":"send JSON from the pilot window"}')
         if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
@@ -184,11 +262,58 @@ export async function startPilotServer({
           if (body.action === 'move' && Number.isInteger(body.to)) queue.move(jobId, body.to as number)
           else if (body.action === 'cancel') queue.cancel(jobId)
           else if (body.action === 'requeue') queue.requeue(jobId, 'fresh')
-          else throw new Error('action: move (with to), cancel, requeue or resume')
+          else if (body.action === 'delete') queue.remove(jobId)
+          else throw new Error('action: move (with to), cancel, requeue, delete or resume')
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
         return send(res, 202, '{}')
+      }
+      // POST /api/scans?name=<file>[&profile=<p>][&first=1], the scan's bytes as the body: a new queued job.
+      if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'scans' && parts.length === 2) {
+        // Raw bytes, but only as application/octet-stream from our own Origin: that type needs a CORS preflight, so no other site can send one.
+        if (!/^application\/octet-stream\b/.test(req.headers['content-type'] ?? '') || (req.headers.origin !== undefined && req.headers.origin !== `http://${req.headers.host}`))
+          return send(res, 403, '{"error":"send the scan from the pilot window"}')
+        if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
+        const name = basename(url.searchParams.get('name') ?? '').replace(/[^\w.\- ]+/g, '_').replace(/^\.+/, '')
+        if (!name || !SCAN_EXTENSIONS.includes(extname(name).toLowerCase())) return send(res, 400, JSON.stringify({ error: `a scan file: ${SCAN_EXTENSIONS.join(', ')}` }))
+        const profile = url.searchParams.get('profile')
+        if (profile && !profiles.some((p) => p.name === profile)) return send(res, 400, JSON.stringify({ error: `no profile ${profile}` }))
+        const model = url.searchParams.get('model') || null
+        const auth = (url.searchParams.get('auth') || null) as AgentInfo['defaultAuth'] | null
+        const agentError = checkAgent(model, auth)
+        if (agentError) return send(res, 400, JSON.stringify({ error: agentError }))
+        const brief = (url.searchParams.get('brief') ?? '').trim()
+        if (brief.length > NOTE_TEXT_MAX) return send(res, 400, JSON.stringify({ error: `brief: up to ${NOTE_TEXT_MAX} characters` }))
+        if (Number(req.headers['content-length'] ?? 0) > UPLOAD_MAX) return send(res, 413, '{"error":"scan too large"}')
+        const target = queue.takenPath(name)
+        const partial = join(dirname(target), `.${basename(target)}.part`)
+        let size = 0
+        try {
+          await pipeline(
+            req,
+            async function* (chunks: AsyncIterable<Buffer>) {
+              for await (const c of chunks) {
+                size += c.length
+                if (size > UPLOAD_MAX) throw new Error('scan too large')
+                yield c
+              }
+            },
+            createWriteStream(partial),
+          )
+          if (!size) throw new Error('empty scan')
+          renameSync(partial, target)
+        } catch (e) {
+          // A cut or refused upload leaves nothing behind.
+          rmSync(partial, { force: true })
+          return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
+        }
+        const jobId = queue.add(target, name)
+        if (profile) queue.setProfile(jobId, profile)
+        if (model || auth) queue.setAgent(jobId, model, auth)
+        if (brief) queue.setBrief(jobId, brief)
+        if (url.searchParams.get('first') === '1') queue.move(jobId, 0)
+        return send(res, 201, JSON.stringify({ jobId }))
       }
       if (req.method === 'POST') {
         const dir = parts[0] === 'api' && parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
@@ -198,7 +323,7 @@ export async function startPilotServer({
         try {
           const body = JSON.parse(await readBody(req))
           request = parseRequest(parts[3] === 'notes' ? { ...body, type: 'note' } : body)
-          if (parts[3] === 'control' && request.type === 'note') throw new Error('type: pause, resume or stop')
+          if (parts[3] === 'control' && request.type === 'note') throw new Error('type: pause, resume, stop or accept')
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
@@ -206,9 +331,35 @@ export async function startPilotServer({
         const live = status === 'running' || status === 'paused'
         if (request.type === 'profile') {
           if (!profiles.some((p) => p.name === request.profile)) return send(res, 400, JSON.stringify({ error: `no profile ${request.profile}` }))
-          if (status === 'queued' && queue) queue.setProfile(parts[2], request.profile)
+          if (status === 'queued' && queue) queue.setProfile(parts[2], request.profile, request.rid)
           else if (live) appendRequest(join(dir, 'inbox.jsonl'), request)
           else return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
+          return send(res, 202, JSON.stringify({ rid: request.rid }))
+        }
+        if (request.type === 'brief') {
+          if (live) return send(res, 409, JSON.stringify({ error: `the job is ${status}: leave a note instead` }))
+          if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
+          queue.setBrief(parts[2], request.text, request.rid)
+          return send(res, 202, JSON.stringify({ rid: request.rid }))
+        }
+        if (request.type === 'agent') {
+          const agentError = checkAgent(request.model, request.auth)
+          if (agentError) return send(res, 400, JSON.stringify({ error: agentError }))
+          // A running agent switches at its next safe point, through the job's inbox.
+          if (live) appendRequest(join(dir, 'inbox.jsonl'), request)
+          else if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
+          else queue.setAgent(parts[2], request.model, request.auth, request.rid)
+          return send(res, 202, JSON.stringify({ rid: request.rid }))
+        }
+        if (request.type === 'approve') {
+          if (status !== 'needs_review') return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
+          if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
+          queue.approve(parts[2], request.rid)
+          return send(res, 202, JSON.stringify({ rid: request.rid }))
+        }
+        // Queued or ended: the change waits in the inbox with the note it changes, for the next run.
+        if (request.type === 'note_priority') {
+          appendRequest(join(dir, 'inbox.jsonl'), request)
           return send(res, 202, JSON.stringify({ rid: request.rid }))
         }
         if (request.type !== 'note' && !live) return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
@@ -222,11 +373,17 @@ export async function startPilotServer({
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, '{"error":"method not allowed"}')
       if (parts[0] === 'api') {
         if (parts[1] === 'jobs' && parts.length === 2) return send(res, 200, JSON.stringify(listJobs()))
-        if (parts[1] === 'profiles' && parts.length === 2) return send(res, 200, JSON.stringify({ profiles, defaultProfile }))
+        if (parts[1] === 'profiles' && parts.length === 2) return send(res, 200, JSON.stringify({ profiles, defaultProfile, pricing, agent: { ...agent, apiKey: agent.apiKey, defaultAuth: readBilling(root).defaultAuth ?? agent.defaultAuth } }))
         if (parts[1] === 'queue' && parts.length === 2) return send(res, 200, JSON.stringify({ serving: Boolean(queue), paused: queue?.paused ?? null }))
+        if (parts[1] === 'billing' && parts.length === 2) {
+          const b = readBilling(root)
+          return send(res, 200, JSON.stringify({ defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b) }))
+        }
         if (parts[1] === 'jobs' && parts[3] === 'report.md' && parts.length === 4) {
+          const dir = jobDir(parts[2])
           const report = (() => {
-            const s = jobState(readJournal(join(jobsDir, parts[2], 'journal.jsonl')))
+            if (!dir || !existsSync(join(dir, 'journal.jsonl'))) return null
+            const s = jobState(readJournal(join(dir, 'journal.jsonl')))
             return s.lastResult ? join(dirname(s.lastResult.step), 'report.md') : null
           })()
           return report && existsSync(report) ? sendFile(res, report, 'text/markdown; charset=utf-8') : send(res, 404, '{"error":"no report yet"}')
@@ -234,15 +391,25 @@ export async function startPilotServer({
         const dir = parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
         if (!dir || !existsSync(dir)) return send(res, 404, '{"error":"no such job"}')
         if (parts[3] === 'scan.bin') return sendFile(res, await scanMesh(dir))
+        if (parts[3] === 'model.step' && parts.length === 4) {
+          const step = jobState(readJournal(join(dir, 'journal.jsonl'))).lastResult?.step
+          if (!step || !existsSync(step)) return send(res, 404, '{"error":"no STEP yet"}')
+          res.setHeader('content-disposition', `attachment; filename="${basename(step).replace(/"/g, '')}"`)
+          return sendFile(res, step, 'model/step')
+        }
         if (parts[3] === 'snapshots' && /^\d+$/.test(parts[4] ?? '')) {
           const n = Number(parts[4])
           if (parts[5] === 'model.stl') {
             const path = join(dir, 'snapshots', String(n), 'model.stl')
-            return existsSync(path) ? sendFile(res, path, 'model/stl') : send(res, 404, '{"error":"no model in this snapshot"}')
+            return existsSync(path) ? sendFile(res, path, 'model/stl', FOREVER) : send(res, 404, '{"error":"no model in this snapshot"}')
+          }
+          if (parts[5] === 'model.step') {
+            const path = join(dir, 'snapshots', String(n), 'model.step')
+            return existsSync(path) ? sendFile(res, path, 'model/step', FOREVER) : send(res, 404, '{"error":"no STEP in this snapshot"}')
           }
           if (parts[5] === 'deviation.bin') {
             const path = await deviation(dir, n)
-            return path ? sendFile(res, path) : send(res, 404, '{"error":"no model in this snapshot"}')
+            return path ? sendFile(res, path, undefined, FOREVER) : send(res, 404, '{"error":"no model in this snapshot"}')
           }
         }
         return send(res, 404, '{"error":"not found"}')
@@ -250,7 +417,7 @@ export async function startPilotServer({
       // The pilot app; any other path is the app's own page.
       const file = normalize(join(PILOT_DIST, url.pathname === '/' ? 'index.html' : url.pathname))
       const inDist = file.startsWith(PILOT_DIST) || `${file}${sep}` === PILOT_DIST
-      if (inDist && existsSync(file) && statSync(file).isFile()) return sendFile(res, file, TYPES[extname(file)] ?? 'application/octet-stream')
+      if (inDist && existsSync(file) && statSync(file).isFile()) return sendFile(res, file, TYPES[extname(file)] ?? 'application/octet-stream', url.pathname.startsWith('/assets/') ? FOREVER : 'no-cache')
       const index = join(PILOT_DIST, 'index.html')
       if (existsSync(index)) return send(res, 200, readFileSync(index), TYPES['.html'])
       return send(res, 503, 'Pilot window not built: npm --prefix pilot ci && npm --prefix pilot run build', 'text/plain; charset=utf-8')
@@ -273,6 +440,8 @@ export async function startPilotServer({
     let offset = 0
     let partial = ''
     const pump = () => {
+      // The job was deleted from the queue: its window is closed, the server goes on.
+      if (!existsSync(path)) return ws.close()
       const size = statSync(path).size
       if (size <= offset) return
       const fd = openSync(path, 'r')

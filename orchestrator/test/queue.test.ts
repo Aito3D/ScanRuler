@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { queueOrder, settledFiles } from '../src/queue.ts'
+import { Queue, queueOrder, settledFiles } from '../src/queue.ts'
+import { loadConfig } from '../src/config.ts'
+import { Journal, readJournal } from '../src/journal.ts'
+import { jobState } from '../../shared/src/jobState.ts'
 import { emptyJobState, type JobState } from '../src/journal.ts'
 
 const job = (jobId: string, status: JobState['status']) => ({ jobId, state: { ...emptyJobState(), status } })
@@ -27,4 +30,33 @@ test('a scan in the inbox is taken only once its size has held still', () => {
   writeFileSync(join(dir, 'part.stl'), 'half and the rest')
   assert.deepEqual(settledFiles(dir, seen, 2500), [], 'it grew: the clock starts again')
   assert.deepEqual(settledFiles(dir, seen, 4600), ['part.stl'])
+})
+
+test('deleting a job removes its folder, its deliverables and the scan the inbox took, never a live one', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-del-'))
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const taken = join(root, 'inbox', 'taken')
+  mkdirSync(taken, { recursive: true })
+  const scan = join(taken, 'part.stl')
+  writeFileSync(scan, 'solid')
+  const id = q.add(scan, 'part.stl')
+  assert.throws(() => q.remove(id), /queued/)
+  new Journal(join(root, 'jobs', id, 'journal.jsonl')).append('job.failed', { error: 'x', durationMs: 0 })
+  mkdirSync(join(root, 'outbox', id), { recursive: true })
+  q.remove(id)
+  assert.deepEqual([existsSync(join(root, 'jobs', id)), existsSync(join(root, 'outbox', id)), existsSync(scan)], [false, false, false])
+})
+
+test('only a result that needs review is approved, and it is then done', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-review-'))
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  writeFileSync(join(root, 'part.stl'), 'solid')
+  const id = q.add(join(root, 'part.stl'), 'part.stl')
+  const path = join(root, 'jobs', id, 'journal.jsonl')
+  assert.throws(() => q.approve(id), /queued/)
+  new Journal(path).append('job.finished', { status: 'needs_review', step: 's.step', project: 'p.json', durationMs: 1, reason: 'criteria not met' })
+  q.approve(id, 'review-rid-1')
+  const s = jobState(readJournal(path))
+  assert.deepEqual([s.status, s.endReason, s.rids.has('review-rid-1')], ['done', 'approved', true])
+  assert.throws(() => q.approve(id), /done/, 'once only')
 })

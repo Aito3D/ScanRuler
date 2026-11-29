@@ -81,6 +81,7 @@ function criteriaRows(v: EventMap['validation.result']): unknown[][] {
     [fr.criterion.bodies, '≥ 1', m.bodies ?? 0, failed('bodies') ? fr.ko : fr.ok],
     [fr.criterion.within(c.tolerance), `≥ ${c.minWithinPct} %`, m.withinPct === undefined ? fr.notMeasured : `${m.withinPct.toFixed(1)} %`, failed('within') ? fr.ko : fr.ok],
     [fr.criterion.deviation, `≤ ${c.maxDeviation} mm`, m.p99 === undefined ? fr.notMeasured : `${m.p99.toFixed(3)} mm`, failed('deviation') ? fr.ko : fr.ok],
+    [fr.criterion.place, `≤ ${c.maxDeviation} mm`, m.worstPlace === undefined ? fr.notMeasured : `${m.worstPlace.toFixed(2)} mm`, failed('place') ? fr.ko : fr.ok],
     [fr.criterion.volume, `≤ ${c.maxVolumeErrorPct} %`, m.volumeErrorPct === undefined ? fr.notMeasured : `${m.volumeErrorPct.toFixed(2)} %`, failed('volume') ? fr.ko : fr.ok],
   ]
 }
@@ -92,6 +93,8 @@ export function reportMarkdown(d: ReportData, events: JournalEvent[]): string {
 
   out.push(`## ${fr.criteria}`, '', fr.profile(d.profile.name, d.profile.label), '')
   out.push(d.validation ? table(fr.criterionCols, criteriaRows(d.validation)) : fr.notMeasured, '')
+  const excused = d.validation?.metrics.excused ?? []
+  if (excused.length) out.push(fr.excused, '', ...excused.map((p) => `- ${fr.excusedLine(p.kind, p.maxDepth, p.mm3, p.at, p.why)}`), '')
 
   out.push(`## ${fr.features}`, '')
   out.push(table(fr.featureCols, d.features.map((f) => [f.name, f.kind, f.support ? fr.support[f.support as keyof typeof fr.support] : fr.supportMissing, f.basis ?? ''])), '')

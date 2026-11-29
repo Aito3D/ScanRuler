@@ -5,10 +5,11 @@
 // is recovered from its journal: its last saved project is reloaded and a new
 // agent carries on from there.
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
-import { runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
+import { forgetSession, runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
 import { loadConfig, profileOf, type Config } from './config.ts'
 import { buildFeatureGraph } from './core/feature-graph.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
@@ -30,18 +31,23 @@ import {
   loadProjectForModelling,
   openScanForModelling,
   recoveryTask,
+  SWITCHED_TASK,
   correctionTask,
   structuralTask,
   PLANNER_SYSTEM_PROMPT,
   plannerInput,
+  briefText,
   readScan,
   saveProject,
   startUpstream,
+  scanPoseOf,
 } from './upstream-adapter/index.ts'
 
 export interface RunOptions {
   agent: 'claude' | 'mock'
   auth: AuthMode
+  /** What a job left on the default billing takes now (the window's or the credit fallback's choice); `auth` when absent. */
+  defaultAuth?: () => AuthMode
   model?: string
   /** Override the config's budgets for this run. */
   maxTurns?: number
@@ -135,8 +141,11 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   const started = Date.now()
   const result: RunResult = { jobId, jobDir, outDir, status: 'failed' }
 
+  const cfg = o.config ?? loadConfig()
+  // The model chosen for this job in the window wins over the command line and the config.
+  const agentModel = state.agentModel ?? o.model ?? cfg.agent.model ?? undefined
   log(`job ${jobId}: ${mode === 'recover' ? 'recovering' : mode === 'correction' ? 'correction pass' : 'starting'}`)
-  if (!recovering) journal.append('job.started', { mode, attempt: state.attempts + 1 })
+  if (!recovering) journal.append('job.started', { mode, attempt: state.attempts + 1, auth: o.auth, model: agentModel ?? null })
   const stopInbox = watchInbox(join(jobDir, 'inbox.jsonl'), journal, live)
   journal.append('stage.started', { stage: 'ingest' })
   const up = await startUpstream({ outDir: jobDir }).catch((e) => {
@@ -150,7 +159,6 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('progress.reported', { message: `upstream ${appVersion} is not the pinned ${pin.appVersion}: run npm --prefix orchestrator run sync:check` })
   }
   let proxy: Awaited<ReturnType<typeof startProxy>> | undefined
-  const cfg = o.config ?? loadConfig()
   const criteria = (): Criteria => {
     const { label: _label, ...c } = profileOf(cfg, live.profile).profile
     return c
@@ -182,8 +190,17 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
 
   const check = async (phase: 'checkpoint' | 'final', iteration: number, label: string) => {
     // Results are cached by folder, and every run of the job validates: the run's start keeps them apart.
-    const v = await validate(up, { jobDir, scanPath: scan, criteria: criteria(), label: `${started}-${label}` })
-    journal.append('validation.result', { metrics: v.metrics, met: v.met, failed: v.failed, profile: profileName(), criteria: criteria(), phase, iteration })
+    // What the person asked for, in the part frame: the model may differ from the scan there.
+    const pose = await scanPoseOf(up)
+    const toPart = ([x, y, z]: number[]) => (pose ? [0, 1, 2].map((i) => pose.r[3 * i] * x + pose.r[3 * i + 1] * y + pose.r[3 * i + 2] * z + pose.t[i]) : [x, y, z])
+    const asked = live.notes.filter((n) => n.status !== 'declined')
+    const excuses = {
+      regions: asked.flatMap((n) => (n.anchor.kind === 'region' ? [n.anchor, ...(n.anchor.also ?? [])].map((p) => ({ point: toPart(p.point), radius: p.radius, why: `note: ${n.text}` })) : [])),
+      features: asked.flatMap((n) => (n.anchor.kind === 'feature' ? [{ feature: n.anchor.feature, why: `note: ${n.text}` }] : [])),
+      deliberate: live.finished?.deliberate ?? [],
+    }
+    const v = await validate(up, { jobDir, scanPath: scan, criteria: criteria(), label: `${started}-${label}`, excuses })
+    journal.append('validation.result', { metrics: v.metrics, met: v.met, failed: v.failed, profile: profileName(), criteria: criteria(), phase, iteration, byFeature: v.review.byFeature })
     return v
   }
 
@@ -229,10 +246,10 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           const notes = live.notes.filter((n) => n.status === 'pending').map((n) => ({ text: n.text, priority: n.priority }))
           const answer = await runPlanner({
             systemPrompt: PLANNER_SYSTEM_PROMPT,
-            input: plannerInput(graph, criteria(), notes),
+            input: plannerInput(graph, criteria(), notes, live.brief),
             cwd: mkdtempSync(join(tmpdir(), 'eitri-plan-')),
             auth: o.auth,
-            model: cfg.agent.planModel ?? o.model ?? cfg.agent.model ?? undefined,
+            model: state.agentModel ?? cfg.agent.planModel ?? agentModel,
             timeoutMs: 5 * 60_000,
           })
           used.tokens += weightedTokens(answer.usage)
@@ -269,40 +286,71 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     const mcpConfigPath = join(jobDir, 'agent-mcp.json')
     writeFileSync(mcpConfigPath, JSON.stringify(proxy.mcpConfig(), null, 2), { mode: 0o600 })
 
-    /** One agent session through the proxy; returns how it ended. */
-    const session = async (sessionTask: string) => {
+    /** What the person wants the agent on now: the window's choice, else the defaults. */
+    const wanted = () => ({ model: live.agentModel ?? o.model ?? cfg.agent.model ?? null, auth: live.agentAuth ?? o.defaultAuth?.() ?? o.auth })
+    let current = { model: agentModel ?? null, auth: o.auth }
+
+    /** One agent session through the proxy; returns how it ended. A change of model or billing
+     *  ends the agent's process right after a tool result (already in its conversation on disk)
+     *  and carries the same conversation on in a new process, so the agent loses nothing. */
+    const session = async (task: string) => {
+      const sessionTask = live.brief ? `${task}\n\n${briefText(live.brief)}` : task
       const seen = new Set<string>()
-      const agent = await runAgent({
-        kind: o.agent,
-        mcpConfigPath,
-        systemPrompt: AGENT_SYSTEM_PROMPT,
-        task: sessionTask,
-        cwd: mkdtempSync(join(tmpdir(), 'eitri-agent-')),
-        transcriptPath: join(jobDir, `agent-${Date.now()}.jsonl`),
-        auth: o.auth,
-        model: o.model ?? cfg.agent.model ?? undefined,
-        // The CLI's own limit backs up the proxy's budget, a few turns later so the agent can hand over.
-        maxTurns: Math.max(1, budgets.maxAgentTurns - used.turns + 5),
-        timeoutMs: Math.max(60_000, (budgets.maxWallClockMin + 2) * 60_000 - (Date.now() - started - pausedMs())),
-        env: o.agentEnv,
-        signal: stop.signal,
-        isPaused: () => live.status === 'paused',
-        onEvent: (event) => {
-          if (event.type !== 'assistant' || !event.message) return
-          for (const c of event.message.content ?? []) if (c.type === 'text' && c.text?.trim()) journal.append('agent.message', { text: c.text })
-          // One API message arrives as several events, one per content block, with the same id and usage.
-          if (event.message.usage && event.message.id && !seen.has(event.message.id)) {
-            seen.add(event.message.id)
-            used.turns++
-            used.tokens += weightedTokens(event.message.usage)
-            journal.append('usage.recorded', { usage: event.message.usage, model: event.message.model, turn: used.turns })
+      const cwd = mkdtempSync(join(tmpdir(), 'eitri-agent-'))
+      // The mock agent cannot carry a conversation on: it switches only between sessions.
+      const id = o.agent === 'claude' ? randomUUID() : null
+      const differs = () => {
+        const w = wanted()
+        return w.model !== current.model || w.auth !== current.auth
+      }
+      try {
+        for (let resume = false; ; resume = true) {
+          if (differs()) {
+            current = wanted()
+            journal.append('agent.switched', current)
+            log(`agent now on ${current.model ?? 'the default model'}, ${current.auth}`)
           }
-        },
-      })
-      journal.append('agent.ended', { ok: agent.ok, exitCode: agent.exitCode, timedOut: agent.timedOut, summary: agent.summary, turns: agent.turns })
-      journal.append('usage.recorded', { usage: agent.usage, model: agent.model, turn: agent.turns, total: true, costUsd: agent.costUsd })
-      if (agent.creditExhausted) creditExhausted = true
-      return agent
+          const swap = new AbortController()
+          const agent = await runAgent({
+            kind: o.agent,
+            mcpConfigPath,
+            systemPrompt: AGENT_SYSTEM_PROMPT,
+            task: resume ? SWITCHED_TASK : sessionTask,
+            cwd,
+            transcriptPath: join(jobDir, `agent-${Date.now()}.jsonl`),
+            auth: current.auth,
+            model: current.model ?? undefined,
+            ...(id ? { session: { id, resume } } : {}),
+            // The CLI's own limit backs up the proxy's budget, a few turns later so the agent can hand over.
+            maxTurns: Math.max(1, budgets.maxAgentTurns - used.turns + 5),
+            timeoutMs: Math.max(60_000, (budgets.maxWallClockMin + 2) * 60_000 - (Date.now() - started - pausedMs())),
+            env: o.agentEnv,
+            signal: AbortSignal.any([stop.signal, swap.signal]),
+            isPaused: () => live.status === 'paused',
+            onEvent: (event) => {
+              // The safe point: a tool's result is written to the conversation before it is printed.
+              if (id && event.type === 'user' && !stop.signal.aborted && differs() && JSON.stringify(event.message?.content ?? '').includes('"tool_result"')) swap.abort()
+              if (event.type !== 'assistant' || !event.message) return
+              for (const c of event.message.content ?? []) if (c.type === 'text' && c.text?.trim()) journal.append('agent.message', { text: c.text })
+              // One API message arrives as several events, one per content block, with the same id and usage.
+              if (event.message.usage && event.message.id && !seen.has(event.message.id)) {
+                seen.add(event.message.id)
+                used.turns++
+                used.tokens += weightedTokens(event.message.usage)
+                journal.append('usage.recorded', { usage: event.message.usage, model: event.message.model, turn: used.turns })
+              }
+            },
+          })
+          // Each process's total, billed to what it ran on.
+          journal.append('usage.recorded', { usage: agent.usage, model: agent.model, turn: agent.turns, total: true, costUsd: agent.costUsd })
+          if (swap.signal.aborted && !stop.signal.aborted && !agent.timedOut) continue
+          journal.append('agent.ended', { ok: agent.ok, exitCode: agent.exitCode, timedOut: agent.timedOut, summary: agent.summary, turns: agent.turns })
+          if (agent.creditExhausted) creditExhausted = true
+          return agent
+        }
+      } finally {
+        forgetSession(cwd)
+      }
     }
 
     journal.append('stage.started', { stage: 'build' })
@@ -344,7 +392,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     result.project = await saveProject(up, join(outDir, `${stem}.scanruler`))
     journal.append('stage.finished', { stage: 'export', ok: true, info: { step: step.path, bytes: step.bytes, verify: step.verify } })
     const hit = journal.events().find((e): e is JournalEvent<'budget.exceeded'> => e.type === 'budget.exceeded' && e.seq > (before.at(-1)?.seq ?? 0))
-    const reason = live.stopRequested
+    const reason = live.accepted
+      ? undefined
+      : live.stopRequested
       ? 'stopped by the person'
       : creditExhausted
         ? 'credit exhausted'
@@ -352,10 +402,14 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           ? `criteria not met: ${v.failed.map((f) => f.criterion).join(', ')}`
           : !handedOverOk
             ? 'the agent did not hand the model over'
-            : undefined
+            : hit
+              ? `budget exhausted (${hit.data.what})`
+              : undefined
     result.status = reason ? 'needs_review' : 'done'
     result.creditExhausted = creditExhausted
-    journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started, ...(reason ? { reason: hit && !live.stopRequested ? `${reason} (budget: ${hit.data.what})` : reason } : {}) })
+    journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started, ...(reason ? { reason: hit && !live.stopRequested && !reason.startsWith('budget') ? `${reason} (budget: ${hit.data.what})` : reason } : {}) })
+    // Accepted during the run: approved as the person said, whatever the criteria (the report still shows them).
+    if (live.accepted) journal.append('job.approved', {})
     writeReport(journal.events(), outDir, stem, cfg)
     log(`STEP written: ${step.path} (${step.bytes} bytes), status ${result.status}${reason ? ` (${reason})` : ''}`)
   } catch (e) {

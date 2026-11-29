@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Adding a scan to the queue from the window: pick a file or drop it anywhere,
+// choose its tolerance profile, send it. The server writes it where the inbox
+// folder's scans go and queues it, so it runs exactly like a dropped file.
+import { useEffect, useRef, useState } from 'react'
+import { Icon } from './icons.tsx'
+import { t } from './locale.ts'
+import { useServerInfo } from './server.ts'
+import { refreshJobs, showJobs, type JobSummary } from './useJournal.ts'
+
+export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj', '.3mf']
+const isScan = (f: File) => SCAN_EXTENSIONS.some((x) => f.name.toLowerCase().endsWith(x))
+const size = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} kB`)
+
+/** Sends the file; `progress` gets 0..1 as it goes. Resolves to the new job's id. */
+function upload(file: File, profile: string, first: boolean, model: string, auth: string, brief: string, progress: (p: number) => void, xhr: XMLHttpRequest): Promise<string> {
+  return new Promise((done, fail) => {
+    const q = new URLSearchParams({ name: file.name, ...(profile ? { profile } : {}), ...(first ? { first: '1' } : {}), ...(model ? { model } : {}), ...(auth ? { auth } : {}), ...(brief.trim() ? { brief: brief.trim() } : {}) })
+    xhr.open('POST', `/api/scans?${q}`)
+    xhr.setRequestHeader('content-type', 'application/octet-stream')
+    xhr.upload.onprogress = (e) => e.lengthComputable && progress(e.loaded / e.total)
+    xhr.onload = () => {
+      const body = (() => {
+        try {
+          return JSON.parse(xhr.responseText) as { jobId?: string; error?: string }
+        } catch {
+          return {}
+        }
+      })()
+      if (xhr.status === 201 && body.jobId) done(body.jobId)
+      else fail(new Error(body.error ?? String(xhr.status)))
+    }
+    xhr.onerror = () => fail(new Error(t.addScan.network))
+    xhr.onabort = () => fail(new Error(t.addScan.aborted))
+    xhr.send(file)
+  })
+}
+
+/** The row a scan shows in the queue while it is being sent, before the server has made its job. */
+const sendingRow = (file: File, i: number, profile: string): JobSummary => ({
+  // Two files of one name are two rows: the list keys rows by id.
+  jobId: `sending:${i}:${file.name}`,
+  scan: file.name,
+  status: 'sending',
+  stage: null,
+  snapshots: 0,
+  created: new Date().toISOString(),
+  position: null,
+  mode: 'fresh',
+  attempts: 0,
+  endReason: null,
+  withinPct: null,
+  tolerance: null,
+  turns: 0,
+  tokens: 0,
+  criteriaMet: null,
+  profile: profile || null,
+  runStarted: null,
+  runEnded: null,
+  model: null,
+  auth: null,
+  costUsd: null,
+})
+
+export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobId: string) => void }) {
+  const { profiles, defaultProfile, agent } = useServerInfo()
+  const [model, setModel] = useState('')
+  const [auth, setAuth] = useState('')
+  const [brief, setBrief] = useState('')
+  const [open, setOpen] = useState(false)
+  const [files, setFiles] = useState<File[]>([])
+  const [profile, setProfile] = useState('')
+  const [first, setFirst] = useState(false)
+  /** The file being sent (its index in the list) and how far it is; then those sent. */
+  const [sending, setSending] = useState<{ i: number; p: number } | null>(null)
+  const [sent, setSent] = useState<Set<number>>(new Set())
+  const [error, setError] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const xhr = useRef<XMLHttpRequest | null>(null)
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => setProfile((p) => p || defaultProfile || ''), [defaultProfile])
+
+  // While scans are being sent, new ones wait: the dialog may have to come back with the ones refused.
+  const busy = useRef(false)
+  const take = (list: FileList | File[]) => {
+    if (busy.current) return
+    const all = Array.from(list)
+    const scans = all.filter(isScan)
+    setError(scans.length < all.length ? t.addScan.notScan(SCAN_EXTENSIONS.join(', ')) : null)
+    if (scans.length) {
+      setFiles(scans)
+      setOpen(true)
+    }
+  }
+
+  // A file dropped anywhere on the window opens the dialog with it.
+  useEffect(() => {
+    if (!serving) return
+    let depth = 0
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
+    const enter = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      depth++
+      setDragging(true)
+    }
+    const leave = (e: DragEvent) => hasFiles(e) && --depth <= 0 && setDragging(false)
+    const over = (e: DragEvent) => hasFiles(e) && e.preventDefault()
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      depth = 0
+      setDragging(false)
+      take(e.dataTransfer!.files)
+    }
+    window.addEventListener('dragenter', enter)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('dragenter', enter)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('drop', drop)
+    }
+  }, [serving])
+
+  const close = () => {
+    if (sending) return
+    setOpen(false)
+    setFiles([])
+    setSent(new Set())
+    setError(null)
+  }
+  // Optimistic: the dialog closes and every scan shows in the queue at once. A refused one
+  // takes its row and the unsent ones' rows away and reopens the dialog with them.
+  const send = async () => {
+    setError(null)
+    setOpen(false)
+    busy.current = true
+    let last: string | null = null
+    // Several files sent "first" keep their order at the head of the queue: the last sent goes first, so send them backwards.
+    const order = files.map((_, i) => i).filter((i) => !sent.has(i))
+    if (first) order.reverse()
+    const hide = new Map(order.map((i) => [i, showJobs((jobs) => [sendingRow(files[i], i, profile), ...jobs])]))
+    const done = new Set(sent)
+    for (const i of order) {
+      setSending({ i, p: 0 })
+      xhr.current = new XMLHttpRequest()
+      try {
+        last = await upload(files[i], profile, first, model, auth, brief, (p) => setSending({ i, p }), xhr.current)
+        done.add(i)
+        setSent(new Set(done))
+        await refreshJobs()
+        hide.get(i)!()
+      } catch (e) {
+        hide.forEach((h) => h())
+        setError(t.addScan.failed(e instanceof Error ? e.message : String(e)))
+        setSending(null)
+        setOpen(true)
+        busy.current = false
+        return
+      }
+    }
+    busy.current = false
+    setSending(null)
+    setFiles([])
+    setSent(new Set())
+    setBrief('')
+    if (last) onAdded(last)
+  }
+
+  return (
+    <>
+      <button className="primary add-scan" disabled={!serving || Boolean(sending)} onClick={() => (serving ? input.current?.click() : undefined)} title={serving ? t.addScan.hint : t.addScan.needServe}>
+        <Icon name="plus" /> {t.addScan.button}
+      </button>
+      <input ref={input} type="file" accept={SCAN_EXTENSIONS.join(',')} multiple hidden onChange={(e) => (e.target.files && take(e.target.files), (e.target.value = ''))} />
+      {dragging && (
+        <div className="drop-veil" aria-hidden="true">
+          <div>
+            <Icon name="upload" size={34} />
+            <b>{t.addScan.drop}</b>
+            <span>{SCAN_EXTENSIONS.join(' · ')}</span>
+          </div>
+        </div>
+      )}
+      {!open && sending && (
+        <span className="muted small">
+          {t.addScan.sending(sent.size + 1, files.length, Math.round(sending.p * 100))} <button className="link" onClick={() => xhr.current?.abort()}>{t.addScan.stop}</button>
+        </span>
+      )}
+      {!open && error && (
+        <span className="warn" role="alert">
+          {error}
+        </span>
+      )}
+      {open && (
+        <div className="modal-veil" onClick={close}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="add-scan-title" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === 'Escape' && close()}>
+            <h2 id="add-scan-title">{t.addScan.title}</h2>
+            <ul className="upload-files">
+              {files.map((f, i) => (
+                <li key={f.name + i}>
+                  <span>{f.name}</span>
+                  <small>{size(f.size)}</small>
+                  {sending && sending.i === i && <progress value={sending.p} max={1} />}
+                  {sent.has(i) && <span className="ok">✓</span>}
+                </li>
+              ))}
+            </ul>
+            <label className="field">
+              <span>{t.brief.label}</span>
+              <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} disabled={Boolean(sending)} />
+            </label>
+            <label className="field">
+              <span>{t.profile}</span>
+              <select value={profile} onChange={(e) => setProfile(e.target.value)} disabled={Boolean(sending)} autoFocus>
+                {profiles.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.label} (±{p.tolerance} mm)
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="field-row">
+              <label className="field">
+                <span>{t.agent.model}</span>
+                <select value={model} onChange={(e) => setModel(e.target.value)} disabled={Boolean(sending)}>
+                  <option value="">
+                    {t.agent.defaultModel}
+                    {agent.defaultModel ? ` (${agent.models.find((m) => m.id === agent.defaultModel)?.label ?? agent.defaultModel})` : ''}
+                  </option>
+                  {agent.models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>{t.agent.billingLabel}</span>
+                <select value={auth} onChange={(e) => setAuth(e.target.value)} disabled={Boolean(sending)}>
+                  <option value="">
+                    {t.agent.defaultModel} ({t.agent.billing[agent.defaultAuth]})
+                  </option>
+                  <option value="subscription">{t.agent.billing.subscription}</option>
+                  <option value="api_key" disabled={!agent.apiKey}>
+                    {t.agent.billing.api_key}
+                    {agent.apiKey ? '' : ` — ${t.agent.noKey}`}
+                  </option>
+                </select>
+              </label>
+            </div>
+            <p className="muted small">{t.agent.billingExplain[(auth || agent.defaultAuth) as 'subscription' | 'api_key']}</p>
+            <label className="check">
+              <input type="checkbox" checked={first} onChange={(e) => setFirst(e.target.checked)} disabled={Boolean(sending)} /> {t.addScan.first}
+            </label>
+            {error && (
+              <p className="warn" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button onClick={() => (sending ? xhr.current?.abort() : close())}>{sending ? t.addScan.stop : t.controls.cancel}</button>
+              <button className="primary" onClick={send} disabled={Boolean(sending) || !files.length}>
+                {sending ? t.addScan.sending(sent.size + 1, files.length, Math.round(sending.p * 100)) : t.addScan.send(files.length)}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}

@@ -13,10 +13,20 @@ export type RunMode = 'fresh' | 'recover' | 'correction'
 
 export type NotePriority = 'info' | 'correction' | 'stop'
 
+/** Who pays for the agent: this machine's Claude subscription (its usage quota) or an API key (its credits). */
+export type AuthMode = 'subscription' | 'api_key'
+
+/** One more place a region note points at, beside its first. */
+export interface NotePlace {
+  point: [number, number, number]
+  normal?: [number, number, number]
+  radius: number
+}
+
 /** Where a note points. A region is in the scan file's own coordinates, so it
  *  stays put for the whole job whatever alignment the app applies. */
 export type NoteAnchor =
-  | { kind: 'region'; point: [number, number, number]; normal?: [number, number, number]; radius: number }
+  | { kind: 'region'; point: [number, number, number]; normal?: [number, number, number]; radius: number; also?: NotePlace[] }
   | { kind: 'feature'; feature: string }
   | { kind: 'part' }
 
@@ -38,11 +48,15 @@ export interface Metrics {
   p99?: number
   /** Excess + missing material, % of the model's volume. */
   volumeErrorPct?: number
+  /** The deepest place the review finds wrong, mm: a hole not cut or a boss not added, which shares and percentiles over the whole scan hide. */
+  worstPlace?: number
+  /** Places left out of worstPlace and volumeErrorPct: the person asked for the difference (a note there, the brief), or the scan lacks what the model restores. */
+  excused?: { kind: string; mm3?: number; maxDepth?: number; at?: number[]; why: string }[]
 }
 
 /** One exit criterion not reached: what, the value read, the limit. */
 export interface Failed {
-  criterion: 'bodies' | 'within' | 'deviation' | 'volume'
+  criterion: 'bodies' | 'within' | 'deviation' | 'volume' | 'place'
   value: number | null
   limit: number
 }
@@ -93,6 +107,10 @@ export interface EventMap {
   'job.created': { jobId: string; scan: string; units: string; source?: string; profile?: string }
   /** The tolerance profile the job is judged by, chosen by the person. */
   'job.profile_set': { profile: string; rid?: string }
+  /** The model and billing the job takes, chosen by the person; null: the configured default. A running job switches at its agent's next safe point. */
+  'job.agent_set': { model: string | null; auth: AuthMode | null; rid?: string }
+  /** What the person who sent the scan says about it (what the part is, what is broken, what to do); empty clears it. */
+  'job.brief_set': { text: string; rid?: string }
   'analysis.created': { graph: FeatureGraph; ms: number }
   'plan.created': { plan: Plan; by: string; usage?: Usage; ms: number }
   /** A budget ran out: the agent is told to hand over what it has. */
@@ -102,16 +120,20 @@ export interface EventMap {
   /** Back in the queue: re-queued by the person, or for a correction pass after notes on the result. */
   'job.queued': { reason: string; mode: RunMode }
   /** A run begins: from the scan, or (correction) from the last exported project and its feature history. */
-  'job.started': { mode: RunMode; attempt: number }
+  /** auth and model: what this run actually uses (absent in journals written before). */
+  'job.started': { mode: RunMode; attempt: number; auth?: AuthMode; model?: string | null }
   /** A job picked up again after its process died, from its last saved project. */
   'job.recovered': { fromSnapshot: number | null; project: string | null }
   /** rid: the pilot window's request id, so a request is applied once even after a recovery. */
   'job.paused': { rid?: string }
   'job.resumed': { rid?: string }
   /** A clean halt asked for: by the controls, or by a note of priority stop. */
-  'job.stop_requested': { rid?: string; noteId?: string }
+  /** accepted: the person found the model good as it stands; the run validates and exports it, without corrections, and ends approved. */
+  'job.stop_requested': { rid?: string; noteId?: string; accepted?: boolean }
   'job.finished': { status: 'done' | 'needs_review'; step: string; project: string; durationMs: number; reason?: string }
   'job.failed': { error: string; durationMs: number }
+  /** The person looked at a result that needed review and found it good: the job is done. */
+  'job.approved': { rid?: string }
   'stage.started': { stage: Stage }
   'stage.finished': { stage: Stage; ok: boolean; info?: Record<string, unknown> }
   /** The agent's own text between tool calls: what it is doing and why. */
@@ -121,7 +143,11 @@ export interface EventMap {
     summary: string
     features: { name: string; support: Support; basis?: string }[]
     roundings: { what: string; measured: number; nominal: number; why: string }[]
+    /** Excess places kept on purpose (a broken or unscanned part restored), in the part frame. */
+    deliberate?: { at: number[]; why: string }[]
   }
+  /** The running agent now works on this model and billing: the same conversation, carried on (switched at a safe point, or a new session). */
+  'agent.switched': { model: string | null; auth: AuthMode }
   'agent.ended': { ok: boolean; exitCode: number | null; timedOut: boolean; summary: string; turns: number }
   'tool.called': { id: number; tool: string; args: unknown; by: 'agent' | 'orchestrator' }
   'tool.result': { id: number; tool: string; ok: boolean; ms: number; text: string; truncated: boolean; images: number }
@@ -130,6 +156,8 @@ export interface EventMap {
     afterTool: string
     dir: string
     model: string | null
+    /** The bodies as STEP, for the pilot window's CAD view (absent in older journals). */
+    step?: string | null
     project: string | null
     features: unknown
     metrics: Metrics | null
@@ -137,9 +165,21 @@ export interface EventMap {
      *  the scan file's coordinates moved into the model's frame. */
     scanPose: { r: number[]; t: number[] } | null
   }
-  'validation.result': { metrics: Metrics; met: boolean; failed: Failed[]; profile: string; criteria: Criteria; phase: 'checkpoint' | 'final'; iteration: number }
+  'validation.result': {
+    metrics: Metrics
+    met: boolean
+    failed: Failed[]
+    profile: string
+    criteria: Criteria
+    phase: 'checkpoint' | 'final'
+    iteration: number
+    /** Worst first: each feature's share of its faces' scan within tolerance (absent in journals written before it). */
+    byFeature?: { name: string; withinPct: number }[]
+  }
   'progress.reported': { stage?: Stage; message: string }
   'note.created': { noteId: string; text: string; priority: NotePriority; anchor: NoteAnchor }
+  /** The person changed a note's priority before the agent read it (info ↔ correction). */
+  'note.priority_set': { noteId: string; priority: NotePriority; rid?: string }
   /** Handed to the agent, as it was handed: a region placed on the model as it then stood. */
   'note.read': { noteId: string; as?: unknown }
   'note.resolved': { noteId: string; outcome: 'applied' | 'declined'; reply: string }

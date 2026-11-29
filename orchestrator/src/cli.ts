@@ -14,6 +14,7 @@ import { startPilotServer, type PilotServer } from './pilot-server.ts'
 import { recoverJob, runJob, type RunOptions } from './run.ts'
 import { Queue } from './queue.ts'
 import { loadConfig } from './config.ts'
+import { apiKeyConfigured } from './agent.ts'
 import { regress, regressTable, saveRegress } from './regress.ts'
 import { pinUpstream } from './sync-check.ts'
 import { REPO } from './upstream-adapter/index.ts'
@@ -61,7 +62,23 @@ const profiles = Object.entries(config.profiles).map(([name, p]) => ({ name, ...
 /** The pilot window on its port, or on any free one when another Eitri holds it. */
 async function pilot(queue?: Queue): Promise<PilotServer> {
   const port = Number(values['pilot-port'])
-  const o = { root: values.root, queue, profiles, defaultProfile: config.defaultProfile }
+  const o = {
+    root: values.root,
+    queue,
+    profiles,
+    defaultProfile: config.defaultProfile,
+    pricing: config.pricing,
+    agent: {
+      models: config.agent.models,
+      defaultModel: values.model ?? config.agent.model,
+      defaultAuth: (queue ? config.auth.queueMode : null) ?? config.auth.mode,
+      // Read on each ask: a key added to orchestrator/.env shows without a restart.
+      get apiKey() {
+        return apiKeyConfigured()
+      },
+      onCreditExhausted: config.auth.onCreditExhausted,
+    },
+  }
   try {
     return await startPilotServer({ ...o, port })
   } catch (e) {
@@ -97,7 +114,8 @@ if (command === 'regress') {
   queue.start()
   console.error(`[eitri] watching ${values.inbox ?? join(values.root, 'inbox')}; pilot window: ${server.url}  (Ctrl-C to stop)`)
   let stopping = false
-  process.on('SIGINT', async () => {
+  // SIGTERM (kill, a service manager) stops the same way as Ctrl-C: the running job finishes first.
+  const stop = async () => {
     // A second Ctrl-C leaves at once; the job running is recovered from its journal next time.
     if (stopping) process.exit(130)
     stopping = true
@@ -105,7 +123,9 @@ if (command === 'regress') {
     await queue.stop()
     await server.close()
     process.exit(0)
-  })
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
 } else if (command === 'pilot') {
   const server = await pilot()
   console.error(`[eitri] pilot window: ${server.url}  (Ctrl-C to stop)`)

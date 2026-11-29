@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The queue tab: the jobs in run order, then the rest, with their actions.
+
+import { useEffect, useState } from 'react'
+import { BillingChip } from './Billing.tsx'
+import { t } from './locale.ts'
+import { useServerInfo } from './server.ts'
+import { changeJobs, queueChange, type JobSummary, type QueueAction } from './useJournal.ts'
+import { clock, fmt, modelLabel, money, post, useNow } from './util.ts'
+
+export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused: string | null; onOpen: (jobId: string) => void }) {
+  const [error, setError] = useState<string | null>(null)
+  const { agent } = useServerInfo()
+  const act = async (a: QueueAction) => setError(await changeJobs(queueChange(a), () => post(null, 'queue', a)))
+  // Resuming hides the banner at once; it comes back if the server refuses.
+  const [resumed, setResumed] = useState(false)
+  useEffect(() => {
+    if (!paused) setResumed(false)
+  }, [paused])
+  const resume = async () => {
+    setResumed(true)
+    const err = await post(null, 'queue', { action: 'resume' })
+    if (err) setResumed(false)
+    setError(err)
+  }
+  // Deleting cannot be undone: the first click arms it, the second deletes.
+  const [deleting, setDeleting] = useState<string | null>(null)
+  // Queued jobs first in run order, then the rest newest first (the server lists newest first).
+  const rows = [...jobs.filter((j) => j.position !== null).sort((a, b) => a.position! - b.position!), ...jobs.filter((j) => j.position === null)]
+  const queued = rows.filter((j) => j.position !== null).length
+  const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)} k` : String(n))
+  const now = useNow(jobs.some((j) => j.status === 'running' || j.status === 'paused'))
+  return (
+    <section className="queue">
+      <div className="queue-defaults">
+        <BillingChip />
+      </div>
+      {paused && !resumed && (
+        <p className="warn">
+          {t.queuePaused(t.reasons[paused] ?? paused)} <button onClick={resume}>{t.resumeQueue}</button>
+        </p>
+      )}
+      {error && <p className="warn">{t.sendFailed(error.includes('eitri serve') ? t.queue.noQueue : error)}</p>}
+      {rows.length === 0 ? (
+        <p className="muted">{t.queue.empty}</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>{t.queue.position}</th>
+              <th>{t.queue.jobCol}</th>
+              <th>{t.queue.statusCol}</th>
+              <th>{t.queue.fitCol}</th>
+              <th>{t.queue.attemptsCol}</th>
+              <th>{t.queue.criteriaCol}</th>
+              <th>{t.queue.durationCol}</th>
+              <th>{t.queue.usageCol}</th>
+              <th>{t.queue.agentCol}</th>
+              <th>{t.queue.actionsCol}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((j) => {
+              const live = j.status === 'running' || j.status === 'paused'
+              // A scan still being sent (shown before the server has it) has no job yet to open or act on.
+              const sending = j.status === 'sending'
+              return (
+                <tr key={j.jobId}>
+                  <td>{j.position === null ? '' : j.position + 1}</td>
+                  <td>
+                    {sending ? (
+                      j.scan
+                    ) : (
+                      <button className="link" onClick={() => onOpen(j.jobId)}>
+                        {j.jobId}
+                      </button>
+                    )}
+                    {j.status === 'queued' && j.mode === 'correction' && <small> · {t.queue.correction}</small>}
+                  </td>
+                  <td>
+                    <span className={`chip chip-${j.status}`}>{sending ? t.addScan.row : t.status[j.status as keyof typeof t.status] ?? j.status}</span>
+                    {live && j.stage && <small> {t.stage[j.stage as keyof typeof t.stage]}</small>}
+                    {j.endReason && !live && (j.status !== 'done' || j.endReason === 'approved') && <small className="muted"> {t.reasons[j.endReason] ?? j.endReason}</small>}
+                  </td>
+                  <td>{j.withinPct === null ? '—' : `${j.withinPct.toFixed(1)}% ${t.within(fmt(j.tolerance ?? undefined, 2))}`}</td>
+                  <td>{j.attempts}</td>
+                  <td className={j.criteriaMet === false ? 'warn' : j.criteriaMet ? 'ok' : ''}>{j.criteriaMet === null ? '—' : j.criteriaMet ? `✓ ${t.met}` : `✗ ${t.notMet}`}</td>
+                  <td>{j.runStarted ? clock((j.runEnded ? Date.parse(j.runEnded) : now) - Date.parse(j.runStarted)) : '—'}</td>
+                  <td>
+                    {j.tokens ? `${k(j.tokens)} · ${j.turns} ${t.turns}` : '—'}
+                    {j.costUsd !== null && <small> · {money({ amount: j.costUsd, currency: 'USD' })}</small>}
+                  </td>
+                  <td>
+                    {modelLabel(j.model, agent)} <small className={`auth-${j.auth ?? agent.defaultAuth}`}>· {t.agent.billing[j.auth ?? agent.defaultAuth]}</small>
+                  </td>
+                  <td>
+                    <div className="row-actions" hidden={sending}>
+                    {j.position !== null && (
+                      <>
+                        <button disabled={j.position === 0} title={t.queue.up} onClick={() => act({ action: 'move', jobId: j.jobId, to: j.position! - 1 })}>
+                          ↑
+                        </button>
+                        <button disabled={j.position === queued - 1} title={t.queue.down} onClick={() => act({ action: 'move', jobId: j.jobId, to: j.position! + 1 })}>
+                          ↓
+                        </button>
+                      </>
+                    )}
+                    {(j.status === 'queued' || live) && <button onClick={() => act({ action: 'cancel', jobId: j.jobId })}>{t.queue.cancel}</button>}
+                    {!live && j.status !== 'queued' && <button onClick={() => act({ action: 'requeue', jobId: j.jobId })}>{t.queue.requeue}</button>}
+                    {!live && j.status !== 'queued' && (
+                      <button
+                        className={deleting === j.jobId ? 'danger' : ''}
+                        title={t.queue.deleteHint}
+                        onBlur={() => setDeleting(null)}
+                        onClick={() => {
+                          if (deleting !== j.jobId) return setDeleting(j.jobId)
+                          setDeleting(null)
+                          act({ action: 'delete', jobId: j.jobId })
+                        }}
+                      >
+                        {deleting === j.jobId ? t.queue.confirmDelete : t.queue.delete}
+                      </button>
+                    )}
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
+    </section>
+  )
+}

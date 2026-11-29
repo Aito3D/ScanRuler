@@ -4,12 +4,13 @@
 // the pilot window. The order is kept in jobs/queue.json; everything else is
 // read from the jobs' journals. The queue writes only to journals of jobs that
 // are not running; a running job is reached through its own inbox file.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, extname, join, resolve } from 'node:path'
 import { appendRequest, parseRequest } from './inbox.ts'
 import { Journal, jobState, readJournal, type JobState } from './journal.ts'
 import { createJob, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
 import type { Config } from './config.ts'
+import { readBilling } from './billing.ts'
 
 export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj', '.3mf']
 /** A file in the inbox is taken once its size has held still this long: a scan still being copied is left alone. */
@@ -113,11 +114,33 @@ export class Queue {
   }
 
   /** The tolerance profile a job that is not running will be judged by. */
-  setProfile(jobId: string, profile: string) {
+  /** `rid`, the window's id for the request, is journalled so the window knows its change is in. */
+  setProfile(jobId: string, profile: string, rid?: string) {
     if (!this.o.config.profiles[profile]) throw new Error(`no profile ${profile}`)
     const s = this.stateOf(jobId)
-    if (s.status === 'running' || s.status === 'paused') appendRequest(join(this.o.root, 'jobs', jobId, 'inbox.jsonl'), parseRequest({ type: 'profile', profile }))
-    else new Journal(journalOf(this.o.root, jobId)).append('job.profile_set', { profile })
+    if (s.status === 'running' || s.status === 'paused') appendRequest(join(this.o.root, 'jobs', jobId, 'inbox.jsonl'), parseRequest({ type: 'profile', profile, rid }))
+    else new Journal(journalOf(this.o.root, jobId)).append('job.profile_set', { profile, ...(rid ? { rid } : {}) })
+  }
+
+  /** The model and billing a job takes; null: the default. A running job switches at its agent's next safe point. */
+  setAgent(jobId: string, model: string | null, auth: 'subscription' | 'api_key' | null, rid?: string) {
+    const s = this.stateOf(jobId)
+    if (s.status === 'running' || s.status === 'paused') return appendRequest(join(this.o.root, 'jobs', jobId, 'inbox.jsonl'), parseRequest({ type: 'agent', model, auth, rid }))
+    new Journal(journalOf(this.o.root, jobId)).append('job.agent_set', { model, auth, ...(rid ? { rid } : {}) })
+  }
+
+  /** The brief a job that is not running takes into its next run; empty clears it. */
+  setBrief(jobId: string, text: string, rid?: string) {
+    const s = this.stateOf(jobId)
+    if (s.status === 'running' || s.status === 'paused') throw new Error(`${jobId} is ${s.status}: its run keeps its brief; leave a note instead`)
+    new Journal(journalOf(this.o.root, jobId)).append('job.brief_set', { text, ...(rid ? { rid } : {}) })
+  }
+
+  /** A result that needed review, found good by the person: the job is done. */
+  approve(jobId: string, rid?: string) {
+    const s = this.stateOf(jobId)
+    if (s.status !== 'needs_review') throw new Error(`${jobId} is ${s.status}: only a result that needs review is approved`)
+    new Journal(journalOf(this.o.root, jobId)).append('job.approved', rid ? { rid } : {})
   }
 
   order(): string[] {
@@ -167,12 +190,28 @@ export class Queue {
     this.wake?.()
   }
 
+  /** Deletes an ended job for good: its journal and snapshots, its deliverables,
+   *  and the copy of its scan the inbox took (a scan given by path is not ours to delete). */
+  remove(jobId: string) {
+    const s = this.stateOf(jobId)
+    if (s.status === 'queued' || s.status === 'running' || s.status === 'paused') throw new Error(`${jobId} is ${s.status}: cancel it first`)
+    if (s.scan && dirname(resolve(s.scan)) === resolve(this.inboxDir, 'taken')) rmSync(s.scan, { force: true })
+    rmSync(join(this.o.root, 'outbox', jobId), { recursive: true, force: true })
+    rmSync(join(this.o.root, 'jobs', jobId), { recursive: true, force: true })
+    this.o.log?.(`deleted ${jobId}`)
+  }
+
+  /** Where a scan named `name` is kept once taken: inbox/taken/<time>-<name>. */
+  takenPath(name: string): string {
+    const taken = join(this.inboxDir, 'taken')
+    mkdirSync(taken, { recursive: true })
+    return join(taken, `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')}-${name}`)
+  }
+
   /** Takes settled scans from the inbox folder: each moves to inbox/taken/ and becomes a job. */
   scanInbox() {
     for (const name of settledFiles(this.inboxDir, this.seen)) {
-      const taken = join(this.inboxDir, 'taken')
-      mkdirSync(taken, { recursive: true })
-      const target = join(taken, `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')}-${name}`)
+      const target = this.takenPath(name)
       renameSync(join(this.inboxDir, name), target)
       this.seen.delete(name)
       this.add(target, name)
@@ -214,9 +253,11 @@ export class Queue {
         continue
       }
       this.current = next
-      const auth = this.authOverride ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
+      // The credit fallback wins over the job's own choice: a key run dry cannot pay for it.
+      const defaultAuth = () => this.authOverride ?? readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
+      const auth = this.authOverride ?? this.stateOf(next).agentAuth ?? defaultAuth()
       try {
-        const r = recover ? await recoverJob(next, { ...this.o, auth }) : await startQueuedJob(next, { ...this.o, auth })
+        const r = recover ? await recoverJob(next, { ...this.o, auth, defaultAuth }) : await startQueuedJob(next, { ...this.o, auth, defaultAuth })
         this.o.log?.(`${next}: ${r.status}${r.error ? ` (${r.error})` : ''}`)
         if (r.creditExhausted) {
           // The job goes back to the front: it is not the part's fault the key ran dry.

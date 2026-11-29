@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { agentMayCall, agentTools, batchedTools, changesModel, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentMayCall, agentTools, batchedTools, briefText, changesModel, majorPlaces, plannerInput, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -51,4 +51,14 @@ test('the contract names what moved: a parameter gone, a blocked tool renamed', 
     broken.map((b) => `${b.item}: ${b.detail}`),
     ['tool reverse_body_review: parameters gone: picture', 'blocked session_reset: renamed or gone: the agent block no longer applies to it'],
   )
+})
+
+test('the brief reaches the planner, and nothing is said without one', () => {
+  assert.ok(plannerInput({}, {}, [], 'The key slot is broken').includes(briefText('The key slot is broken')))
+  assert.ok(!plannerInput({}, {}, []).includes('Brief'))
+})
+
+test('majorPlaces drops places too shallow to be a feature', () => {
+  const review = { bodies: 1, byFeature: [], features: [], places: [{ kind: 'excess', mm3: 900, maxDepth: 4, maker: null }, { kind: 'off', mm3: 50, maxDepth: 0.15, maker: null }, { kind: 'missing', mm3: 20, maker: null }] }
+  assert.deepEqual(majorPlaces(review, 0.1).map((p) => p.mm3), [900, 20])
 })

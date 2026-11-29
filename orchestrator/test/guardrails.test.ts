@@ -18,6 +18,12 @@ test('exit criteria: each one checked, a missing reading fails', () => {
   assert.equal(evaluate({ bodies: 0 }, c).failed[0].criterion, 'bodies')
 })
 
+test('a deep place fails the exit even when the shares pass: a hole not cut', () => {
+  const ok = { bodies: 1, withinPct: 95, p99: 0.2, volumeErrorPct: 1 }
+  assert.deepEqual(evaluate({ ...ok, worstPlace: 2.5 }, c).failed, [{ criterion: 'place', value: 2.5, limit: 0.3 }])
+  assert.equal(evaluate({ ...ok, worstPlace: 0.2 }, c).met, true)
+})
+
 test('the 99th percentile ignores what was not read and a few stray points', () => {
   const d = new Float32Array(1000).fill(0.01)
   d[0] = 5
@@ -49,6 +55,8 @@ test('config: the shipped one loads; mistakes are refused with where they are', 
   assert.throws(() => checkConfig({ ...cfg, defaultProfile: 'nope' }), /defaultProfile/)
   assert.throws(() => checkConfig({ ...cfg, profiles: { x: { ...cfg.profiles[cfg.defaultProfile], minWithinPct: 120 } } }), /percentage/)
   assert.throws(() => checkConfig({ ...cfg, auth: { ...cfg.auth, mode: 'oauth' as never } }), /auth.mode/)
+  assert.throws(() => checkConfig({ ...cfg, pricing: { currency: 'USD', models: { m: { input: -1, output: 1, cacheRead: 0, cacheWrite: 0 } } } }), /pricing.models.m.input/)
+  assert.throws(() => checkConfig({ ...cfg, pricing: { currency: 'dollars', models: {} } }), /pricing.currency/)
 })
 
 test('the report says what was measured, inferred and rounded, and what failed', () => {

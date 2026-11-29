@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Criteria, Failed, Metrics } from '../../shared/src/journal.ts'
-import { evaluate, quantileAbs } from './core/criteria.ts'
+import { evaluate, excusePlaces, quantileAbs, type Excuses } from './core/criteria.ts'
 import { made } from './mesh-worker.ts'
 import { exportModelMesh, reviewModel, scanPoseOf, type ModelReview, type Upstream } from './upstream-adapter/index.ts'
 
@@ -16,9 +16,20 @@ export interface Validation {
   review: ModelReview
 }
 
-export async function validate(up: Upstream, o: { jobDir: string; scanPath: string; criteria: Criteria; label: string }): Promise<Validation> {
+export async function validate(up: Upstream, o: { jobDir: string; scanPath: string; criteria: Criteria; label: string; excuses?: Excuses }): Promise<Validation> {
   const review = await reviewModel(up, o.criteria.tolerance)
   const metrics: Metrics = { bodies: review.bodies, tolerance: o.criteria.tolerance, withinPct: review.withinPct, rms: review.rms, p95: review.p95, volumeErrorPct: review.volumeErrorPct }
+  // Places the plan marks inferred (restored where the scan saw nothing) are already left out by upstream;
+  // the ones the person asked for are left out here, or no correction pass could ever meet the criteria.
+  const { held, excused } = o.excuses ? excusePlaces(review.places, o.excuses) : { held: review.places, excused: [] }
+  review.places = held
+  if (review.bodies) metrics.worstPlace = Math.max(0, ...held.map((p) => p.maxDepth ?? 0))
+  if (excused.length) {
+    metrics.excused = excused.map((p) => ({ kind: p.kind, mm3: p.mm3, maxDepth: p.maxDepth, at: p.at, why: p.why }))
+    const v = review.modelVolumeMm3
+    // shortcut: a place's mm³ may be the map's rather than the volume compare's, so the cut is capped at zero.
+    if (v && metrics.volumeErrorPct !== undefined) metrics.volumeErrorPct = Math.max(0, metrics.volumeErrorPct - (100 * excused.reduce((s, p) => s + (p.mm3 ?? 0), 0)) / v)
+  }
   if (review.bodies) {
     const dir = join(o.jobDir, 'validations', o.label)
     mkdirSync(dir, { recursive: true })

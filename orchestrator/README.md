@@ -89,10 +89,37 @@ npm --prefix orchestrator run eitri -- serve
 watches `inbox/`: each scan dropped there (STL, PLY, OBJ, 3MF; taken once its
 size has stopped changing) moves to `inbox/taken/` and becomes a job. Jobs run
 one at a time, in queue order; results go to `outbox/<jobId>/`. The pilot
-window stays up at <http://127.0.0.1:7420/>; its *File d'attente* tab lists every
-job (position, status, fit, passes, tokens) and moves, cancels or re-queues
-them. A job the process was running when it died is recovered first on the next
+window stays up at <http://127.0.0.1:7420/>; its *Queue* tab lists every
+job (position, status, fit, passes, tokens, AI model and billing) and moves,
+cancels or re-queues them. The window's *Scan* button (or a file dropped
+anywhere on it) adds a scan: it is written to `inbox/taken/` and queued like a
+dropped file, with the profile, AI model and billing chosen, optionally at the
+head of the queue (`POST /api/scans`, raw bytes as `application/octet-stream`).
+A *brief* can go with it (what the part is, what is broken, what to do): the
+planner and every agent session get it, and it can be changed until the job
+runs (`job.brief_set`); a running job takes notes instead. A job the process was running when it died is recovered first on the next
 start. Ctrl-C lets the running job finish; a second Ctrl-C quits at once.
+
+### AI model and billing
+
+`agent.models` in `config.json` lists the models the window offers (by the id
+`claude --model` takes). Each job runs on its own choice, else `--model`, else
+`agent.model`; and on its own billing, else `auth.queueMode`, else `auth.mode`:
+*subscription* uses this machine's Claude Code login (the plan's quota, no API
+credits), *api_key* the key in `orchestrator/.env` (its API credits). A job's
+model and billing can be changed in the window at any time, its run included:
+the run ends the agent's process right after a tool result (already saved in
+its conversation) and carries the same conversation on with `claude --resume`
+on the new model or billing, so the agent loses nothing. `job.started`
+records what a run started on, `agent.switched` each change, and each
+process's usage total is billed to what it ran on. The window's header chip is
+this job's; the default for jobs added later is in the Queue tab. The cost shown is the one the
+claude CLI reports (an API equivalent, not billed, on the subscription); for
+runs without it, `pricing` (per million tokens, by model id) gives an estimate:
+
+```json
+"pricing": { "currency": "USD", "models": { "claude-sonnet-5-5": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } } }
+```
 
 Notes work at any time:
 
@@ -111,14 +138,25 @@ alone, over the jobs on disk. It follows the job live and changes nothing:
 - 3D view with its own camera: the scan, the snapshot's model (its edges over
   the scan, a solid with the scan hidden) and the scan coloured by its signed
   distance to the model (blue inside, red outside, ±3 × tolerance);
-- timeline: scrub to any snapshot, "Suivre en direct" goes back to the head;
-- measures, feature list, usage, open questions and the activity feed;
-- controls: Pause (the agent's next tool call waits), Reprendre, Arrêter (a clean
-  halt at the next tool call; what was built is exported, status `needs_review`);
-- notes: anchored on a point of the scan (with a radius), on a feature or on the
-  whole part, with a priority: *info* (handed over at the agent's next
+- scan and model compared over each other (the scan see-through), either side
+  of a draggable curtain, or side by side; a section plane; a snapshot
+  compared with an earlier one (green where the model came closer);
+- stage bar, run time with tokens and turns, AI model and billing;
+- timeline: the share within tolerance drawn over it, stages, checkpoints and
+  refused calls marked; arrows and ← → step through snapshots, "Follow live"
+  goes back to the head;
+- fit, exit criteria, hotspots, features (with their fit at the last full
+  review), usage and cost, open questions and the activity feed;
+- controls: Pause (the agent's next tool call waits), Resume, Stop (a clean
+  halt at the next tool call; what was built is exported, status `needs_review`),
+  Good part (the same halt, then validation and export without corrections,
+  and the job ends approved: `job.stop_requested` with `accepted`, then
+  `job.approved`);
+- notes: anchored on one or several places of the scan (each with a radius;
+  the agent gets each placed on the model as it then stands), on a feature or
+  on the whole part, and shown on the scan as labels (layer *Notes*, key N), with a priority: *info* (handed over at the agent's next
   checkpoint), *correction* (once the current change is done), *stop* (a clean
-  halt). Each shows its status (en attente, lue, appliquée, refusée) and the
+  halt). Each shows its status (pending, read, applied, declined) and the
   agent's reply. The agent cannot finish while a note is open.
 
 The window's requests go to `jobs/<jobId>/inbox.jsonl`; the job's process

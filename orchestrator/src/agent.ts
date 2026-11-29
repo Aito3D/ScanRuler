@@ -4,7 +4,8 @@
 // the result with its usage. Credentials are never read or logged here beyond
 // passing ANTHROPIC_API_KEY through in api_key mode.
 import { spawn } from 'node:child_process'
-import { createWriteStream, existsSync, readFileSync } from 'node:fs'
+import { createWriteStream, existsSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
@@ -32,6 +33,8 @@ export interface AgentOptions {
   isPaused?: () => boolean
   /** Each stream-json event as it arrives. */
   onEvent?: (event: any) => void
+  /** The conversation this process starts (`resume` false) or carries on, so the model or billing can change between processes. */
+  session?: { id: string; resume: boolean }
 }
 
 export interface AgentResult {
@@ -56,6 +59,11 @@ export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|
 
 const ENV_FILE = fileURLToPath(new URL('../.env', import.meta.url))
 
+/** Whether orchestrator/.env holds an API key, so jobs can run on API credits (the key itself never leaves this file). */
+export const apiKeyConfigured = () => existsSync(ENV_FILE) && API_KEY.test(parseEnv(readFileSync(ENV_FILE, 'utf8')).ANTHROPIC_API_KEY ?? '')
+/** What an Anthropic key looks like: anything else (a pasted command, a stray space) is not one. */
+const API_KEY = /^sk-ant-[\w-]{20,}$/
+
 /** The agent's environment for the auth mode. subscription: no API key, so the
  *  CLI uses this machine's Claude Code login. api_key: the key from orchestrator/.env. */
 export function agentEnv(auth: AuthMode, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -78,12 +86,23 @@ export function claudeArgs(o: AgentOptions): string[] {
     '--tools', '',
     '--allowedTools', AGENT_TOOL_PATTERN,
     '--max-turns', String(o.maxTurns),
-    '--no-session-persistence',
+    ...(o.session ? (o.session.resume ? ['--resume', o.session.id] : ['--session-id', o.session.id]) : ['--no-session-persistence']),
     // --bare skips user hooks, plugins and CLAUDE.md but reads no OAuth login,
     // so subscription mode limits settings to the (empty) job folder instead.
     ...(o.auth === 'api_key' ? ['--bare'] : ['--setting-sources', 'local']),
     ...(o.model ? ['--model', o.model] : []),
   ]
+}
+
+/** Removes what a session left in the CLI's folder: its cwd is a fresh temporary folder, so the whole project folder is its. */
+export function forgetSession(cwd: string, env: NodeJS.ProcessEnv = process.env) {
+  try {
+    const project = realpathSync(cwd).replace(/[^a-zA-Z0-9]/g, '-')
+    rmSync(join(env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects', project), { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
+  } catch {
+    /* already gone */
+  }
 }
 
 export interface PlannerOptions {

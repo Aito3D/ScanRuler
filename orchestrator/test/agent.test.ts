@@ -21,3 +21,14 @@ test('the agent gets only the upstream MCP server and no built-in tools', () => 
   assert.ok(!args.includes('--bare'))
   assert.ok(claudeArgs({ ...base, auth: 'api_key' }).includes('--bare'))
 })
+
+test('a session the person may switch is kept on disk, then carried on by id', () => {
+  const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
+  assert.ok(claudeArgs(base).includes('--no-session-persistence'))
+  const first = claudeArgs({ ...base, session: { id: 'abc', resume: false } })
+  assert.equal(after(first, '--session-id'), 'abc')
+  assert.ok(!first.includes('--no-session-persistence'))
+  const next = claudeArgs({ ...base, auth: 'api_key', model: 'm2', session: { id: 'abc', resume: true } })
+  assert.equal(after(next, '--resume'), 'abc')
+  assert.equal(after(next, '--model'), 'm2')
+})

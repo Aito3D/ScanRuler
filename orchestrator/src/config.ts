@@ -13,10 +13,28 @@ export interface Profile extends Criteria {
 export interface Config {
   units: string
   auth: { mode: AuthMode; queueMode: AuthMode | null; onCreditExhausted: 'pause_queue' | 'fallback_subscription' }
-  agent: { model: string | null; planModel: string | null }
+  /** models: what the pilot window offers to choose from, by the id the claude CLI takes. */
+  agent: { model: string | null; planModel: string | null; models: { id: string; label: string }[] }
   defaultProfile: string
   profiles: Record<string, Profile>
   budgets: Budgets
+  /** Prices per million tokens by model id, for the pilot window's cost estimate; none by default. */
+  pricing: Pricing
+}
+
+/** A model id as the claude CLI's --model takes it: an alias (opus) or a full id. */
+export const MODEL_ID = /^[\w.:\[\]-]{1,80}$/
+
+export interface ModelPrice {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+export interface Pricing {
+  currency: string
+  models: Record<string, ModelPrice>
 }
 
 const DEFAULTS = fileURLToPath(new URL('../config.json', import.meta.url))
@@ -33,6 +51,15 @@ export function checkConfig(c: Config): Config {
   if (!['subscription', 'api_key'].includes(c.auth.mode)) throw new Error('config: auth.mode is subscription or api_key')
   if (c.auth.queueMode !== null && !['subscription', 'api_key'].includes(c.auth.queueMode)) throw new Error('config: auth.queueMode is subscription, api_key or null')
   if (!['pause_queue', 'fallback_subscription'].includes(c.auth.onCreditExhausted)) throw new Error('config: auth.onCreditExhausted is pause_queue or fallback_subscription')
+  c.agent.models ??= []
+  for (const m of c.agent.models) if (typeof m?.id !== 'string' || !MODEL_ID.test(m.id) || typeof m.label !== 'string') throw new Error('config: agent.models are { id, label }, id as the claude CLI takes it')
+  c.pricing ??= { currency: 'USD', models: {} }
+  if (typeof c.pricing.currency !== 'string' || !/^[A-Z]{3}$/.test(c.pricing.currency)) throw new Error('config: pricing.currency is a currency code such as USD or EUR')
+  for (const [model, price] of Object.entries(c.pricing.models ?? {}))
+    for (const k of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
+      const v = (price as Partial<ModelPrice>)[k]
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`config: pricing.models.${model}.${k} must be a price per million tokens, 0 or more`)
+    }
   for (const [name, p] of Object.entries(c.profiles)) {
     if (!/^[\w-]{1,40}$/.test(name)) throw new Error(`config: profile name "${name}"`)
     num(p.tolerance, `profiles.${name}.tolerance`)

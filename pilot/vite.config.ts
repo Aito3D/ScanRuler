@@ -16,5 +16,7 @@ export default defineConfig({
       '/ws': { target: target.replace(/^http/, 'ws'), ws: true, changeOrigin: true, configure: (p) => p.on('proxyReqWs', (r) => r.setHeader('origin', target)) },
     },
   },
+  // The STEP worker imports the CAD kernel on demand: an ES module worker can.
+  worker: { format: 'es' },
   build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 1500 },
 })

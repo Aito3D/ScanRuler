@@ -18,10 +18,11 @@ export const fr = {
     within: (tol: number) => `Part du scan dans ±${tol} mm`,
     deviation: 'Écart au 99e centile',
     volume: 'Erreur de volume',
+    place: 'Zone la plus profonde hors tolérance',
   },
   ok: '✓',
   ko: '✗',
-  failedWord: (f: Failed) => ({ bodies: 'aucun solide', within: 'trop peu de surface dans la tolérance', deviation: 'écart trop grand', volume: 'erreur de volume trop grande' })[f.criterion],
+  failedWord: (f: Failed) => ({ bodies: 'aucun solide', within: 'trop peu de surface dans la tolérance', deviation: 'écart trop grand', volume: 'erreur de volume trop grande', place: 'un élément manque ou est en trop (trou, découpe, bossage)' })[f.criterion],
   notMeasured: 'non mesuré',
   features: 'Fonctions du modèle',
   featureCols: ['Fonction', 'Type', 'Étayage', 'Fondement'],
@@ -43,6 +44,9 @@ export const fr = {
   correctionLine: (feature: string, how: string, before: string, after: string, kept: boolean) =>
     `${feature} : ${how === 'refit' ? 'cotes réajustées au scan' : how}, ${before} → ${after} — ${kept ? 'conservée' : 'annulée'}`,
   noCorrections: 'Aucune.',
+  excused: 'Écarts voulus, hors critères (à vérifier) :',
+  excusedLine: (kind: string, depth: number | undefined, mm3: number | undefined, at: number[] | undefined, why: string) =>
+    `${({ excess: 'matière en plus', missing: 'matière en moins', off: 'surface décalée' } as Record<string, string>)[kind] ?? kind}${depth === undefined ? '' : `, ${depth.toFixed(2)} mm`}${mm3 === undefined ? '' : `, ${Math.round(mm3)} mm³`}${at ? ` en (${at.map((v) => v.toFixed(1)).join(', ')})` : ''} — ${why}`,
   validations: 'Validations',
   validationLine: (phase: string, iteration: number, met: boolean, within: string) =>
     `${phase === 'checkpoint' ? 'point de contrôle' : `validation finale, passe ${iteration}`} : ${met ? 'critères atteints' : 'critères non atteints'} (${within})`,

@@ -21,6 +21,8 @@ test('requests are checked field by field', () => {
     { type: 'note', text: 'x', priority: 'info', anchor: { kind: 'region', point: [1, 2], radius: 3 } },
     { type: 'note', text: 'x', priority: 'info', anchor: { kind: 'region', point: [1, 2, NaN], radius: 3 } },
     { type: 'note', text: 'x', priority: 'info', anchor: { kind: 'region', point: [1, 2, 3], radius: -1 } },
+    { type: 'note', text: 'x', priority: 'info', anchor: { kind: 'region', point: [1, 2, 3], radius: 3, also: [{ point: [1, 2], radius: 3 }] } },
+    { type: 'note', text: 'x', priority: 'info', anchor: { kind: 'region', point: [1, 2, 3], radius: 3, also: Array(21).fill({ point: [1, 2, 3], radius: 3 }) } },
   ])
     assert.throws(() => parseRequest(bad), JSON.stringify(bad))
 })
@@ -58,4 +60,42 @@ test('note lifecycle in the job state: pending, read, applied or declined', () =
   j.append('note.resolved', { noteId: 'n1', outcome: 'declined', reply: 'no' })
   const n = jobState(j.events()).notes[0]
   assert.deepEqual([n.status, n.reply], ['declined', 'no'])
+})
+
+test('a region note can point at several places', () => {
+  const n = parseRequest({ type: 'note', text: 'Both lugs are worn', priority: 'correction', anchor: { kind: 'region', point: [1, 2, 3], radius: 3, also: [{ point: [4, 5, 6], radius: 2, normal: [0, 0, 1], extra: 'dropped' }] } })
+  assert.deepEqual(n.type === 'note' && n.anchor, { kind: 'region', point: [1, 2, 3], radius: 3, also: [{ point: [4, 5, 6], radius: 2, normal: [0, 0, 1] }] })
+})
+
+test('a pending correction note can become information, not once the agent has read it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eitri-inbox-'))
+  const inbox = join(dir, 'inbox.jsonl')
+  const journal = new Journal(join(dir, 'journal.jsonl'))
+  journal.append('job.created', { jobId: 'j', scan: '/s.stl', units: 'mm' })
+  const live = jobState(journal.events())
+  journal.onEvent((e) => applyEvent(live, e))
+  appendRequest(inbox, { rid: 'note-0001', type: 'note', text: 'a', priority: 'correction', anchor: { kind: 'part' } })
+  appendRequest(inbox, parseRequest({ type: 'note_priority', noteId: 'note-0001', priority: 'info' }))
+  watchInbox(inbox, journal, live)()
+  assert.equal(live.notes[0].priority, 'info')
+  journal.append('note.read', { noteId: 'note-0001' })
+  journal.append('note.priority_set', { noteId: 'note-0001', priority: 'correction' })
+  assert.equal(jobState(journal.events()).notes[0].priority, 'info')
+  assert.throws(() => parseRequest({ type: 'note_priority', noteId: 'note-0001', priority: 'stop' }))
+})
+
+test('accepting the model stops the run as approved, even after a plain stop', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eitri-inbox-'))
+  const inbox = join(dir, 'inbox.jsonl')
+  const journal = new Journal(join(dir, 'journal.jsonl'))
+  journal.append('job.created', { jobId: 'j', scan: '/s.stl', units: 'mm' })
+  journal.append('job.started', { mode: 'fresh', attempt: 1 })
+  const live = jobState(journal.events())
+  journal.onEvent((e) => applyEvent(live, e))
+  appendRequest(inbox, parseRequest({ type: 'stop' }))
+  appendRequest(inbox, parseRequest({ type: 'accept' }))
+  appendRequest(inbox, parseRequest({ type: 'accept' }))
+  watchInbox(inbox, journal, live)()
+  assert.equal(journal.events().filter((e) => e.type === 'job.stop_requested').length, 2, 'the second accept is a repeat')
+  assert.ok(live.stopRequested && live.accepted)
 })
