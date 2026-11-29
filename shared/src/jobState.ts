@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The job as its journal tells it: the one reading of the journal that the
 // orchestrator (recovery, queue) and the pilot window share.
-import type { EventMap, JobStatus, JournalEvent, NoteAnchor, NotePriority, Stage } from './journal.ts'
+import type { EventMap, JobStatus, JournalEvent, NoteAnchor, NotePriority, RunMode, Stage } from './journal.ts'
 
 export interface NoteState {
   noteId: string
@@ -28,6 +28,14 @@ export interface JobState {
   stopRequested: boolean
   /** Request ids from the pilot window already applied. */
   rids: Set<string>
+  /** Runs begun so far, and the mode the next (or current) run takes. */
+  attempts: number
+  mode: RunMode
+  /** The last run's deliverables, for a correction pass. */
+  lastResult: { step: string; project: string } | null
+  created: string | null
+  /** The latest end: why a run failed, was cancelled or needs review. */
+  endReason: string | null
 }
 
 export const emptyJobState = (): JobState => ({
@@ -43,6 +51,11 @@ export const emptyJobState = (): JobState => ({
   notes: [],
   stopRequested: false,
   rids: new Set(),
+  attempts: 0,
+  mode: 'fresh',
+  lastResult: null,
+  created: null,
+  endReason: null,
 })
 
 /** One event folded into the state, in place: a live reader keeps its state
@@ -52,10 +65,25 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
     case 'job.created':
       s.jobId = e.data.jobId
       s.scan = e.data.scan
+      s.status = 'queued'
+      s.created = e.ts
+      break
+    case 'job.queued':
+      s.status = 'queued'
+      s.mode = e.data.mode
+      s.stopRequested = false
+      break
+    case 'job.started':
       s.status = 'running'
+      s.mode = e.data.mode
+      s.attempts = e.data.attempt
+      s.finished = null
+      s.stopRequested = false
+      s.endReason = null
       break
     case 'job.recovered':
       s.status = 'running'
+      s.stopRequested = false
       break
     case 'job.paused':
       s.status = 'paused'
@@ -71,9 +99,12 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       break
     case 'job.finished':
       s.status = e.data.status
+      s.lastResult = { step: e.data.step, project: e.data.project }
+      s.endReason = e.data.reason ?? null
       break
     case 'job.failed':
       s.status = 'failed'
+      s.endReason = e.data.error
       break
     case 'stage.started':
       s.stage = e.data.stage

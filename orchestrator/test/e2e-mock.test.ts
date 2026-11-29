@@ -26,6 +26,8 @@ const ready = (() => {
   }
 })()
 const skip = !ready && 'needs Chrome and the upstream build'
+/** Eitri's own top-level folders: anything changed outside them is an upstream file. */
+const EITRI_FOLDERS = ['orchestrator', 'shared', 'pilot', 'fixtures', 'inbox', 'outbox', 'jobs', 'docs-pilot']
 const fixture = (root: string) => writeSyntheticFixtures(join(root, 'fixtures'))[0]
 const opts = (root: string): RunOptions => ({ agent: 'mock', auth: 'subscription', maxTurns: 20, timeoutMin: 5, root })
 const alive = (pid: number) => {
@@ -60,7 +62,7 @@ test('a scan becomes a STEP through the proxy, every call journaled, snapshots t
   assert.ok(events.some((e) => e.type === 'question.opened'))
   assert.ok(events.some((e) => e.type === 'agent.finished'))
 
-  const changed = execFileSync('git', ['status', '--porcelain', '--', ':!orchestrator', ':!shared', ':!pilot', ':!fixtures', ':!outbox', ':!jobs', ':!docs-pilot', ':!graphify-out'], { cwd: REPO, encoding: 'utf8' })
+  const changed = execFileSync('git', ['status', '--porcelain', '--', ...EITRI_FOLDERS.map((f) => `:!${f}`), ':!graphify-out'], { cwd: REPO, encoding: 'utf8' })
   assert.equal(changed.trim(), '', 'no upstream file changed')
 })
 

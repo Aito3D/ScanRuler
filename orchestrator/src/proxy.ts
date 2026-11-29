@@ -200,6 +200,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
       })
     })
   let stopAnswered = false
+  let first = true
 
   const handle = (tool: string, args: Record<string, unknown>) =>
     serial(async (): Promise<RawResult> => {
@@ -241,7 +242,11 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         await snapshot(tool, false).catch((e) => journal.append('progress.reported', { message: `snapshot failed: ${e instanceof Error ? e.message : e}` }))
       }
       // Notes due now: a correction once the current change is done, information at a checkpoint.
-      const due = live.notes.filter((n) => n.status === 'pending' && ((n.priority === 'correction' && (changed || tool === 'checkpoint')) || (n.priority === 'info' && tool === 'checkpoint')))
+      // Notes left before this run began (before the job started, or on the last result) come with the first call.
+      const due = live.notes.filter(
+        (n) => n.status === 'pending' && (first || (n.priority === 'correction' && (changed || tool === 'checkpoint')) || (n.priority === 'info' && tool === 'checkpoint')),
+      )
+      first = false
       if (due.length && tool !== 'read_notes' && tool !== 'finish_job') result = { ...result, content: [...result.content, { type: 'text', text: pilotNotes(await deliver(due)) }] }
       return result
     })

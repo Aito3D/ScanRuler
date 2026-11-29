@@ -31,22 +31,60 @@ export interface JobSummary {
   stage: string | null
   snapshots: number
   created: string | null
+  /** Place in the queue, 0 runs next; null when not queued. */
+  position: number | null
+  mode: string
+  attempts: number
+  endReason: string | null
+  withinPct: number | null
+  tolerance: number | null
+  turns: number
+  tokens: number
 }
 
-export async function startPilotServer({ root, port = 7420 }: { root: string; port?: number }): Promise<PilotServer> {
+/** What the window may ask of the queue, when `eitri serve` runs it. */
+export interface QueueControl {
+  order(): string[]
+  move(jobId: string, to: number): void
+  cancel(jobId: string): void
+  requeue(jobId: string, mode?: 'fresh' | 'correction', reason?: string): void
+}
+
+export async function startPilotServer({ root, port = 7420, queue }: { root: string; port?: number; queue?: QueueControl }): Promise<PilotServer> {
   const jobsDir = join(root, 'jobs')
   const jobDir = (id: string) => (JOB_ID.test(id) ? join(jobsDir, id) : null)
   const pending = new Map<string, Promise<void>>()
 
-  const listJobs = (): JobSummary[] =>
-    (existsSync(jobsDir) ? readdirSync(jobsDir) : [])
+  // shortcut: every journal is read on each list (the window asks every 3 s); cache by file size if jobs pile up.
+  const listJobs = (): JobSummary[] => {
+    const order = queue?.order() ?? []
+    return (existsSync(jobsDir) ? readdirSync(jobsDir) : [])
       .filter((id) => JOB_ID.test(id) && existsSync(join(jobsDir, id, 'journal.jsonl')))
       .map((jobId) => {
         const events = readJournal(join(jobsDir, jobId, 'journal.jsonl'))
         const s = jobState(events)
-        return { jobId, scan: s.scan, status: s.status, stage: s.stage, snapshots: s.snapshots, created: events[0]?.ts ?? null }
+        const metrics = events.filter((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && Boolean(e.data.metrics?.withinPct !== undefined)).at(-1)?.data.metrics
+        const usage = events.filter((e): e is JournalEvent<'usage.recorded'> => e.type === 'usage.recorded' && Boolean(e.data.total))
+        const at = order.indexOf(jobId)
+        return {
+          jobId,
+          scan: s.scan,
+          status: s.status,
+          stage: s.stage,
+          snapshots: s.snapshots,
+          created: s.created,
+          position: at >= 0 ? at : null,
+          mode: s.mode,
+          attempts: s.attempts,
+          endReason: s.endReason,
+          withinPct: metrics?.withinPct ?? null,
+          tolerance: metrics?.tolerance ?? null,
+          turns: usage.reduce((n, e) => n + e.data.turn, 0),
+          tokens: usage.reduce((n, e) => n + e.data.usage.input_tokens + e.data.usage.output_tokens + (e.data.usage.cache_read_input_tokens ?? 0) + (e.data.usage.cache_creation_input_tokens ?? 0), 0),
+        }
       })
       .sort((a, b) => String(b.created).localeCompare(String(a.created)))
+  }
 
   /** A file made once by the worker; concurrent asks share the run. */
   const made = (outPath: string, task: Record<string, unknown>): Promise<string> => {
@@ -113,6 +151,22 @@ export async function startPilotServer({ root, port = 7420 }: { root: string; po
     const parts = url.pathname.split('/').filter(Boolean)
     if (!hostOk(req)) return send(res, 421, '{"error":"wrong host"}')
     try {
+      if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'queue' && parts.length === 2) {
+        if (!writeOk(req)) return send(res, 403, '{"error":"send JSON from the pilot window"}')
+        if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
+        try {
+          const body = JSON.parse(await readBody(req)) as { action?: string; jobId?: unknown; to?: unknown }
+          const jobId = typeof body.jobId === 'string' && JOB_ID.test(body.jobId) ? body.jobId : null
+          if (!jobId) throw new Error('jobId')
+          if (body.action === 'move' && Number.isInteger(body.to)) queue.move(jobId, body.to as number)
+          else if (body.action === 'cancel') queue.cancel(jobId)
+          else if (body.action === 'requeue') queue.requeue(jobId, 'fresh')
+          else throw new Error('action: move (with to), cancel or requeue')
+        } catch (e) {
+          return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
+        }
+        return send(res, 202, '{}')
+      }
       if (req.method === 'POST') {
         const dir = parts[0] === 'api' && parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
         if (!dir || !existsSync(dir) || parts.length !== 4 || (parts[3] !== 'notes' && parts[3] !== 'control')) return send(res, 404, '{"error":"not found"}')
@@ -126,9 +180,13 @@ export async function startPilotServer({ root, port = 7420 }: { root: string; po
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
         const status = jobState(readJournal(join(dir, 'journal.jsonl'))).status
-        // shortcut: notes before a job starts or after it ends need the queue (Phase 5); refused until then.
-        if (status !== 'running' && status !== 'paused') return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
+        const live = status === 'running' || status === 'paused'
+        if (request.type !== 'note' && !live) return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
+        // A note on a queued job waits in its inbox for the run; one on a finished job re-queues it for a correction pass.
+        const ended = !live && status !== 'queued'
+        if (request.type === 'note' && ended && !queue) return send(res, 409, JSON.stringify({ error: `the job is ${status}; notes on a result need eitri serve` }))
         appendRequest(join(dir, 'inbox.jsonl'), request)
+        if (request.type === 'note' && ended) queue!.requeue(parts[2], 'correction', 'notes on the result')
         return send(res, 202, JSON.stringify({ rid: request.rid }))
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, '{"error":"method not allowed"}')

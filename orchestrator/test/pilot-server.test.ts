@@ -10,7 +10,10 @@ import { Journal } from '../src/journal.ts'
 import { startPilotServer } from '../src/pilot-server.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'eitri-pilot-'))
-new Journal(join(root, 'jobs', 'live', 'journal.jsonl')).append('job.created', { jobId: 'live', scan: '/s.stl', units: 'mm' })
+const live = new Journal(join(root, 'jobs', 'live', 'journal.jsonl'))
+live.append('job.created', { jobId: 'live', scan: '/s.stl', units: 'mm' })
+live.append('job.started', { mode: 'fresh', attempt: 1 })
+new Journal(join(root, 'jobs', 'waiting', 'journal.jsonl')).append('job.created', { jobId: 'waiting', scan: '/s.stl', units: 'mm' })
 const ended = new Journal(join(root, 'jobs', 'ended', 'journal.jsonl'))
 ended.append('job.created', { jobId: 'ended', scan: '/s.stl', units: 'mm' })
 ended.append('job.failed', { error: 'x', durationMs: 1 })
@@ -41,7 +44,10 @@ test('writes are accepted only from the window, well-formed, for a live job', as
     assert.equal(await post(port, '/api/jobs/live/notes', note, { ...json, host: `evil.example:${port}` }), 421, 'another host name')
     assert.equal(await post(port, '/api/jobs/live/notes', '{"text":"x","priority":"urgent"}', json), 400)
     assert.equal(await post(port, '/api/jobs/live/notes', 'x'.repeat(70_000), json), 400, 'too large')
-    assert.equal(await post(port, '/api/jobs/ended/notes', note, json), 409, 'the job has ended')
+    assert.equal(await post(port, '/api/jobs/ended/notes', note, json), 409, 'a note on a result needs the queue')
+    assert.equal(await post(port, '/api/jobs/waiting/notes', note, json), 202, 'a note on a queued job waits for its run')
+    assert.equal(await post(port, '/api/jobs/waiting/control', '{"type":"pause"}', json), 409, 'nothing to pause yet')
+    assert.equal(await post(port, '/api/queue', '{"action":"cancel","jobId":"waiting"}', json), 503, 'no queue without eitri serve')
     assert.equal(await post(port, '/api/jobs/nope/notes', note, json), 404)
     assert.ok(!existsSync(join(root, 'jobs', 'ended', 'inbox.jsonl')))
   } finally {

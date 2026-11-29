@@ -46,6 +46,28 @@ Options: `--agent claude|mock` (mock models the bounding box, no LLM),
 `--auth subscription|api_key` (api_key reads `ANTHROPIC_API_KEY` from
 `orchestrator/.env`), `--model`, `--max-turns` (150), `--timeout-min` (60).
 
+## Queue
+
+```bash
+npm --prefix orchestrator run eitri -- serve
+```
+
+watches `inbox/`: each scan dropped there (STL, PLY, OBJ, 3MF; taken once its
+size has stopped changing) moves to `inbox/taken/` and becomes a job. Jobs run
+one at a time, in queue order; results go to `outbox/<jobId>/`. The pilot
+window stays up at <http://127.0.0.1:7420/>; its *File d'attente* tab lists every
+job (position, status, fit, passes, tokens) and moves, cancels or re-queues
+them. A job the process was running when it died is recovered first on the next
+start. Ctrl-C lets the running job finish; a second Ctrl-C quits at once.
+
+Notes work at any time:
+
+- on a queued job, they wait and reach the agent with its first tool result;
+- on a running job, as in the pilot window section below;
+- on a finished job, they re-queue it for a *correction pass*: the last exported
+  project is reloaded with its feature history and a new agent applies the
+  notes by editing the existing features.
+
 ## Pilot window
 
 `eitri run` serves it at <http://127.0.0.1:7420/> (another free port if 7420 is

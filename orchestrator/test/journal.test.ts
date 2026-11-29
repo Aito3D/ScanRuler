@@ -39,6 +39,8 @@ test('listeners see each event as it is written', () => {
 test('job state: status, last saved project, call ids, hand-over', () => {
   const j = fresh()
   j.append('job.created', { jobId: 'j1', scan: '/s.stl', units: 'mm' })
+  assert.equal(jobState(j.events()).status, 'queued')
+  j.append('job.started', { mode: 'fresh', attempt: 1 })
   j.append('tool.called', { id: 7, tool: 'reverse_feature_add', args: {}, by: 'agent' })
   j.append('snapshot.created', { n: 1, afterTool: 'x', dir: '/d1', model: null, project: '/d1/p.scanruler', features: [], metrics: null, scanPose: null })
   j.append('snapshot.created', { n: 2, afterTool: 'y', dir: '/d2', model: null, project: null, features: [], metrics: null, scanPose: null })

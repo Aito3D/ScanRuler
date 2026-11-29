@@ -72,8 +72,9 @@ try {
       detail: 'none',
     })
   }
-  if (process.env.EITRI_MOCK_AWAIT_NOTES === '1') {
-    for (let i = 0; i < 200 && !inbox.length; i++) await call('checkpoint', { label: 'still working' })
+  if (process.env.EITRI_MOCK_AWAIT_NOTES === '1') for (let i = 0; i < 200 && !inbox.length; i++) await call('checkpoint', { label: 'still working' })
+  {
+    // Notes left before the run (on a queued job, or on the last result) came with the first call.
     for (const n of inbox.splice(0)) {
       const d = /Ø\s*(\d+(?:[.,]\d+)?)/.exec(n.text)?.[1]
       if (n.priority === 'correction' && d && hole) {

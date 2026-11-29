@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { runAgent, type AuthMode } from './agent.ts'
 import { Journal, applyEvent, jobState, type JournalEvent } from './journal.ts'
+import type { RunMode } from '../../shared/src/journal.ts'
 import { watchInbox } from './inbox.ts'
 import { startProxy } from './proxy.ts'
 import {
@@ -21,6 +22,7 @@ import {
   loadProjectForModelling,
   openScanForModelling,
   recoveryTask,
+  correctionTask,
   saveProject,
   startUpstream,
 } from './upstream-adapter/index.ts'
@@ -50,15 +52,30 @@ export interface RunResult {
 
 const dirs = (root: string, jobId: string) => ({ jobDir: join(root, 'jobs', jobId), outDir: join(root, 'outbox', jobId) })
 
-/** Creates the job and runs it. */
-export async function runJob(scanPath: string, o: RunOptions): Promise<RunResult> {
+/** Creates a job for a scan, queued; returns its id. */
+export function createJob(scanPath: string, root: string, source?: string): string {
   const scan = resolve(scanPath)
   if (!existsSync(scan)) throw new Error(`No such scan: ${scan}`)
-  const stem = basename(scan, extname(scan)).replace(/[^\w.-]+/g, '_')
-  const jobId = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')}-${stem}`
-  const { jobDir } = dirs(o.root ?? REPO, jobId)
-  new Journal(join(jobDir, 'journal.jsonl')).append('job.created', { jobId, scan, units: 'mm' })
-  return execute(jobId, o, false)
+  // A scan taken from the inbox folder is named after the file the person dropped.
+  const stem = basename(source ?? scan, extname(source ?? scan)).replace(/[^\w.-]+/g, '_')
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')
+  let jobId = `${stamp}-${stem}`
+  // Two scans of the same name in the same second.
+  for (let n = 2; existsSync(join(root, 'jobs', jobId)); n++) jobId = `${stamp}-${stem}-${n}`
+  new Journal(join(root, 'jobs', jobId, 'journal.jsonl')).append('job.created', { jobId, scan, units: 'mm', ...(source ? { source } : {}) })
+  return jobId
+}
+
+/** Creates the job and runs it. */
+export async function runJob(scanPath: string, o: RunOptions): Promise<RunResult> {
+  return execute(createJob(scanPath, o.root ?? REPO), o, 'fresh')
+}
+
+/** Runs a queued job, in the mode it was queued for (from the scan, or a correction pass). */
+export async function startQueuedJob(jobId: string, o: RunOptions): Promise<RunResult> {
+  const state = jobState(new Journal(join(dirs(o.root ?? REPO, jobId).jobDir, 'journal.jsonl')).events())
+  if (state.status !== 'queued') throw new Error(`Job ${jobId} is ${state.status}, not queued`)
+  return execute(jobId, o, state.mode === 'correction' && state.lastResult ? 'correction' : 'fresh')
 }
 
 /** Picks up a job whose process died, from its journal. */
@@ -68,7 +85,7 @@ export async function recoverJob(jobId: string, o: RunOptions): Promise<RunResul
   if (!state.jobId) throw new Error(`No journal for job ${jobId} in ${jobDir}`)
   if (state.status !== 'running' && state.status !== 'paused') throw new Error(`Job ${jobId} already ended: ${state.status}`)
   killLeftovers(join(jobDir, 'runtime.json'))
-  return execute(jobId, o, true)
+  return execute(jobId, o, 'recover')
 }
 
 /** The headless Chrome and MCP server a killed orchestrator left running. */
@@ -86,7 +103,8 @@ function killLeftovers(runtimePath: string) {
   }
 }
 
-async function execute(jobId: string, o: RunOptions, recovering: boolean): Promise<RunResult> {
+async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<RunResult> {
+  const recovering = mode === 'recover'
   const log = o.log ?? (() => {})
   const { jobDir, outDir } = dirs(o.root ?? REPO, jobId)
   const journal = new Journal(join(jobDir, 'journal.jsonl'))
@@ -100,7 +118,8 @@ async function execute(jobId: string, o: RunOptions, recovering: boolean): Promi
   const started = Date.now()
   const result: RunResult = { jobId, jobDir, outDir, status: 'failed' }
 
-  log(`job ${jobId}: ${recovering ? 'recovering' : 'starting'}`)
+  log(`job ${jobId}: ${mode === 'recover' ? 'recovering' : mode === 'correction' ? 'correction pass' : 'starting'}`)
+  if (!recovering) journal.append('job.started', { mode, attempt: state.attempts + 1 })
   const stopInbox = watchInbox(join(jobDir, 'inbox.jsonl'), journal, live)
   journal.append('stage.started', { stage: 'ingest' })
   const up = await startUpstream({ outDir: jobDir }).catch((e) => {
@@ -122,6 +141,11 @@ async function execute(jobId: string, o: RunOptions, recovering: boolean): Promi
         questions: before.filter((e): e is JournalEvent<'question.opened'> => e.type === 'question.opened').map((e) => `${e.data.question} → assumed: ${e.data.assumption}`),
       })
       log(`reloaded ${from ? `checkpoint ${from.n}` : 'the scan (no checkpoint yet)'}`)
+    } else if (mode === 'correction') {
+      // The last result, its feature history and all: the notes are applied to it, not to a new model.
+      const info = await loadProjectForModelling(up, state.lastResult!.project)
+      task = correctionTask(info, scan, { summary: state.finished?.summary ?? null })
+      log(`reloaded the last result for a correction pass`)
     } else {
       const info = await openScanForModelling(up, scan)
       task = agentTask(info, scan)

@@ -7,6 +7,10 @@ export type Stage = 'ingest' | 'analyze' | 'plan' | 'build' | 'validate' | 'corr
 export type JobStatus = 'queued' | 'running' | 'paused' | 'needs_review' | 'done' | 'failed'
 export type Support = 'measured' | 'partly_supported' | 'inferred'
 
+/** How a run begins: from the scan, from the last checkpoint after a crash, or
+ *  from the last result to apply notes left on it. */
+export type RunMode = 'fresh' | 'recover' | 'correction'
+
 export type NotePriority = 'info' | 'correction' | 'stop'
 
 /** Where a note points. A region is in the scan file's own coordinates, so it
@@ -34,7 +38,12 @@ export interface Metrics {
 
 /** Payload of each event type. */
 export interface EventMap {
-  'job.created': { jobId: string; scan: string; units: string }
+  /** The job exists and waits in the queue. */
+  'job.created': { jobId: string; scan: string; units: string; source?: string }
+  /** Back in the queue: re-queued by the person, or for a correction pass after notes on the result. */
+  'job.queued': { reason: string; mode: RunMode }
+  /** A run begins: from the scan, or (correction) from the last exported project and its feature history. */
+  'job.started': { mode: RunMode; attempt: number }
   /** A job picked up again after its process died, from its last saved project. */
   'job.recovered': { fromSnapshot: number | null; project: string | null }
   /** rid: the pilot window's request id, so a request is applied once even after a recovery. */

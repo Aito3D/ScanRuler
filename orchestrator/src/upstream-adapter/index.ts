@@ -335,6 +335,15 @@ Scan: ${scanPath} (${scan.triangles} triangles, millimetres).
 Bounding box: min [${min.join(', ')}], max [${max.join(', ')}].`
 }
 
+/** The task for a correction pass: the finished model is open again, with its
+ *  feature history, and the person has left notes on it. */
+export function correctionTask(scan: ScanInfo, scanPath: string, r: { summary: string | null }): string {
+  return `${agentTask(scan, scanPath)}
+
+This part was modelled already and the result is open again, its feature history intact. The person has left notes on it: they come with your first tool result, and read_notes gives them again. Apply each by editing the existing features (do not rebuild what is right), check with reverse_body_review, resolve every note, and finish_job with the whole model's features and roundings as they now stand.
+Summary of the previous result: ${r.summary ?? 'none recorded'}`
+}
+
 /** The task for an agent picking up a job whose process died: the model was
  *  reloaded from the last checkpoint, which may be behind the last progress lines. */
 export function recoveryTask(scan: ScanInfo, scanPath: string, r: { features: unknown; progress: string[]; questions: string[] }): string {

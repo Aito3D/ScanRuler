@@ -102,3 +102,15 @@ button:disabled { opacity: 0.45; cursor: default; }
 .chip-note-applied { background: color-mix(in srgb, var(--ok) 30%, transparent); color: #c6f2d9; }
 .chip-note-declined { background: #2a2f35; color: var(--muted); }
 .side { overflow-y: auto; }
+
+.tabs { display: flex; gap: 4px; }
+.tabs button.active { border-color: var(--accent); color: #ffe6b8; }
+.main[hidden] { display: none; }
+.queue { padding: 14px; overflow: auto; }
+.queue table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.queue th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.queue td { padding: 6px 8px; border-bottom: 1px solid #20242a; vertical-align: middle; }
+.queue small { color: var(--muted); }
+.row-actions { display: flex; gap: 4px; justify-content: flex-end; }
+button.link { background: none; border: none; padding: 0; color: var(--text); text-decoration: underline; text-decoration-color: var(--line); }
+button.link:hover { text-decoration-color: var(--accent); }

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { JournalEvent, Metrics, NoteAnchor, NotePriority } from '../../shared/src/journal.ts'
 import { jobState, type JobState } from '../../shared/src/jobState.ts'
 import { t } from './locale.ts'
-import { useJobs, useJournal } from './useJournal.ts'
+import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
 import { Viewer, type Marker, type Shown, type ViewSnapshot } from './Viewer.tsx'
 
 type Snap = JournalEvent<'snapshot.created'>
@@ -15,9 +15,9 @@ const fmt = (v: number | undefined, digits = 3) => (v === undefined ? '—' : v.
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
 
 /** A request to the job, through the pilot server's inbox. Returns an error to show, or null. */
-async function post(jobId: string, what: 'notes' | 'control', body: unknown): Promise<string | null> {
+async function post(jobId: string | null, what: 'notes' | 'control' | 'queue', body: unknown): Promise<string | null> {
   try {
-    const r = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const r = await fetch(what === 'queue' ? '/api/queue' : `/api/jobs/${encodeURIComponent(jobId!)}/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     return r.ok ? null : ((await r.json().catch(() => null))?.error ?? String(r.status))
   } catch (e) {
     return e instanceof Error ? e.message : String(e)
@@ -35,6 +35,7 @@ export function App() {
     if (jobId) history.replaceState(null, '', `#job=${encodeURIComponent(jobId)}`)
   }, [jobId])
   const { events, connected } = useJournal(jobId)
+  const [tab, setTab] = useState<'job' | 'queue'>('job')
   const state = useMemo(() => jobState(events), [events])
   const snaps = useMemo(() => events.filter((e): e is Snap => e.type === 'snapshot.created'), [events])
 
@@ -81,13 +82,30 @@ export function App() {
             ))}
           </select>
         </label>
+        <nav className="tabs">
+          <button className={tab === 'job' ? 'active' : ''} onClick={() => setTab('job')}>
+            {t.tabs.job}
+          </button>
+          <button className={tab === 'queue' ? 'active' : ''} onClick={() => setTab('queue')}>
+            {t.tabs.queue(jobs?.filter((j) => j.status === 'queued').length ?? 0)}
+          </button>
+        </nav>
         <span className={`chip chip-${state.status}`}>{t.status[state.status]}</span>
         {state.stage && state.status === 'running' && <span className="stage">{t.stage[state.stage]}</span>}
         {!connected && jobId && (state.status === 'running' || state.status === 'paused') && <span className="warn">{t.disconnected}</span>}
         {jobId && connected && <Controls jobId={jobId} state={state} />}
       </header>
 
-      <main className="main">
+      {tab === 'queue' && (
+        <QueueView
+          jobs={jobs ?? []}
+          onOpen={(id) => {
+            setPicked(id)
+            setTab('job')
+          }}
+        />
+      )}
+      <main className="main" hidden={tab !== 'job'}>
         <section className="stage-area">
           <div className="toggles">
             {(Object.keys(shown) as (keyof Shown)[]).map((k) => (
@@ -172,7 +190,6 @@ function NotesPanel({
 }) {
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
-  const open = state.status === 'running' || state.status === 'paused'
   const anchor: NoteAnchor | null =
     draft.anchorKind === 'part'
       ? { kind: 'part' }
@@ -194,54 +211,52 @@ function NotesPanel({
   return (
     <div className="card">
       <h2>{t.notes}</h2>
-      {open ? (
-        <div className="note-form">
-          <textarea value={draft.text} placeholder={t.noteText} rows={3} maxLength={4000} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
-          <select value={draft.priority} onChange={(e) => setDraft({ ...draft, priority: e.target.value as NotePriority })}>
-            {(Object.keys(t.priority) as NotePriority[]).map((p) => (
-              <option key={p} value={p}>
-                {t.priority[p]}
+      <div className="note-form">
+        <textarea value={draft.text} placeholder={t.noteText} rows={3} maxLength={4000} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+        <select value={draft.priority} onChange={(e) => setDraft({ ...draft, priority: e.target.value as NotePriority })}>
+          {(Object.keys(t.priority) as NotePriority[]).map((p) => (
+            <option key={p} value={p}>
+              {t.priority[p]}
+            </option>
+          ))}
+        </select>
+        <div className="anchor-row">
+          <span>{t.anchor}</span>
+          <select value={draft.anchorKind} onChange={(e) => setDraft({ ...draft, anchorKind: e.target.value as NoteAnchor['kind'] })}>
+            <option value="region">{t.anchorRegion}</option>
+            <option value="feature">{t.anchorFeature}</option>
+            <option value="part">{t.anchorPart}</option>
+          </select>
+        </div>
+        {draft.anchorKind === 'region' && (
+          <div className="anchor-row">
+            <button className={picking ? 'active' : ''} onClick={() => setPicking(!picking)}>
+              {picking ? t.picking : t.pickOnScan}
+            </button>
+            <span className="muted">{draft.point ? t.picked(draft.point) : ''}</span>
+            <label>
+              {t.radius}{' '}
+              <input type="number" min={0.5} max={100} step={0.5} value={draft.radius} onChange={(e) => setDraft({ ...draft, radius: Math.max(0.5, Number(e.target.value) || 3) })} />
+            </label>
+          </div>
+        )}
+        {draft.anchorKind === 'feature' && (
+          <select value={draft.feature} onChange={(e) => setDraft({ ...draft, feature: e.target.value })}>
+            <option value="">—</option>
+            {features.map((f) => (
+              <option key={f} value={f}>
+                {f}
               </option>
             ))}
           </select>
-          <div className="anchor-row">
-            <span>{t.anchor}</span>
-            <select value={draft.anchorKind} onChange={(e) => setDraft({ ...draft, anchorKind: e.target.value as NoteAnchor['kind'] })}>
-              <option value="region">{t.anchorRegion}</option>
-              <option value="feature">{t.anchorFeature}</option>
-              <option value="part">{t.anchorPart}</option>
-            </select>
-          </div>
-          {draft.anchorKind === 'region' && (
-            <div className="anchor-row">
-              <button className={picking ? 'active' : ''} onClick={() => setPicking(!picking)}>
-                {picking ? t.picking : t.pickOnScan}
-              </button>
-              <span className="muted">{draft.point ? t.picked(draft.point) : ''}</span>
-              <label>
-                {t.radius}{' '}
-                <input type="number" min={0.5} max={100} step={0.5} value={draft.radius} onChange={(e) => setDraft({ ...draft, radius: Math.max(0.5, Number(e.target.value) || 3) })} />
-              </label>
-            </div>
-          )}
-          {draft.anchorKind === 'feature' && (
-            <select value={draft.feature} onChange={(e) => setDraft({ ...draft, feature: e.target.value })}>
-              <option value="">—</option>
-              {features.map((f) => (
-                <option key={f} value={f}>
-                  {f}
-                </option>
-              ))}
-            </select>
-          )}
-          <button className="primary" disabled={!anchor || !draft.text.trim() || sending} onClick={send}>
-            {t.send}
-          </button>
-          {error && <span className="warn">{t.sendFailed(error)}</span>}
-        </div>
-      ) : (
-        <p className="muted">{t.notesClosed}</p>
-      )}
+        )}
+        <button className="primary" disabled={!anchor || !draft.text.trim() || sending} onClick={send}>
+          {t.send}
+        </button>
+        {error && <span className="warn">{t.sendFailed(error)}</span>}
+      </div>
+      {state.status === 'queued' && <p className="muted">{t.notesBefore}</p>}
+      {(state.status === 'done' || state.status === 'needs_review' || state.status === 'failed') && <p className="muted">{t.notesAfter}</p>}
       {state.notes.length === 0 ? (
         <p className="muted">{t.noNotes}</p>
       ) : (
@@ -263,6 +278,77 @@ function NotesPanel({
         </ul>
       )}
     </div>
+  )
+}
+
+function QueueView({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (jobId: string) => void }) {
+  const [error, setError] = useState<string | null>(null)
+  const act = async (body: unknown) => setError(await post(null, 'queue', body))
+  // Queued jobs first in run order, then the rest newest first (the server lists newest first).
+  const rows = [...jobs.filter((j) => j.position !== null).sort((a, b) => a.position! - b.position!), ...jobs.filter((j) => j.position === null)]
+  const queued = rows.filter((j) => j.position !== null).length
+  const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)} k` : String(n))
+  return (
+    <section className="queue">
+      {error && <p className="warn">{t.sendFailed(error.includes('eitri serve') ? t.queue.noQueue : error)}</p>}
+      {rows.length === 0 ? (
+        <p className="muted">{t.queue.empty}</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>{t.queue.position}</th>
+              <th>{t.queue.jobCol}</th>
+              <th>{t.queue.statusCol}</th>
+              <th>{t.queue.fitCol}</th>
+              <th>{t.queue.attemptsCol}</th>
+              <th>{t.queue.usageCol}</th>
+              <th>{t.queue.actionsCol}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((j) => {
+              const live = j.status === 'running' || j.status === 'paused'
+              return (
+                <tr key={j.jobId}>
+                  <td>{j.position === null ? '' : j.position + 1}</td>
+                  <td>
+                    <button className="link" onClick={() => onOpen(j.jobId)}>
+                      {j.jobId}
+                    </button>
+                    {j.status === 'queued' && j.mode === 'correction' && <small> · {t.queue.correction}</small>}
+                  </td>
+                  <td>
+                    <span className={`chip chip-${j.status}`}>{t.status[j.status as keyof typeof t.status] ?? j.status}</span>
+                    {live && j.stage && <small> {t.stage[j.stage as keyof typeof t.stage]}</small>}
+                    {j.endReason && !live && j.status !== 'done' && <small className="muted"> {t.reasons[j.endReason] ?? j.endReason}</small>}
+                  </td>
+                  <td>{j.withinPct === null ? '—' : `${j.withinPct.toFixed(1)} % ${t.within(fmt(j.tolerance ?? undefined, 2))}`}</td>
+                  <td>{j.attempts}</td>
+                  <td>{j.tokens ? `${k(j.tokens)} · ${j.turns} ${t.turns}` : '—'}</td>
+                  <td>
+                    <div className="row-actions">
+                    {j.position !== null && (
+                      <>
+                        <button disabled={j.position === 0} title={t.queue.up} onClick={() => act({ action: 'move', jobId: j.jobId, to: j.position! - 1 })}>
+                          ↑
+                        </button>
+                        <button disabled={j.position === queued - 1} title={t.queue.down} onClick={() => act({ action: 'move', jobId: j.jobId, to: j.position! + 1 })}>
+                          ↓
+                        </button>
+                      </>
+                    )}
+                    {(j.status === 'queued' || live) && <button onClick={() => act({ action: 'cancel', jobId: j.jobId })}>{t.queue.cancel}</button>}
+                    {!live && j.status !== 'queued' && <button onClick={() => act({ action: 'requeue', jobId: j.jobId })}>{t.queue.requeue}</button>}
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
+    </section>
   )
 }
 

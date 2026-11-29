@@ -45,6 +45,14 @@ export interface JobSummary {
   stage: string | null
   snapshots: number
   created: string | null
+  position: number | null
+  mode: string
+  attempts: number
+  endReason: string | null
+  withinPct: number | null
+  tolerance: number | null
+  turns: number
+  tokens: number
 }
 
 /** The jobs on disk, refreshed every few seconds. */

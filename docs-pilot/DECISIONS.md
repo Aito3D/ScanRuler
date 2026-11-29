@@ -148,3 +148,31 @@ and `upstream-main` branch (created from `upstream/main` at `58d6567`).
 - New synthetic fixture: `plate-hole` (60 × 40 × 8, Ø10 through hole at 30, 20).
 - The tolerance profile control from the brief's §3.8 moves to Phase 6, with the
   exit criteria it sets.
+
+## 2026-11-29: Phase 5
+
+- **`eitri serve` runs jobs in its own process**, one at a time, with the pilot
+  server beside it; `eitri run` stays for a single job without a queue.
+- **`job.created` now means queued**; `job.started` (mode `fresh` or
+  `correction`, attempt number) starts a run, `job.recovered` a recovery,
+  `job.queued` puts an ended job back. One journal per job across all its runs,
+  so the history of a part (first run, notes, correction passes) stays together.
+- **The order lives in `jobs/queue.json`**, the rest in the journals. The queue
+  writes only to journals of jobs that are not running; a running job is
+  stopped through its inbox, like the window's Arrêter.
+- **Cancel** keeps to the brief's statuses: a queued job becomes `failed` with
+  reason "cancelled by the person"; a running one is stopped (`needs_review`).
+- **Hot folder**: polled every second; a file is taken once its size has held
+  for 2 s (a scan still being copied is left alone), moved to `inbox/taken/`
+  so a restart never takes it twice, and the job is named after the dropped
+  file. Units are assumed to be millimetres.
+- **Notes before the start** wait in the job's inbox and are handed over with
+  the agent's first tool result (any priority). **Notes after the end**
+  re-queue the job as a correction pass: the last exported `.scanruler` is
+  loaded (feature history intact), the agent is told to edit, not rebuild, and
+  the outbox files are replaced by the corrected ones (every earlier state stays
+  in the snapshots). A plain re-queue runs from the scan.
+- The window's queue actions go to the queue object in-process (`/api/queue`,
+  same JSON/origin guards); without `eitri serve` they answer 503.
+- Known reasons are translated in the window; other end reasons (errors) are
+  shown as the journal has them.
