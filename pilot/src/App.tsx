@@ -338,6 +338,7 @@ export function App() {
                 <NotesPanel
                   key={`notes:${jobId}`}
                   jobId={jobId}
+                  loaded={connected && events.length > 0}
                   state={state}
                   draft={draft}
                   setDraft={setDraft}

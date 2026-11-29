@@ -86,9 +86,12 @@ export function NotesPanel({
   hideDone,
   setHideDone,
   onShow,
+  loaded = true,
 }: {
   jobId: string
   state: JobState
+  /** The job's journal has come: what the thread holds then is not new. */
+  loaded?: boolean
   draft: Draft
   setDraft: (d: Draft) => void
   picking: boolean
@@ -100,6 +103,10 @@ export function NotesPanel({
   onShow: (noteId: string, point: [number, number, number]) => void
 }) {
   const [error, setError] = useState<string | null>(null)
+  // Notes and replies already there when the thread was opened stay still; only those that come while it is watched slide in.
+  const known = useRef<Set<string> | null>(null)
+  if (loaded && !known.current) known.current = new Set(state.notes.flatMap((n) => [n.noteId, ...(n.reply ? [`reply:${n.noteId}`] : [])]))
+  const arrived = (key: string) => (known.current && !known.current.has(key) ? ' arrived' : '')
   const anchor: NoteAnchor | null =
     draft.anchorKind === 'part'
       ? { kind: 'part' }
@@ -160,7 +167,7 @@ export function NotesPanel({
         )}
         {state.notes.map((n, i) => hideDone && isDone(n) ? null : (
           <li key={n.noteId} id={`note-${n.noteId}`} className={`msg-pair${n.noteId === selected ? ' selected' : ''}`}>
-            <div className={`msg mine prio-${n.priority}`}>
+            <div className={`msg mine prio-${n.priority}${arrived(n.noteId)}`}>
               <div className="msg-head">
                 <b className="note-n">#{i + 1}</b>
                 <span className={`chip chip-note-${n.status}`}>{t.noteStatus[n.status]}</span>
@@ -189,7 +196,7 @@ export function NotesPanel({
               <time>{new Date(n.ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
             </div>
             {n.reply ? (
-              <div className={`msg agent outcome-${n.status}`}>
+              <div className={`msg agent outcome-${n.status}${arrived(`reply:${n.noteId}`)}`}>
                 <div className="msg-head">
                   <b>{t.agentName}</b>
                   <small className="muted">{n.status === 'declined' ? t.noteStatus.declined : t.noteStatus.applied}</small>

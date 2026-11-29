@@ -63,7 +63,7 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .seg.small button { padding: 3px 8px; font-size: 12px; }
 
 /* Chips and tags */
-.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 99px; font-size: 12px; background: #2a2f35; white-space: nowrap; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 99px; font-size: 12px; background: #2a2f35; white-space: nowrap; transition: background-color 200ms ease, color 200ms ease; }
 .chip-running { background: color-mix(in srgb, var(--info) 26%, transparent); color: #cfe0ff; }
 .chip-paused, .chip-needs_review { background: color-mix(in srgb, var(--warn) 26%, transparent); color: #ffe6b8; }
 .chip-done { background: color-mix(in srgb, var(--ok) 26%, transparent); color: #c6f2d9; }
@@ -349,11 +349,11 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 /* The busy pill waits a moment before showing: quick work never flashes it. */
 .viewer-busy { transition: opacity 200ms ease-out 300ms; }
 .badge.new { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
-/* The agent's reply arrives; a warning (a send that failed) fades in rather than jumps in. */
-.msg.agent { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
+/* A note sent, or the agent's reply, that arrives while the thread is open; a warning (a send that failed) fades in rather than jumps in. */
+.msg.arrived { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
 :is(p, span).warn { transition: opacity 150ms ease-out; }
 @starting-style {
-  .msg.agent { opacity: 0; transform: translateY(4px); }
+  .msg.arrived { opacity: 0; transform: translateY(4px); }
   :is(p, span).warn { opacity: 0; }
   /* The menu grows from the point right-clicked, above it. */
   .tl-menu { opacity: 0; transform: translateY(-100%) scale(0.97); }
