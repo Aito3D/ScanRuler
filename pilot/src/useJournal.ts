@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The selected job's journal, live: the server sends it whole on connect, then
-// each new event. On a reconnect it is sent whole again, so the list restarts.
+// each new event. A reconnect asks only for the events after the last one held.
 import { useEffect, useMemo, useState } from 'react'
 import type { EventType, JournalEvent } from '../../shared/src/journal.ts'
+import { onLive } from './live.ts'
 
 // Events shown before the job's journal has them (optimistic updates): each goes
 // once the journal holds an event with its rid, or when its request fails (the rollback).
@@ -48,12 +49,12 @@ export function useJournal(jobId: string | null): { events: JournalEvent[]; conn
     let ws: WebSocket | null = null
     let retry: ReturnType<typeof setTimeout> | undefined
     let stopped = false
+    let after = -1
     const open = () => {
-      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?job=${encodeURIComponent(jobId)}`)
+      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?job=${encodeURIComponent(jobId)}${after >= 0 ? `&after=${after}` : ''}`)
       ws.onopen = () => {
         if (stopped) return
         setConnected(true)
-        setEvents([])
       }
       ws.onmessage = (m) => {
         // A message still in flight from the previous job's socket must not land in this job's list.
@@ -64,7 +65,9 @@ export function useJournal(jobId: string | null): { events: JournalEvent[]; conn
         } catch {
           return
         }
-        if (msg.type === 'events' && Array.isArray(msg.events)) setEvents((prev) => [...prev, ...msg.events!])
+        if (msg.type !== 'events' || !Array.isArray(msg.events) || !msg.events.length) return
+        after = Math.max(after, ...msg.events.map((e) => e.seq))
+        setEvents((prev) => [...prev, ...msg.events!])
       }
       ws.onclose = () => {
         if (stopped) return
@@ -132,7 +135,7 @@ export async function changeJobs(change: JobsChange, request: () => Promise<stri
   return err
 }
 
-/** The jobs on disk, refreshed every few seconds, with the changes not yet confirmed on top. */
+/** The jobs on disk, as the server sends them when they change, with the changes not yet confirmed on top. */
 export function useJobs(): JobSummary[] | null {
   const [jobs, setJobs] = useState<JobSummary[] | null>(null)
   const [tick, setTick] = useState(0)
@@ -157,14 +160,15 @@ export function useJobs(): JobSummary[] | null {
     reloadJobs = load
     jobReaders.add(bump)
     load()
-    // A hidden tab stops asking; it asks at once when shown again.
-    const timer = setInterval(() => !document.hidden && load(), 3000)
-    const shownAgain = () => !document.hidden && load()
-    document.addEventListener('visibilitychange', shownAgain)
+    // A list the server sent supersedes any read still on its way.
+    const off = onLive<JobSummary[]>('jobs', (j) => {
+      if (stopped || !Array.isArray(j)) return
+      shown = ++asked
+      setJobs(j)
+    })
     return () => {
       stopped = true
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', shownAgain)
+      off()
       jobReaders.delete(bump)
     }
   }, [])

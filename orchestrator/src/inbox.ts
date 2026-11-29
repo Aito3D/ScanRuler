@@ -15,6 +15,8 @@ export type InboxRequest =
   | { rid: string; type: 'pause' | 'resume' | 'stop' | 'accept' }
   /** Never in an inbox: only an ended job is approved, and the queue writes its journal. */
   | { rid: string; type: 'approve' }
+  /** Never in an inbox either: an earlier snapshot taken as an ended job's result. */
+  | { rid: string; type: 'choose'; n: number }
   | { rid: string; type: 'profile'; profile: string }
   | { rid: string; type: 'agent'; model: string | null; auth: AuthMode | null }
   | { rid: string; type: 'brief'; text: string }
@@ -36,6 +38,10 @@ export function parseRequest(raw: unknown): InboxRequest {
   const r = raw as Record<string, any>
   const rid = typeof r.rid === 'string' && /^[\w-]{8,64}$/.test(r.rid) ? r.rid : randomUUID()
   if (r.type === 'pause' || r.type === 'resume' || r.type === 'stop' || r.type === 'accept' || r.type === 'approve') return { rid, type: r.type }
+  if (r.type === 'choose') {
+    if (!Number.isInteger(r.n) || r.n < 0) throw new Error('n: the snapshot to take as the result')
+    return { rid, type: 'choose', n: r.n }
+  }
   if (r.type === 'profile') {
     if (typeof r.profile !== 'string' || !/^[\w-]{1,40}$/.test(r.profile)) throw new Error('profile: a profile name')
     return { rid, type: 'profile', profile: r.profile }
@@ -56,7 +62,7 @@ export function parseRequest(raw: unknown): InboxRequest {
     if (r.auth !== null && r.auth !== 'subscription' && r.auth !== 'api_key') throw new Error('auth: subscription, api_key, or null for the default')
     return { rid, type: 'agent', model: r.model, auth: r.auth }
   }
-  if (r.type !== 'note') throw new Error('type: note, pause, resume or stop')
+  if (r.type !== 'note') throw new Error('type: note, pause, resume, stop, accept, approve, choose, profile, brief, note_priority or agent')
   const text = typeof r.text === 'string' ? r.text.trim() : ''
   if (!text || text.length > NOTE_TEXT_MAX) throw new Error(`text: 1 to ${NOTE_TEXT_MAX} characters`)
   if (!PRIORITIES.includes(r.priority)) throw new Error('priority: info, correction or stop')

@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The 3D view's panels that hold no 3D state: the display style menu, the
+// deviation legend and its histogram, the section bar and the shortcut list.
+import type { Histogram } from './deviation.ts'
+import { Icon } from './icons.tsx'
+import { t } from './locale.ts'
+import { COLORS, LIGHTINGS, MATERIALS, STYLES, type ColorPreset, type Look } from './look.ts'
+
+export type Axis = 'x' | 'y' | 'z'
+export interface Clip {
+  on: boolean
+  axis: Axis
+  at: number
+  flip: boolean
+}
+
+export function LookMenu({ look, set, open, setOpen }: { look: Look; set: (l: Look) => void; open: boolean; setOpen: (o: boolean) => void }) {
+  return (
+    <div className="look-menu">
+      <button className={`look-btn${open ? ' active' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open} aria-haspopup="true" title={`${t.look.title} (K)`}>
+        <span className={`look-swatch mat-${look.material}`} style={look.color ? { background: COLORS[look.color] } : undefined} />
+        {t.look.style[look.style]}
+        <span className={`caret${open ? ' open' : ''}`}>▾</span>
+      </button>
+      {open && (
+        <div className="look-pop" role="dialog" aria-label={t.look.title}>
+          <h4>{t.look.styleTitle}</h4>
+          <div className="look-styles">
+            {STYLES.map((st) => (
+              <button key={st} className={look.style === st ? 'on' : ''} aria-pressed={look.style === st} onClick={() => set({ ...look, style: st })}>
+                <span className={`style-ico style-${st}`} aria-hidden="true" />
+                {t.look.style[st]}
+              </button>
+            ))}
+          </div>
+          <h4>{t.look.materialTitle}</h4>
+          <div className="look-materials">
+            {(Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]).map((m) => (
+              <button key={m} className={look.material === m ? 'on' : ''} aria-pressed={look.material === m} onClick={() => set({ ...look, material: m })} title={t.look.material[m]}>
+                <span className={`look-swatch big mat-${m}`} />
+                <small>{t.look.material[m]}</small>
+              </button>
+            ))}
+          </div>
+          <h4>{t.look.colorTitle}</h4>
+          <div className="look-colors">
+            <button className={look.color === null ? 'on' : ''} aria-pressed={look.color === null} onClick={() => set({ ...look, color: null })} title={t.look.colorOwn}>
+              <span className={`look-swatch mat-${look.material}`} />
+            </button>
+            {(Object.keys(COLORS) as ColorPreset[]).map((c) => (
+              <button key={c} className={look.color === c ? 'on' : ''} aria-pressed={look.color === c} onClick={() => set({ ...look, color: c })} title={t.look.color[c]} aria-label={t.look.color[c]}>
+                <span className="look-swatch" style={{ background: COLORS[c] }} />
+              </button>
+            ))}
+          </div>
+          <h4>{t.look.lightingTitle}</h4>
+          <div className="seg small">
+            {LIGHTINGS.map((l) => (
+              <button key={l} className={look.lighting === l ? 'on' : ''} aria-pressed={look.lighting === l} onClick={() => set({ ...look, lighting: l })}>
+                {t.look.lighting[l]}
+              </button>
+            ))}
+          </div>
+          <p className="muted small">{t.look.note}</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function Legend({
+  hist,
+  comparing,
+  outOnly,
+  setOutOnly,
+  tol,
+  range,
+  rangeSet,
+  setRange,
+}: {
+  hist: Histogram | null
+  comparing: boolean
+  outOnly: boolean
+  setOutOnly: (on: boolean) => void
+  tol: number
+  range: number
+  rangeSet: boolean
+  /** null: back to the automatic range. */
+  setRange: (r: number | null) => void
+}) {
+  const hb = hist ? Math.max(1, ...hist.bins) : 1
+  return (
+    <div className="legend">
+      {hist && (
+        <svg className="legend-hist" viewBox={`0 0 ${hist.bins.length} 20`} preserveAspectRatio="none" aria-hidden="true">
+          {hist.bins.map((b, i) => (
+            <rect key={i} x={i + 0.1} width={0.8} y={20 - (20 * b) / hb} height={(20 * b) / hb} />
+          ))}
+          {!comparing && (
+            <>
+              <line x1={(hist.bins.length * (1 - tol / range)) / 2} x2={(hist.bins.length * (1 - tol / range)) / 2} y1={0} y2={20} className="tol" />
+              <line x1={(hist.bins.length * (1 + tol / range)) / 2} x2={(hist.bins.length * (1 + tol / range)) / 2} y1={0} y2={20} className="tol" />
+            </>
+          )}
+        </svg>
+      )}
+      <div className={`legend-bar${comparing ? ' change' : ''}${outOnly && !comparing ? ' out-only' : ''}`} style={{ ['--tol' as string]: `${(tol / range) * 50}%` }} />
+      <div className="legend-ends">
+        <span>−{range.toFixed(2)}</span>
+        <small>{comparing ? t.legendChange(range.toFixed(2)) : hist ? t.legendWithin(((100 * hist.within) / Math.max(1, hist.total)).toFixed(1), tol.toFixed(2)) : t.legend(range.toFixed(2))}</small>
+        <span>+{range.toFixed(2)}</span>
+      </div>
+      <div className="legend-controls">
+        <label title={t.display.rangeHint}>
+          ±
+          <input type="number" min={0.01} step={0.05} value={Number(range.toFixed(3))} onChange={(e) => setRange(Number(e.target.value) ? Math.max(0.01, Number(e.target.value)) : null)} />
+          mm
+        </label>
+        {rangeSet && (
+          <button className="link" onClick={() => setRange(null)}>
+            {t.display.auto}
+          </button>
+        )}
+        {!comparing && (
+          <label className="out-toggle" title={`${t.display.outOnlyHint} (H)`}>
+            <input type="checkbox" checked={outOnly} onChange={(e) => setOutOnly(e.target.checked)} /> {t.display.outOnly}
+          </label>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function SectionBar({ clip, set, profile, setProfile }: { clip: Clip; set: (c: Clip) => void; profile: boolean; setProfile: (on: boolean) => void }) {
+  return (
+    <div className="viewer-section">
+      <span className="muted">{t.tools.section}</span>
+      <div className="seg small">
+        {(['x', 'y', 'z'] as const).map((a) => (
+          <button key={a} className={clip.axis === a ? 'on' : ''} onClick={() => set({ ...clip, axis: a })}>
+            {a.toUpperCase()}
+          </button>
+        ))}
+      </div>
+      <input type="range" min={0} max={1} step={0.002} value={clip.at} onChange={(e) => set({ ...clip, at: Number(e.target.value) })} aria-label={t.tools.sectionAt} />
+      <button className="icon-btn" onClick={() => set({ ...clip, flip: !clip.flip })} title={t.tools.sectionFlip} aria-label={t.tools.sectionFlip}>
+        <Icon name="flip" />
+      </button>
+      <button className={`icon-btn${profile ? ' active' : ''}`} onClick={() => setProfile(!profile)} title={`${t.tools.profileHint} (Z)`} aria-label={t.tools.profile} aria-pressed={profile}>
+        <Icon name="profile" />
+      </button>
+    </div>
+  )
+}
+
+export function KeysHelp() {
+  return (
+    <div className="keys-help" role="dialog" aria-label={t.keys.title}>
+      <h3>{t.keys.title}</h3>
+      <dl>
+        {t.keys.list.map(([k, what]) => (
+          <div key={k}>
+            <dt>
+              <kbd>{k}</kbd>
+            </dt>
+            <dd>{what}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}

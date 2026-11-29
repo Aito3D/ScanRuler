@@ -2,7 +2,7 @@
 // The timeline: one step per snapshot, with the share of the scan within
 // tolerance drawn over it, the stages as bands, checkpoints and refused calls
 // as ticks. Clicking or dragging over the curve picks a snapshot.
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type { JournalEvent, Stage } from '../../shared/src/journal.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
@@ -33,6 +33,9 @@ export function Timeline({
   setCompare,
   compareTo,
   target,
+  chosen = null,
+  onChoose,
+  chooseBlocked = null,
 }: {
   snaps: Snap[]
   events: JournalEvent[]
@@ -44,9 +47,27 @@ export function Timeline({
   compareTo: number | null
   /** The share within tolerance the exit criteria ask for, %. */
   target: number | null
+  /** The snapshot the person took as the final part, if any. */
+  chosen?: number | null
+  /** Takes a snapshot as the final part; resolves to an error to show, or null. */
+  onChoose?: (n: number) => Promise<string | null>
+  /** Why no snapshot can be taken now (the job runs, no queue), or null. */
+  chooseBlocked?: string | null
 }) {
   const svg = useRef<SVGSVGElement>(null)
   const [hover, setHover] = useState<number | null>(null)
+  /** The right-click menu: on which snapshot, where on the page, whether it asks to confirm, and its error. */
+  const [menu, setMenu] = useState<{ i: number; x: number; y: number; confirm: boolean; error: string | null } | null>(null)
+  useEffect(() => {
+    if (!menu) return
+    const close = (e: Event) => (e.type !== 'keydown' || (e as KeyboardEvent).key === 'Escape') && setMenu(null)
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('keydown', close)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('keydown', close)
+    }
+  }, [menu])
   const marks = useMemo(() => {
     // Each event placed at the snapshot it led to (the first one after it).
     const at = (seq: number) => snapAtOrAfter(snaps, seq)
@@ -77,6 +98,7 @@ export function Timeline({
   }
   const choose = (i: number) => onPick(i === N - 1 ? null : snaps[i].data.n)
   const drag = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return
     choose(pickAt(e.clientX))
     const move = (ev: PointerEvent) => choose(pickAt(ev.clientX))
     const up = () => {
@@ -95,15 +117,32 @@ export function Timeline({
   const changed = shown > 0 ? featureChange(snaps[shown - 1].data.features, s.data.features) : { added: [], removed: [] }
   const list = (names: string[]) => (names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', '))
   const cmpIdx = compareTo === null ? -1 : snaps.findIndex((x) => x.data.n === compareTo)
+  const chosenIdx = chosen === null ? -1 : snaps.findIndex((x) => x.data.n === chosen)
+  const openMenu = (e: ReactMouseEvent) => {
+    if (!onChoose) return
+    e.preventDefault()
+    const i = pickAt(e.clientX)
+    choose(i)
+    setMenu({ i, x: e.clientX, y: e.clientY, confirm: false, error: null })
+  }
+  const menuSnap = menu ? snaps[menu.i] : null
+  // Only a snapshot saved with its STEP and project (a checkpoint's, mostly) can be the result.
+  const unusable = menuSnap && (!menuSnap.data.step || !menuSnap.data.project) ? t.chooseResult.noProject : null
+  const takeIt = async () => {
+    if (!menu || !menuSnap) return
+    const error = await onChoose!(menuSnap.data.n)
+    setMenu(error ? { ...menu, error } : null)
+  }
   return (
     <div className="timeline">
-      <div className="tl-track">
+      <div className="tl-track" title={onChoose ? t.chooseResult.hint : undefined}>
         <svg
           ref={svg}
           className="tl-chart"
           viewBox="0 0 100 34"
           preserveAspectRatio="none"
           onPointerDown={drag}
+          onContextMenu={openMenu}
           onPointerMove={(e) => setHover(pickAt(e.clientX))}
           onPointerLeave={() => setHover(null)}
           role="img"
@@ -121,6 +160,11 @@ export function Timeline({
             <line key={`e${i}`} className="tl-err" x1={x(i)} x2={x(i)} y1={27} y2={31} vectorEffect="non-scaling-stroke" />
           ))}
           {cmpIdx >= 0 && <line className="tl-cmp" x1={x(cmpIdx)} x2={x(cmpIdx)} y1={0} y2={31} vectorEffect="non-scaling-stroke" />}
+          {chosenIdx >= 0 && (
+            <line className="tl-chosen" x1={x(chosenIdx)} x2={x(chosenIdx)} y1={0} y2={31} vectorEffect="non-scaling-stroke">
+              <title>{t.chooseResult.mark(chosen!)}</title>
+            </line>
+          )}
           <line className="tl-cur" x1={x(idx)} x2={x(idx)} y1={0} y2={31} vectorEffect="non-scaling-stroke" />
           {hover !== null && hover !== idx && <line className="tl-hover" x1={x(hover)} x2={x(hover)} y1={0} y2={31} vectorEffect="non-scaling-stroke" />}
         </svg>
@@ -153,6 +197,7 @@ export function Timeline({
         </div>
         <span className="tl-label">
           <b>{t.snapshot(s.data.n, last)}</b>
+          {s.data.n === chosen && <span className="chip chip-done tl-final">{t.chooseResult.final}</span>}
           {pct !== undefined && (
             <>
               {' '}
@@ -195,6 +240,29 @@ export function Timeline({
           </button>
         )}
       </div>
+      {menu && menuSnap && (
+        // Inside the menu a press is the menu's own: it does not close it.
+        <div className="tl-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(e) => e.stopPropagation()}>
+          <div className="muted small">{t.snapshot(menuSnap.data.n, last)}</div>
+          {menu.confirm ? (
+            <>
+              <p className="small">{t.chooseResult.confirmText(menuSnap.data.n)}</p>
+              <div className="row">
+                <button className="good" role="menuitem" onClick={takeIt}>
+                  {t.chooseResult.confirm}
+                </button>
+                <button onClick={() => setMenu(null)}>{t.controls.cancel}</button>
+              </div>
+            </>
+          ) : (
+            <button role="menuitem" disabled={Boolean(chooseBlocked || unusable) || menuSnap.data.n === chosen} title={chooseBlocked ?? unusable ?? undefined} onClick={() => setMenu({ ...menu, confirm: true })}>
+              {t.chooseResult.action}
+            </button>
+          )}
+          {(chooseBlocked || unusable) && !menu.confirm && <p className="muted small">{chooseBlocked ?? unusable}</p>}
+          {menu.error && <p className="warn small">{t.sendFailed(menu.error)}</p>}
+        </div>
+      )}
     </div>
   )
 }

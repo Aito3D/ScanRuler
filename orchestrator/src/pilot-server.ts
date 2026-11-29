@@ -73,6 +73,7 @@ export interface QueueControl {
   cancel(jobId: string): void
   requeue(jobId: string, mode?: 'fresh' | 'correction', reason?: string): void
   approve(jobId: string, rid?: string): void
+  choose(jobId: string, n: number, rid?: string): void
   remove(jobId: string): void
   setProfile(jobId: string, profile: string, rid?: string): void
   setAgent(jobId: string, model: string | null, auth: 'subscription' | 'api_key' | null, rid?: string): void
@@ -173,16 +174,34 @@ export async function startPilotServer({
     }
   }
 
+  // A job's journal, read again only when it has changed: each file the window asks for (a scan, a
+  // deviation map, a snapshot's STEP) needs it, and scrubbing a long job asks for many.
+  const JOURNALS_KEPT = 8
+  const journals = new Map<string, { key: string; events: JournalEvent[] }>()
+  const journalOf = (dir: string): JournalEvent[] => {
+    const path = join(dir, 'journal.jsonl')
+    if (!existsSync(path)) return []
+    const st = statSync(path)
+    const key = `${st.size}:${st.mtimeMs}`
+    let hit = journals.get(dir)
+    if (hit?.key !== key) hit = { key, events: readJournal(path) }
+    // Most recently used last, so the first is the one to forget.
+    journals.delete(dir)
+    journals.set(dir, hit)
+    while (journals.size > JOURNALS_KEPT) journals.delete(journals.keys().next().value!)
+    return hit.events
+  }
+
   /** The scan as one indexed mesh, made once per job. */
   const scanMesh = (dir: string): Promise<string> => {
-    const scanPath = jobState(readJournal(join(dir, 'journal.jsonl'))).scan
+    const scanPath = jobState(journalOf(dir)).scan
     if (!scanPath) throw new Error('job has no scan')
     return made(join(dir, 'scan-mesh.bin'), { kind: 'scan', scanPath })
   }
 
   /** A snapshot's deviation map: each scan vertex's signed distance to its model. */
   const deviation = async (dir: string, n: number): Promise<string | null> => {
-    const event = readJournal(join(dir, 'journal.jsonl')).find((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && e.data.n === n)
+    const event = journalOf(dir).find((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && e.data.n === n)
     if (!event?.data.model || !existsSync(event.data.model)) return null
     const scanMeshPath = await scanMesh(dir)
     return made(join(dir, 'snapshots', String(n), 'deviation.bin'), { kind: 'deviation', scanMeshPath, modelPath: event.data.model, pose: event.data.scanPose ?? null })
@@ -194,10 +213,26 @@ export async function startPilotServer({
   }
   // A built asset's name carries its hash and a snapshot's files are never rewritten: the browser keeps them.
   const FOREVER = 'private, max-age=31536000, immutable'
-  const sendFile = (res: ServerResponse, path: string, type = 'application/octet-stream', cache?: string) => {
-    res.writeHead(200, { 'content-type': type, 'content-length': statSync(path).size, ...(cache ? { 'cache-control': cache } : {}) })
+  // Every file carries a tag of its size and time: one the browser has already (a job's scan of a few
+  // hundred megabytes, opened again) costs a 304, not the whole file again.
+  const sendFile = (req: IncomingMessage, res: ServerResponse, path: string, type = 'application/octet-stream', cache?: string) => {
+    const st = statSync(path)
+    const etag = `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`
+    const head = { etag, ...(cache ? { 'cache-control': cache } : {}) }
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, head)
+      return res.end()
+    }
+    res.writeHead(200, { 'content-type': type, 'content-length': st.size, ...head })
+    if (req.method === 'HEAD') return res.end()
     createReadStream(path).pipe(res)
   }
+
+  const billingInfo = () => {
+    const b = readBilling(root)
+    return { defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b) }
+  }
+  const queueInfo = () => ({ serving: Boolean(queue), paused: queue?.paused ?? null })
 
   const readBody = (req: IncomingMessage) =>
     new Promise<string>((done, fail) => {
@@ -226,6 +261,8 @@ export async function startPilotServer({
     const url = new URL(req.url ?? '/', 'http://localhost')
     const parts = url.pathname.split('/').filter(Boolean)
     if (!hostOk(req)) return send(res, 421, '{"error":"wrong host"}')
+    // A change from the window reaches every open window at once, not at the next look.
+    if (req.method === 'POST') res.on('finish', () => setImmediate(pushLive))
     try {
       // POST /api/billing { defaultAuth?: subscription | api_key | null, balanceUsd?: number | null }: who pays for new jobs, the Console's balance.
       if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'billing' && parts.length === 2) {
@@ -243,7 +280,7 @@ export async function startPilotServer({
             b.credits = body.balanceUsd === null ? null : { balanceUsd: body.balanceUsd, asOf: new Date().toISOString() }
           }
           writeBilling(root, b)
-          return send(res, 200, JSON.stringify({ defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b) }))
+          return send(res, 200, JSON.stringify(billingInfo()))
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
@@ -327,7 +364,7 @@ export async function startPilotServer({
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
-        const status = jobState(readJournal(join(dir, 'journal.jsonl'))).status
+        const status = jobState(journalOf(dir)).status
         const live = status === 'running' || status === 'paused'
         if (request.type === 'profile') {
           if (!profiles.some((p) => p.name === request.profile)) return send(res, 400, JSON.stringify({ error: `no profile ${request.profile}` }))
@@ -349,6 +386,15 @@ export async function startPilotServer({
           if (live) appendRequest(join(dir, 'inbox.jsonl'), request)
           else if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
           else queue.setAgent(parts[2], request.model, request.auth, request.rid)
+          return send(res, 202, JSON.stringify({ rid: request.rid }))
+        }
+        if (request.type === 'choose') {
+          if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
+          try {
+            queue.choose(parts[2], request.n, request.rid)
+          } catch (e) {
+            return send(res, 409, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
+          }
           return send(res, 202, JSON.stringify({ rid: request.rid }))
         }
         if (request.type === 'approve') {
@@ -374,42 +420,40 @@ export async function startPilotServer({
       if (parts[0] === 'api') {
         if (parts[1] === 'jobs' && parts.length === 2) return send(res, 200, JSON.stringify(listJobs()))
         if (parts[1] === 'profiles' && parts.length === 2) return send(res, 200, JSON.stringify({ profiles, defaultProfile, pricing, agent: { ...agent, apiKey: agent.apiKey, defaultAuth: readBilling(root).defaultAuth ?? agent.defaultAuth } }))
-        if (parts[1] === 'queue' && parts.length === 2) return send(res, 200, JSON.stringify({ serving: Boolean(queue), paused: queue?.paused ?? null }))
-        if (parts[1] === 'billing' && parts.length === 2) {
-          const b = readBilling(root)
-          return send(res, 200, JSON.stringify({ defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b) }))
-        }
+        if (parts[1] === 'queue' && parts.length === 2) return send(res, 200, JSON.stringify(queueInfo()))
+        if (parts[1] === 'billing' && parts.length === 2) return send(res, 200, JSON.stringify(billingInfo()))
         if (parts[1] === 'jobs' && parts[3] === 'report.md' && parts.length === 4) {
           const dir = jobDir(parts[2])
           const report = (() => {
             if (!dir || !existsSync(join(dir, 'journal.jsonl'))) return null
-            const s = jobState(readJournal(join(dir, 'journal.jsonl')))
-            return s.lastResult ? join(dirname(s.lastResult.step), 'report.md') : null
+            // The run's own export folder: a snapshot chosen as the result since has no report of its own.
+            const finished = journalOf(dir).filter((e): e is JournalEvent<'job.finished'> => e.type === 'job.finished').at(-1)
+            return finished ? join(dirname(finished.data.step), 'report.md') : null
           })()
-          return report && existsSync(report) ? sendFile(res, report, 'text/markdown; charset=utf-8') : send(res, 404, '{"error":"no report yet"}')
+          return report && existsSync(report) ? sendFile(req, res, report, 'text/markdown; charset=utf-8') : send(res, 404, '{"error":"no report yet"}')
         }
         const dir = parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
         if (!dir || !existsSync(dir)) return send(res, 404, '{"error":"no such job"}')
-        if (parts[3] === 'scan.bin') return sendFile(res, await scanMesh(dir))
+        if (parts[3] === 'scan.bin') return sendFile(req, res, await scanMesh(dir), undefined, 'no-cache')
         if (parts[3] === 'model.step' && parts.length === 4) {
-          const step = jobState(readJournal(join(dir, 'journal.jsonl'))).lastResult?.step
+          const step = jobState(journalOf(dir)).lastResult?.step
           if (!step || !existsSync(step)) return send(res, 404, '{"error":"no STEP yet"}')
           res.setHeader('content-disposition', `attachment; filename="${basename(step).replace(/"/g, '')}"`)
-          return sendFile(res, step, 'model/step')
+          return sendFile(req, res, step, 'model/step')
         }
         if (parts[3] === 'snapshots' && /^\d+$/.test(parts[4] ?? '')) {
           const n = Number(parts[4])
           if (parts[5] === 'model.stl') {
             const path = join(dir, 'snapshots', String(n), 'model.stl')
-            return existsSync(path) ? sendFile(res, path, 'model/stl', FOREVER) : send(res, 404, '{"error":"no model in this snapshot"}')
+            return existsSync(path) ? sendFile(req, res, path, 'model/stl', FOREVER) : send(res, 404, '{"error":"no model in this snapshot"}')
           }
           if (parts[5] === 'model.step') {
             const path = join(dir, 'snapshots', String(n), 'model.step')
-            return existsSync(path) ? sendFile(res, path, 'model/step', FOREVER) : send(res, 404, '{"error":"no STEP in this snapshot"}')
+            return existsSync(path) ? sendFile(req, res, path, 'model/step', FOREVER) : send(res, 404, '{"error":"no STEP in this snapshot"}')
           }
           if (parts[5] === 'deviation.bin') {
             const path = await deviation(dir, n)
-            return path ? sendFile(res, path, undefined, FOREVER) : send(res, 404, '{"error":"no model in this snapshot"}')
+            return path ? sendFile(req, res, path, undefined, FOREVER) : send(res, 404, '{"error":"no model in this snapshot"}')
           }
         }
         return send(res, 404, '{"error":"not found"}')
@@ -417,7 +461,7 @@ export async function startPilotServer({
       // The pilot app; any other path is the app's own page.
       const file = normalize(join(PILOT_DIST, url.pathname === '/' ? 'index.html' : url.pathname))
       const inDist = file.startsWith(PILOT_DIST) || `${file}${sep}` === PILOT_DIST
-      if (inDist && existsSync(file) && statSync(file).isFile()) return sendFile(res, file, TYPES[extname(file)] ?? 'application/octet-stream', url.pathname.startsWith('/assets/') ? FOREVER : 'no-cache')
+      if (inDist && existsSync(file) && statSync(file).isFile()) return sendFile(req, res, file, TYPES[extname(file)] ?? 'application/octet-stream', url.pathname.startsWith('/assets/') ? FOREVER : 'no-cache')
       const index = join(PILOT_DIST, 'index.html')
       if (existsSync(index)) return send(res, 200, readFileSync(index), TYPES['.html'])
       return send(res, 503, 'Pilot window not built: npm --prefix pilot ci && npm --prefix pilot run build', 'text/plain; charset=utf-8')
@@ -426,17 +470,56 @@ export async function startPilotServer({
     }
   })
 
-  // /ws?job=<id>: the journal so far, then each new event as it is written.
+  // /ws?job=<id>[&after=<seq>]: the journal so far (or after the event the window already has,
+  // when it reconnects), then each new event as it is written.
+  // /ws?live=1: the job list, the queue and the billing, sent when they change.
   const wss = new WebSocketServer({ noServer: true })
   const pumps = new Set<() => void>()
   http.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
-    const dir = url.pathname === '/ws' && hostOk(req) && (req.headers.origin === undefined || req.headers.origin === `http://${req.headers.host}`) ? jobDir(url.searchParams.get('job') ?? '') : null
+    const ours = url.pathname === '/ws' && hostOk(req) && (req.headers.origin === undefined || req.headers.origin === `http://${req.headers.host}`)
+    if (ours && url.searchParams.get('live') === '1') return wss.handleUpgrade(req, socket, head, watchLive)
+    const dir = ours ? jobDir(url.searchParams.get('job') ?? '') : null
     if (!dir || !existsSync(join(dir, 'journal.jsonl'))) return socket.destroy()
-    wss.handleUpgrade(req, socket, head, (ws) => tail(ws, join(dir, 'journal.jsonl')))
+    const after = Number(url.searchParams.get('after') ?? -1)
+    wss.handleUpgrade(req, socket, head, (ws) => tail(ws, join(dir, 'journal.jsonl'), Number.isFinite(after) ? after : -1))
   })
 
-  const tail = (ws: WebSocket, path: string) => {
+  // What every window shows whichever job it follows, sent to each when it changes; looked at only while a window is open.
+  const LIVE_MS = 1000
+  const watchers = new Set<WebSocket>()
+  let sent: Record<string, string> = {}
+  let liveTimer: ReturnType<typeof setInterval> | null = null
+  const liveMessages = () => ({ jobs: JSON.stringify({ type: 'jobs', data: listJobs() }), queue: JSON.stringify({ type: 'queue', data: queueInfo() }), billing: JSON.stringify({ type: 'billing', data: billingInfo() }) })
+  function pushLive() {
+    if (!watchers.size) return
+    let now: Record<string, string>
+    try {
+      now = liveMessages()
+    } catch {
+      return
+    }
+    for (const [k, msg] of Object.entries(now)) if (sent[k] !== msg) for (const ws of watchers) if (ws.readyState === ws.OPEN) ws.send(msg)
+    sent = now
+  }
+  const watchLive = (ws: WebSocket) => {
+    watchers.add(ws)
+    try {
+      for (const msg of Object.values((sent = liveMessages()))) ws.send(msg)
+    } catch {
+      // A job folder half written: the next look sends it.
+    }
+    liveTimer ??= setInterval(pushLive, LIVE_MS)
+    ws.on('close', () => {
+      watchers.delete(ws)
+      if (!watchers.size && liveTimer) {
+        clearInterval(liveTimer)
+        liveTimer = null
+      }
+    })
+  }
+
+  const tail = (ws: WebSocket, path: string, after: number) => {
     let offset = 0
     let partial = ''
     const pump = () => {
@@ -453,7 +536,8 @@ export async function startPilotServer({
       partial = lines.pop() ?? ''
       const events = lines.flatMap((l) => {
         try {
-          return l.trim() ? [JSON.parse(l)] : []
+          const e = l.trim() ? JSON.parse(l) : null
+          return e && !(e.seq <= after) ? [e] : []
         } catch {
           return []
         }
@@ -481,6 +565,7 @@ export async function startPilotServer({
     close: async () => {
       // The job's last events (its end) were written just before: send them first.
       for (const pump of pumps) pump()
+      if (liveTimer) clearInterval(liveTimer)
       for (const c of wss.clients) c.close()
       await new Promise<void>((done) => http.close(() => done()))
       await Promise.allSettled(runningMeshTasks())

@@ -15,7 +15,7 @@ import { StageBar } from './Stages.tsx'
 import { Timeline, type CompareSpec } from './Timeline.tsx'
 import { useQueueInfo } from './server.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
-import { clock, fmt, store, typing, useNow, type Snap } from './util.ts'
+import { clock, fmt, sendToJob, store, typing, useNow, type Snap } from './util.ts'
 import { Viewer, type Marker, type ViewSnapshot, type ViewStats } from './Viewer.tsx'
 
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
@@ -291,6 +291,14 @@ export function App() {
             setCompare={setCompare}
             compareTo={compareTo}
             target={state.lastValidation?.criteria.minWithinPct ?? null}
+            chosen={state.chosenSnapshot}
+            onChoose={(n) => {
+              const s = snaps.find((x) => x.data.n === n)!
+              return sendToJob(jobId!, 'control', { type: 'choose', n }, 'job.result_chosen', (rid) => ({ rid, n, step: s.data.step!, project: s.data.project! }))
+            }}
+            chooseBlocked={
+              running ? t.chooseResult.stopFirst : state.status === 'queued' ? t.chooseResult.notRun : !queueInfo.serving ? t.chooseResult.needsServe : null
+            }
           />
         </section>
         <aside className="side">

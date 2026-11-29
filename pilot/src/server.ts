@@ -2,6 +2,7 @@
 // What the pilot server says about itself: the tolerance profiles, token prices
 // and whether a queue runs. Asked once per page; every reader shares the answer.
 import { useEffect, useState } from 'react'
+import { onLive } from './live.ts'
 
 export interface ProfileInfo {
   name: string
@@ -66,19 +67,10 @@ export function useServerInfo(): ServerInfo {
   return b ? { ...info, agent: { ...info.agent, apiKey: b.apiKey, defaultAuth: b.defaultAuth } } : info
 }
 
-/** Whether `eitri serve` runs the queue (scans can be added, jobs moved), polled every few seconds. */
+/** Whether `eitri serve` runs the queue (scans can be added, jobs moved), as the server sends it. */
 export function useQueueInfo(): { serving: boolean; paused: string | null } {
   const [q, setQ] = useState({ serving: false, paused: null as string | null })
-  useEffect(() => {
-    const load = () =>
-      fetch('/api/queue')
-        .then((r) => r.json())
-        .then((j: { serving?: boolean; paused: string | null }) => setQ({ serving: Boolean(j.serving), paused: j.paused }))
-        .catch(() => {})
-    load()
-    const timer = setInterval(() => !document.hidden && load(), 3000)
-    return () => clearInterval(timer)
-  }, [])
+  useEffect(() => onLive<{ serving?: boolean; paused: string | null }>('queue', (j) => setQ({ serving: Boolean(j.serving), paused: j.paused })), [])
   return q
 }
 
@@ -91,15 +83,10 @@ export interface BillingInfo {
   credits: { balanceUsd: number; asOf: string; spentUsd: number; leftUsd: number } | null
 }
 
-// One poll for the page, shared by every reader: the header, the add-scan dialog, the job's picker.
+// One copy for the page, shared by every reader: the header, the add-scan dialog, the job's picker.
 let billing: BillingInfo | null = null
 const billingReaders = new Set<(b: BillingInfo) => void>()
-let billingTimer: ReturnType<typeof setInterval> | null = null
-const loadBilling = () =>
-  fetch('/api/billing')
-    .then((r) => (r.ok ? r.json() : null))
-    .then((b: BillingInfo | null) => b && setBilling(b))
-    .catch(() => {})
+let billingLive: (() => void) | null = null
 const setBilling = (b: BillingInfo) => {
   billing = b
   billingReaders.forEach((f) => f(b))
@@ -109,15 +96,12 @@ export function useBilling(): BillingInfo | null {
   const [b, setB] = useState(billing)
   useEffect(() => {
     billingReaders.add(setB)
-    if (!billingTimer) {
-      loadBilling()
-      billingTimer = setInterval(() => !document.hidden && loadBilling(), 5000)
-    }
+    billingLive ??= onLive<BillingInfo>('billing', (b) => b && setBilling(b))
     return () => {
       billingReaders.delete(setB)
-      if (!billingReaders.size && billingTimer) {
-        clearInterval(billingTimer)
-        billingTimer = null
+      if (!billingReaders.size && billingLive) {
+        billingLive()
+        billingLive = null
       }
     }
   }, [])

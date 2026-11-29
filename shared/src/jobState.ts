@@ -35,6 +35,8 @@ export interface JobState {
   mode: RunMode
   /** The last run's deliverables, for a correction pass. */
   lastResult: { step: string; project: string } | null
+  /** The snapshot the person took as the result, while no later run has made another. */
+  chosenSnapshot: number | null
   created: string | null
   /** The latest end: why a run failed, was cancelled or needs review. */
   endReason: string | null
@@ -72,6 +74,7 @@ export const emptyJobState = (): JobState => ({
   attempts: 0,
   mode: 'fresh',
   lastResult: null,
+  chosenSnapshot: null,
   created: null,
   endReason: null,
   profile: null,
@@ -160,7 +163,13 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.runEnded = e.ts
       s.status = e.data.status
       s.lastResult = { step: e.data.step, project: e.data.project }
+      s.chosenSnapshot = null
       s.endReason = e.data.reason ?? null
+      break
+    case 'job.result_chosen':
+      s.lastResult = { step: e.data.step, project: e.data.project }
+      s.chosenSnapshot = e.data.n
+      if (e.data.rid) s.rids.add(e.data.rid)
       break
     case 'job.approved':
       s.status = 'done'

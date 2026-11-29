@@ -21,6 +21,9 @@ const PATHS = {
   plus: 'M12 5v14M5 12h14',
   origin: 'M6 18V5M6 18h13M6 18l-3.5 3.5M6 5l-2 2.5M6 5l2 2.5M19 18l-2.5-2M19 18l-2.5 2',
   upload: 'M12 16V4M7 9l5-5 5 5M4 16v4h16v-4',
+  angle: 'M4 20h16M4 20L15 5M10 20a6 6 0 0 0-2.5-4.8',
+  feature: 'M12 12m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M5 12h14M12 9v6',
+  profile: 'M3 17c3 0 3-8 6-8s3 6 6 6 3-4 6-4M3 21h18',
 } as const
 
 export type IconName = keyof typeof PATHS

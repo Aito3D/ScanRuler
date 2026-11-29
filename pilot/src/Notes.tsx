@@ -49,7 +49,7 @@ export function QuickNote({ jobId, at, draft, setDraft, onClose }: { jobId: stri
         maxLength={4000}
         onChange={(e) => setDraft({ ...draft, text: e.target.value })}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault()
             send()
           }
@@ -213,7 +213,7 @@ export function NotesPanel({
           maxLength={4000}
           onChange={(e) => setDraft({ ...draft, text: e.target.value })}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               send()
             }

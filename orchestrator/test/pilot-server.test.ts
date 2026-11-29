@@ -3,7 +3,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import WebSocket from 'ws'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Journal } from '../src/journal.ts'
@@ -70,6 +71,7 @@ test('a scan sent from the window becomes a queued job; nothing else is taken', 
     cancel() {},
     requeue() {},
     approve: (jobId: string) => (added.approved = jobId),
+    choose() {},
     remove() {},
     setProfile: (_: string, p: string) => (added.profile = p),
     setAgent: (_: string, model: string | null, auth: string | null) => (added.agent = [model, auth]),
@@ -174,6 +176,67 @@ test('the job list follows a journal as it grows, though summaries are kept betw
     grow.append('job.started', { mode: 'fresh', attempt: 1 })
     assert.equal(await status(), 'running')
     assert.notEqual(before, 'running')
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('a file the browser has is not sent again', async () => {
+  const pilot = await startPilotServer({ root, port: 0 })
+  mkdirSync(join(root, 'jobs', 'live', 'snapshots', '1'), { recursive: true })
+  writeFileSync(join(root, 'jobs', 'live', 'snapshots', '1', 'model.stl'), 'solid x')
+  const url = `${pilot.url}api/jobs/live/snapshots/1/model.stl`
+  try {
+    const first = await fetch(url)
+    assert.equal(await first.text(), 'solid x')
+    const tag = first.headers.get('etag')
+    assert.ok(tag)
+    assert.equal((await fetch(url, { headers: { 'if-none-match': tag } })).status, 304)
+    const again = await fetch(url, { headers: { 'if-none-match': '"other"' } })
+    assert.equal(again.status, 200)
+    await again.text()
+  } finally {
+    await pilot.close()
+  }
+})
+
+/** The messages a socket gets within `ms`. */
+const listen = (url: string, ms = 600) =>
+  new Promise<any[]>((done, fail) => {
+    const got: any[] = []
+    const ws = new WebSocket(url, { headers: { origin: new URL(url.replace('ws', 'http')).origin } })
+    ws.on('message', (m) => got.push(JSON.parse(String(m))))
+    ws.on('error', fail)
+    setTimeout(() => {
+      ws.close()
+      done(got)
+    }, ms)
+  })
+
+test('a window that reconnects gets only the events it missed', async () => {
+  const pilot = await startPilotServer({ root, port: 0 })
+  const ws = pilot.url.replace('http', 'ws')
+  try {
+    const all = (await listen(`${ws}ws?job=live`)).flatMap((m) => m.events)
+    assert.ok(all.length >= 2)
+    const rest = (await listen(`${ws}ws?job=live&after=${all[0].seq}`)).flatMap((m) => m.events)
+    assert.deepEqual(rest, all.slice(1))
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('the live socket sends the job list, the queue and the billing, then each change', async () => {
+  const pilot = await startPilotServer({ root, port: 0 })
+  const late = new Journal(join(root, 'jobs', 'late', 'journal.jsonl'))
+  try {
+    const got = listen(`${pilot.url.replace('http', 'ws')}ws?live=1`, 1800)
+    await new Promise((r) => setTimeout(r, 300))
+    late.append('job.created', { jobId: 'late', scan: '/s.stl', units: 'mm' })
+    const msgs = await got
+    assert.deepEqual(msgs.slice(0, 3).map((m) => m.type).sort(), ['billing', 'jobs', 'queue'])
+    const lists = msgs.filter((m) => m.type === 'jobs')
+    assert.ok(lists.at(-1).data.some((j: { jobId: string }) => j.jobId === 'late'), 'the new job is pushed')
   } finally {
     await pilot.close()
   }

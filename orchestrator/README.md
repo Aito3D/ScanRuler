@@ -141,6 +141,11 @@ alone, over the jobs on disk. It follows the job live and changes nothing:
 - scan and model compared over each other (the scan see-through), either side
   of a draggable curtain, or side by side; a section plane; a snapshot
   compared with an earlier one (green where the model came closer);
+- measuring: a distance between two points, an angle at three (key R), a
+  probe; on a model read from its STEP, its own faces and edges (key X): a
+  hole's or a circle's diameter, an edge's length, and between two of them
+  the distance (parallel faces, lines or axes) or the angle; the section as a
+  flat profile of the scan's and the model's outlines (key Z);
 - stage bar, run time with tokens and turns, AI model and billing;
 - timeline: the share within tolerance drawn over it, stages, checkpoints and
   refused calls marked; arrows and ← → step through snapshots, "Follow live"

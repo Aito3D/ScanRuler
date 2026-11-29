@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { appendRequest, parseRequest } from './inbox.ts'
-import { Journal, jobState, readJournal, type JobState } from './journal.ts'
+import { Journal, jobState, readJournal, type JobState, type JournalEvent } from './journal.ts'
 import { createJob, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
 import type { Config } from './config.ts'
 import { readBilling } from './billing.ts'
@@ -141,6 +141,21 @@ export class Queue {
     const s = this.stateOf(jobId)
     if (s.status !== 'needs_review') throw new Error(`${jobId} is ${s.status}: only a result that needs review is approved`)
     new Journal(journalOf(this.o.root, jobId)).append('job.approved', rid ? { rid } : {})
+  }
+
+  /** An earlier snapshot taken as the result of an ended job (the agent went past the good part): its STEP and
+   *  project become the result, a correction pass starts from it, and the job is done. */
+  choose(jobId: string, n: number, rid?: string) {
+    const s = this.stateOf(jobId)
+    if (s.status === 'running' || s.status === 'paused') throw new Error(`${jobId} is ${s.status}: stop it first, then choose its result`)
+    if (s.status === 'queued') throw new Error(`${jobId} has not run`)
+    const journal = new Journal(journalOf(this.o.root, jobId))
+    const snap = journal.events().find((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && e.data.n === n)
+    if (!snap) throw new Error(`no snapshot ${n}`)
+    const { step, project } = snap.data
+    if (!step || !existsSync(step) || !project || !existsSync(project)) throw new Error(`snapshot ${n} has no STEP and project saved: only a checkpoint's can be the result`)
+    journal.append('job.result_chosen', { n, step, project, ...(rid ? { rid } : {}) })
+    journal.append('job.approved', {})
   }
 
   order(): string[] {

@@ -2,21 +2,27 @@
 // The 3D view: the scan (grey, or coloured by its deviation from the model),
 // and the selected snapshot's model, shown over each other, either side of a
 // curtain, or side by side. Its camera is the person's own: loading a new
-// snapshot never moves it. Renders only when something changed.
+// snapshot never moves it. Renders only when something changed. The world
+// itself (renderer, cameras, draw) is in world.ts, the panels in ViewerPanels.tsx.
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import * as THREE from 'three'
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh'
-import { change, histogram, hotspots, type Histogram, type Hotspot } from './deviation.ts'
+import { change, histogram, type Histogram, type Hotspot } from './deviation.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
-import { applyLighting, applyLook, COLORS, DEFAULT_LOOK, LIGHTINGS, makeEnvironment, MATERIALS, STYLES, type ColorPreset, type Look } from './look.ts'
-import { changeColor, deviationColor, disposeTree, GREY, meshStep, niceStep, QUIET } from './scene.ts'
+import { applyLighting, applyLook, DEFAULT_LOOK, STYLES, type Look } from './look.ts'
+import { angleAt, readOne, relate, type Geo, type Measured, type Reading, type Vec } from './measure.ts'
+import { changeColor, deviationColor, disposeTree, findHotspots, GREY, loadScan, meshStep, niceStep, QUIET } from './scene.ts'
+import { litEdge, litFace, modelGroup, originGroup, pinsGroup } from './layers.ts'
 import { sectionSegments } from './section.ts'
+import { SectionProfile, type Profile } from './SectionProfile.tsx'
 import { typing, useSaved } from './util.ts'
-import { createViewCube } from './ViewCube.ts'
+import { KeysHelp, Legend, LookMenu, SectionBar, type Clip } from './ViewerPanels.tsx'
+import { createWorld, type Click, type CompareMode, type World } from './world.ts'
+
+export type { CompareMode }
 
 export interface ViewSnapshot {
   n: number
@@ -50,9 +56,6 @@ export interface Shown {
   notes: boolean
 }
 
-export type CompareMode = 'overlay' | 'curtain' | 'side'
-type Axis = 'x' | 'y' | 'z'
-
 /** What the deviation map of the shown snapshot says, for the side column. */
 export interface ViewStats {
   hist: Histogram
@@ -69,7 +72,6 @@ THREE.Mesh.prototype.raycast = acceleratedRaycast
 const DEVIATIONS_KEPT = 8
 const MODELS_KEPT = 6
 
-const FOV = 40
 /** Faces meeting at more than this are an edge of the part; less, the facets of one curved face. */
 const CREASE_DEG = 30
 const ISO = new THREE.Vector3(1, -1.4, 0.9)
@@ -81,22 +83,32 @@ const VIEWS = [
   { key: 'right', dir: new THREE.Vector3(1, 0, 0), shortcut: '3' },
   { key: 'iso', dir: new THREE.Vector3(1, -1, 1), shortcut: '0' },
 ] as const
+/** How near an edge, in screen pixels, a click picks the edge rather than the face under it. */
+const EDGE_PICK_PX = 6
+const PICK_COLOR = '#5bd0ff'
 
-interface World {
-  render: () => void
-  /** Draws now, in this task, so the canvas can be read. */
-  drawNow: () => void
-  canvas: HTMLCanvasElement
-  scene: THREE.Scene
-  persp: THREE.PerspectiveCamera
-  ortho: THREE.OrthographicCamera
-  active: () => THREE.PerspectiveCamera | THREE.OrthographicCamera
-  controls: OrbitControls
-  project: (mode: 'perspective' | 'ortho') => void
-  setOrthoHeight: (h: number) => void
-  clipPlane: THREE.Plane
-  lights: { hemi: THREE.HemisphereLight; key: THREE.DirectionalLight }
+/** The model's faces and edges as its STEP gives them, for measuring: per triangle and per edge segment, which. */
+interface Features {
+  faceOf: Uint32Array
+  edgeOf: Uint32Array
+  faceGeo: (Geo | null)[]
+  edgeGeo: (Geo | null)[]
 }
+interface MadeModel {
+  faces: THREE.BufferGeometry
+  lines: THREE.BufferGeometry
+  cad: boolean
+  features: Features | null
+}
+
+/** A pick of the model-measuring tool: what was picked, where, and what to light up. */
+interface FeaturePick {
+  geo: Geo
+  at: Vec
+  lit: { kind: 'face' | 'edge'; index: number } | null
+}
+
+type Tool = 'none' | 'distance' | 'angle' | 'probe' | 'feature'
 
 const poseMatrix = (p: ViewSnapshot['scanPose']) =>
   p ? new THREE.Matrix4().set(p.r[0], p.r[1], p.r[2], p.t[0], p.r[3], p.r[4], p.r[5], p.t[1], p.r[6], p.r[7], p.r[8], p.t[2], 0, 0, 0, 1) : new THREE.Matrix4()
@@ -112,9 +124,34 @@ function savedLook(): Look {
 }
 
 /** Hotspots per deviation map: changing the colour range or the out-of-tolerance view must not search them again. */
-const hotCache = new WeakMap<Float32Array, { tol: number; h: Hotspot[] }>()
+const hotCache = new WeakMap<Float32Array, { tol: number; h: Promise<Hotspot[]> }>()
 
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+const mm = (v: number) => v.toFixed(3)
+const xyz = (p: Vec | THREE.Vector3) => (Array.isArray(p) ? p : p.toArray()).map(mm).join(', ')
+
+/** One reading as the label on the view says it. */
+function sayReading(r: Reading): string {
+  switch (r.kind) {
+    case 'diameter':
+      return `Ø ${mm(r.value)} mm`
+    case 'radius':
+      return `R ${mm(r.value)} mm`
+    case 'length':
+      return `${t.tools.reading.length} ${mm(r.value)} mm`
+    case 'distance':
+      return `${mm(r.value)} mm`
+    case 'angle':
+      return `${r.deg.toFixed(2)}°`
+    case 'delta':
+      return `ΔX ${mm(r.d[0])} · ΔY ${mm(r.d[1])} · ΔZ ${mm(r.d[2])}`
+    case 'point':
+      return `(${xyz(r.p)})`
+    case 'normal':
+      return `${t.tools.reading.normal} (${r.n.map((v) => v.toFixed(3)).join(', ')})`
+  }
+}
+const geoName = (g: Geo) => t.tools.geo[g.kind === 'circle' && !g.full ? 'arc' : g.kind]
 
 export function Viewer({
   jobId,
@@ -148,6 +185,8 @@ export function Viewer({
   caption: string
 }) {
   const host = useRef<HTMLDivElement>(null)
+  const cubeHost = useRef<HTMLDivElement>(null)
+  const overlay = useRef<HTMLDivElement>(null)
   const pick = useRef(onPick)
   pick.current = onPick
   const contextNote = useRef(onContextNote)
@@ -159,9 +198,10 @@ export function Viewer({
   // The model as its CAD edges over the scan, and as a solid when the scan is
   // hidden or see-through: a solid lying on the scan's surface z-fights with it.
   const model = useRef<THREE.Group | null>(null)
+  const features = useRef<Features | null>(null)
   const grid = useRef<THREE.GridHelper | null>(null)
   const deviations = useRef(new Map<number, Float32Array>())
-  const models = useRef(new Map<number, Promise<{ faces: THREE.BufferGeometry; lines: THREE.BufferGeometry; cad: boolean }>>())
+  const models = useRef(new Map<number, Promise<MadeModel>>())
   const [scanReady, setScanReady] = useState(0)
   const [modelReady, setModelReady] = useState(0)
   /** The model on show was drawn from its STEP (else from its mesh). */
@@ -189,7 +229,11 @@ export function Viewer({
   /** Whether the view wants the model's faces (not when only its edges go over the scan). */
   const solidWanted = useRef(false)
   const [lookOpen, setLookOpen] = useState(false)
-  const [clip, setClip] = useSaved<{ on: boolean; axis: Axis; at: number; flip: boolean }>('eitri.view.section', { on: false, axis: 'z', at: 0.5, flip: false })
+  const [clip, setClip] = useSaved<Clip>('eitri.view.section', { on: false, axis: 'z', at: 0.5, flip: false })
+  const clipOn = useRef(false)
+  clipOn.current = clip.on
+  const [profileOpen, setProfileOpen] = useSaved('eitri.view.profile', false)
+  const [profile, setProfile] = useState<Profile | null>(null)
   const [help, setHelp] = useState(false)
   const [hist, setHist] = useState<Histogram | null>(null)
   /** Read by the draw loop, which lives outside React. */
@@ -199,6 +243,8 @@ export function Viewer({
   /** The scan's pose the camera was last framed on: an alignment moves the scan, and the view follows it once. */
   const framedPose = useRef<string | null>(null)
   const sceneRadius = useRef(50)
+  const showGridRef = useRef(showGrid)
+  showGridRef.current = showGrid
 
   /** The ground grid under the scan as it now lies. */
   const placeGrid = () => {
@@ -222,39 +268,7 @@ export function Viewer({
     grid.current = g
     w.scene.add(g)
   }
-  const showGridRef = useRef(showGrid)
-  showGridRef.current = showGrid
 
-  const gliding = useRef(0)
-  /** Brings the active camera to `pos` looking at `target` (and to `zoom`) over `ms`, swinging about the
-   *  point looked at so it never cuts through the part. Instant when `ms` is 0 or reduced motion is asked. */
-  const glide = (pos: THREE.Vector3, target: THREE.Vector3, ms: number, zoom?: number) => {
-    const w = world.current!
-    const cam = w.active()
-    cancelAnimationFrame(gliding.current)
-    const t0 = w.controls.target.clone()
-    const o0 = cam.position.clone().sub(t0)
-    const o1 = pos.clone().sub(target)
-    const z0 = cam.zoom
-    const z1 = zoom ?? z0
-    const turn = new THREE.Quaternion().setFromUnitVectors(o0.clone().normalize(), o1.clone().normalize())
-    const instant = !ms || matchMedia('(prefers-reduced-motion: reduce)').matches
-    const start = performance.now()
-    const step = () => {
-      const k = instant ? 1 : Math.min(1, (performance.now() - start) / ms)
-      // A strong ease-out, close to the CSS --ease-out curve: quick to answer, gentle to land.
-      const e = 1 - (1 - k) ** 4
-      w.controls.target.lerpVectors(t0, target, e)
-      const dir = o0.clone().normalize().applyQuaternion(new THREE.Quaternion().slerp(turn, e))
-      cam.position.copy(w.controls.target).addScaledVector(dir, THREE.MathUtils.lerp(o0.length(), o1.length(), e))
-      cam.zoom = THREE.MathUtils.lerp(z0, z1, e)
-      cam.updateProjectionMatrix()
-      w.controls.update()
-      w.render()
-      if (k < 1) gliding.current = requestAnimationFrame(step)
-    }
-    step()
-  }
   /** Looks at the scan from `dir` (the iso view by default), the whole part in view. */
   const frame = (dir = ISO, ms = 0) => {
     const w = world.current
@@ -275,7 +289,7 @@ export function Viewer({
     w.ortho.updateProjectionMatrix()
     w.persp.updateProjectionMatrix()
     placeGrid()
-    glide(pos, center, ms, 1)
+    w.glide(pos, center, ms, 1)
   }
   /** Turns the view to look from `dir`, keeping the distance and the point looked at. */
   const look = (dir: THREE.Vector3, ms = 0) => {
@@ -286,300 +300,129 @@ export function Viewer({
     const v = dir.clone().normalize()
     // Straight down or up is a hair off the axis: the orbit controls cannot turn about a pole.
     if (Math.abs(v.z) > 0.9999) v.set(0, -1e-4, Math.sign(v.z)).normalize()
-    glide(w.controls.target.clone().add(v.multiplyScalar(d)), w.controls.target.clone(), ms)
+    w.glide(w.controls.target.clone().add(v.multiplyScalar(d)), w.controls.target.clone(), ms)
   }
   const lookRef = useRef(look)
   lookRef.current = look
-  const cubeHost = useRef<HTMLDivElement>(null)
+
   const [projection, setProjection] = useSaved<'perspective' | 'ortho'>('eitri.view.projection', 'perspective')
-  const [tool, setTool] = useState<'none' | 'distance' | 'probe'>('none')
+  const [tool, setTool] = useState<Tool>('none')
   const toolRef = useRef(tool)
   toolRef.current = tool
-  const [measure, setMeasure] = useState<THREE.Vector3[]>([])
+  /** The points picked by the distance and angle tools. */
+  const [points, setPoints] = useState<THREE.Vector3[]>([])
   const [probe, setProbe] = useState<{ point: THREE.Vector3; d: number | null; on: 'scan' | 'model' } | null>(null)
-  const overlay = useRef<HTMLDivElement>(null)
+  const [picks, setPicks] = useState<FeaturePick[]>([])
+  /** The distance or angle points were picked in the model's picture of two: their label goes there. */
+  const [pointsOnModel, setPointsOnModel] = useState(false)
   const snapshotN = useRef<number | null>(null)
   snapshotN.current = snapshot?.n ?? null
   const [busy, setBusy] = useState<string | null>(null)
+  /** The snapshots whose model and whose colours are on show now: while either is not the one picked, it is loading. */
+  const [modelOf, setModelOf] = useState<number | null>(null)
+  const [paintOf, setPaintOf] = useState<number | null>(null)
 
-  // The scene, once.
-  useEffect(() => {
-    const el = host.current!
-    const renderer = new THREE.WebGLRenderer({ antialias: true })
-    renderer.setPixelRatio(window.devicePixelRatio)
-    renderer.localClippingEnabled = true
-    el.appendChild(renderer.domElement)
-    const scene = new THREE.Scene()
-    {
-      // A dark vertical gradient: depth without a distracting horizon.
-      const c = document.createElement('canvas')
-      c.width = 2
-      c.height = 256
-      const g = c.getContext('2d')!
-      const grad = g.createLinearGradient(0, 0, 0, 256)
-      grad.addColorStop(0, '#2b3038')
-      grad.addColorStop(1, '#0d0f12')
-      g.fillStyle = grad
-      g.fillRect(0, 0, 2, 256)
-      const tex = new THREE.CanvasTexture(c)
-      tex.colorSpace = THREE.SRGBColorSpace
-      scene.background = tex
-    }
-    const persp = new THREE.PerspectiveCamera(FOV, 1, 0.1, 10_000)
-    const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 10_000)
-    for (const cam of [persp, ortho]) {
-      cam.up.set(0, 0, 1)
-      cam.position.set(100, -140, 90)
-      scene.add(cam)
-    }
-    let camera: THREE.PerspectiveCamera | THREE.OrthographicCamera = persp
-    const hemi = new THREE.HemisphereLight(0xffffff, 0x30343a, 1.6)
-    scene.add(hemi)
-    // A studio room to reflect: what makes metal read as metal.
-    scene.environment = makeEnvironment(renderer)
-    // The key light rides on whichever camera is looking.
-    const key = new THREE.DirectionalLight(0xffffff, 1.6)
-    key.position.set(1, 1, 2)
-    persp.add(key)
-    const controls = new OrbitControls(camera, renderer.domElement)
-    let aspect = 1
-    let orthoHeight = 50
-    const setOrthoHeight = (h: number) => {
-      orthoHeight = h
-      Object.assign(ortho, { top: h, bottom: -h, left: -h * aspect, right: h * aspect })
-      ortho.updateProjectionMatrix()
-    }
-    /** Sets both cameras to a viewport of this width-to-height ratio. */
-    const setAspect = (a: number) => {
-      persp.aspect = a
-      persp.updateProjectionMatrix()
-      Object.assign(ortho, { left: -orthoHeight * a, right: orthoHeight * a })
-      ortho.updateProjectionMatrix()
-    }
-    /** Labels follow their 3D points on screen, within the first `width` pixels. A note's point is in
-     *  the scan file's coordinates, so it rides on the scan's pose; facing away from the camera, it fades. */
-    const placeLabels = (width: number, height: number) => {
-      const toCamera = camera.getWorldDirection(new THREE.Vector3()).negate()
-      for (const el of Array.from(overlay.current?.children ?? []) as HTMLElement[]) {
-        const world = new THREE.Vector3(Number(el.dataset.x), Number(el.dataset.y), Number(el.dataset.z))
-        const mesh = scan.current
-        if (el.dataset.local && mesh) world.applyMatrix4(mesh.matrix)
-        if (el.dataset.nx && mesh) {
-          const n = new THREE.Vector3(Number(el.dataset.nx), Number(el.dataset.ny), Number(el.dataset.nz)).transformDirection(mesh.matrix)
-          el.classList.toggle('behind', n.dot(toCamera) < 0)
-        }
-        const p = world.project(camera)
-        // A label repeated for the model's half of side by side sits one half further right.
-        el.style.transform = `translate(${((p.x + 1) / 2) * width + (el.dataset.half ? width : 0)}px, ${((1 - p.y) / 2) * height}px)`
-        el.style.visibility = p.z < 1 ? 'visible' : 'hidden'
-      }
-    }
-    /** Turns the camera about the point looked at: across, about the world's Z; up and down, about the screen's horizontal. */
-    const orbit = (dx: number, dy: number) => {
-      cancelAnimationFrame(gliding.current)
-      const target = controls.target
-      const offset = camera.position.clone().sub(target)
-      offset.applyAxisAngle(new THREE.Vector3(0, 0, 1), -dx * 0.012)
-      const right = new THREE.Vector3().crossVectors(offset, new THREE.Vector3(0, 0, 1)).normalize()
-      const tilted = offset.clone().applyAxisAngle(right, dy * 0.012)
-      // Stop short of the poles, where the orbit controls cannot turn.
-      const fromUp = tilted.angleTo(new THREE.Vector3(0, 0, 1))
-      if (fromUp > 0.01 && fromUp < Math.PI - 0.01) offset.copy(tilted)
-      camera.position.copy(target).add(offset)
-      controls.update()
-      render()
-    }
-    const cube = createViewCube(cubeHost.current!, t.cube, (dir) => lookRef.current(dir, 250), orbit, () => render())
-    /** Shows only the scan, only the model (as a solid), or puts back what was shown. */
-    const only = (which: 'scan' | 'model') => {
-      const s = scan.current!
-      const m = model.current!
-      const mat = s.material as THREE.Material
-      const was = [s.visible, m.visible, mat.visible] as const
-      // The model's side hides the scan's surface, not the scan: the note pins it carries stay shown.
-      s.visible = which === 'scan' || s.visible
-      mat.visible = which === 'scan'
-      m.visible = which === 'model'
-      applyLook(m, appearanceRef.current, true)
-      return () => {
-        ;[s.visible, m.visible, mat.visible] = was
-        applyLook(m, appearanceRef.current, solidWanted.current)
-      }
-    }
-    const drawNow = () => {
-      const { clientWidth: w, clientHeight: h } = el
-      const p = pass.current
-      const two = p.mode !== 'overlay' && p.both && scan.current && model.current
-      if (!two) {
-        renderer.setScissorTest(false)
-        renderer.setViewport(0, 0, w, h)
-        renderer.render(scene, camera)
-        placeLabels(w, h)
-      } else if (p.mode === 'curtain') {
-        // The scan left of the curtain, the model right of it, one camera.
-        const x = Math.round(w * p.split)
-        renderer.setViewport(0, 0, w, h)
-        renderer.setScissorTest(true)
-        let back = only('scan')
-        renderer.setScissor(0, 0, x, h)
-        renderer.render(scene, camera)
-        back()
-        back = only('model')
-        renderer.setScissor(x, 0, w - x, h)
-        renderer.render(scene, camera)
-        back()
-        renderer.setScissorTest(false)
-        placeLabels(w, h)
-      } else {
-        // Side by side: each half its own viewport, the same camera.
-        const half = Math.floor(w / 2)
-        setAspect(half / Math.max(1, h))
-        renderer.setScissorTest(true)
-        let back = only('scan')
-        renderer.setViewport(0, 0, half, h)
-        renderer.setScissor(0, 0, half, h)
-        renderer.render(scene, camera)
-        placeLabels(half, h)
-        back()
-        back = only('model')
-        renderer.setViewport(half, 0, w - half, h)
-        renderer.setScissor(half, 0, w - half, h)
-        renderer.render(scene, camera)
-        back()
-        renderer.setScissorTest(false)
-        setAspect(aspect)
-      }
-      cube.render(camera, controls.target)
-    }
-    let queued = false
-    const render = () => {
-      if (queued) return
-      queued = true
-      requestAnimationFrame(() => {
-        queued = false
-        drawNow()
-      })
-    }
-    controls.addEventListener('change', render)
-    // A hand on the view takes over from any glide under way.
-    controls.addEventListener('start', () => cancelAnimationFrame(gliding.current))
-    /** Switches projection keeping what is in view the same size. */
-    const project = (mode: 'perspective' | 'ortho') => {
-      const target = controls.target
-      const half = Math.tan(THREE.MathUtils.degToRad(FOV / 2))
-      if (mode === 'ortho' && camera !== ortho) {
-        const d = persp.position.distanceTo(target)
-        ortho.position.copy(persp.position)
-        ortho.quaternion.copy(persp.quaternion)
-        ortho.zoom = 1
-        setOrthoHeight(d * half)
-        camera = ortho
-      } else if (mode === 'perspective' && camera !== persp) {
-        const d = orthoHeight / ortho.zoom / half
-        persp.position.copy(target).add(ortho.position.clone().sub(target).normalize().multiplyScalar(d))
-        camera = persp
-      } else return
-      camera.add(key)
-      controls.object = camera
-      controls.update()
-      render()
-    }
-    // A click that did not move the view picks a point on the scan.
-    let down: { x: number; y: number } | null = null
-    const onDown = (e: PointerEvent) => (down = { x: e.clientX, y: e.clientY })
-    const onUp = (e: PointerEvent) => {
-      const mesh = scan.current
-      if (!down || !mesh || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
-      const menu = e.button === 2 ? contextNote.current : undefined
-      if (e.button === 2 && !menu) return
-      if (!menu && !pick.current && toolRef.current === 'none') return
-      const r = renderer.domElement.getBoundingClientRect()
-      const p = pass.current
-      const solid = model.current?.getObjectByName('solid')
-      // Which picture was clicked, and where in it.
-      let x0 = r.left
-      let width = r.width
-      let side: 'scan' | 'model' | null = null
-      if (p.both && model.current && p.mode === 'side') {
-        width = r.width / 2
-        side = e.clientX - r.left < width ? 'scan' : 'model'
-        if (side === 'model') x0 += width
-        setAspect(width / Math.max(1, r.height))
-      } else if (p.both && model.current && p.mode === 'curtain') side = e.clientX - r.left < r.width * p.split ? 'scan' : 'model'
-      const ray = new THREE.Raycaster()
-      // Only the nearest hit is used, unless the section may have cut it away.
-      ray.firstHitOnly = !clipOn.current
-      ray.setFromCamera(new THREE.Vector2(((e.clientX - x0) / width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera)
-      if (p.mode === 'side') setAspect(aspect)
-      const clipped = (h: THREE.Intersection) => !clipOn.current || world.current!.clipPlane.distanceToPoint(h.point) >= 0
-      // Measuring and right clicks: on what is shown there, scan or model.
-      const targets: THREE.Object3D[] =
-        side === 'scan' ? [mesh] : side === 'model' && solid ? [solid] : [mesh.visible ? mesh : null, solid?.visible || (solid && model.current?.visible && !mesh.visible) ? solid : null].filter((o): o is THREE.Object3D => Boolean(o))
-      if (menu) {
-        // The note is anchored in the scan's coordinates, whichever was clicked.
-        const hit = ray.intersectObjects(targets, false).filter(clipped)[0]
-        if (!hit?.face) return
-        const q = mesh.worldToLocal(hit.point.clone())
-        const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).transformDirection(mesh.matrixWorld.clone().invert())
-        menu([q.x, q.y, q.z], [n.x, n.y, n.z], { x: e.clientX, y: e.clientY })
-        return
-      }
-      if (pick.current) {
-        // A note is anchored on the scan, in its own coordinates.
-        const hit = ray.intersectObject(mesh, false).filter(clipped)[0]
-        if (!hit?.face) return
-        const q = mesh.worldToLocal(hit.point.clone())
-        pick.current([q.x, q.y, q.z], [hit.face.normal.x, hit.face.normal.y, hit.face.normal.z])
-        return
-      }
-      // Measuring, in the model's frame.
+  // A click that did not move the view: a note's place, a point to measure, or a face or edge of the model.
+  const click = useRef<(c: Click) => void>(() => {})
+  click.current = ({ event: e, ray, side, perPixel }) => {
+    const mesh = scan.current
+    if (!mesh) return
+    const menu = e.button === 2 ? contextNote.current : undefined
+    if (e.button === 2 && !menu) return
+    if (!menu && !pick.current && toolRef.current === 'none') return
+    const solid = model.current?.getObjectByName('solid') as THREE.Mesh | undefined
+    // Only the nearest hit is used, unless the section may have cut it away.
+    ray.firstHitOnly = !clipOn.current
+    const clipped = (h: THREE.Intersection) => !clipOn.current || world.current!.clipPlane.distanceToPoint(h.point) >= 0
+    // Measuring and right clicks: on what is shown there, scan or model.
+    const targets: THREE.Mesh[] =
+      side === 'scan' ? [mesh] : side === 'model' && solid ? [solid] : [mesh.visible ? mesh : null, solid?.visible || (solid && model.current?.visible && !mesh.visible) ? solid : null].filter((o): o is THREE.Mesh => Boolean(o))
+    if (menu) {
+      // The note is anchored in the scan's coordinates, whichever was clicked.
       const hit = ray.intersectObjects(targets, false).filter(clipped)[0]
-      if (!hit) return
-      if (toolRef.current === 'distance') setMeasure((m) => (m.length >= 2 ? [hit.point.clone()] : [...m, hit.point.clone()]))
-      else {
-        let d: number | null = null
-        if (hit.object === mesh && hit.face && snapshotN.current !== null) {
-          // The reading of the scan vertex nearest the click, where the map has been made.
-          const local = mesh.worldToLocal(hit.point.clone())
-          const pos = mesh.geometry.getAttribute('position')
-          const nearest = [hit.face.a, hit.face.b, hit.face.c].reduce((best, i) => (new THREE.Vector3().fromBufferAttribute(pos, i).distanceTo(local) < new THREE.Vector3().fromBufferAttribute(pos, best).distanceTo(local) ? i : best))
-          const map = deviations.current.get(snapshotN.current)
-          d = map && Number.isFinite(map[nearest]) ? map[nearest] : null
-        }
-        setProbe({ point: hit.point.clone(), d, on: hit.object === mesh ? 'scan' : 'model' })
+      if (!hit?.face) return
+      const q = mesh.worldToLocal(hit.point.clone())
+      const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).transformDirection(mesh.matrixWorld.clone().invert())
+      menu([q.x, q.y, q.z], [n.x, n.y, n.z], { x: e.clientX, y: e.clientY })
+      return
+    }
+    if (pick.current) {
+      // A note is anchored on the scan, in its own coordinates.
+      const hit = ray.intersectObject(mesh, false).filter(clipped)[0]
+      if (!hit?.face) return
+      const q = mesh.worldToLocal(hit.point.clone())
+      pick.current([q.x, q.y, q.z], [hit.face.normal.x, hit.face.normal.y, hit.face.normal.z])
+      return
+    }
+    if (toolRef.current === 'feature') {
+      // The model's own faces and edges, whatever the scan over them shows.
+      if (side === 'scan' || !solid || !model.current?.visible) return
+      const f = featureAt(ray, perPixel, solid, clipped)
+      if (f) setPicks((p) => (p.length >= 2 ? [f] : [...p, f]))
+      return
+    }
+    // Measuring, in the model's frame.
+    const hit = ray.intersectObjects(targets, false).filter(clipped)[0]
+    if (!hit) return
+    setPointsOnModel(side === 'model')
+    if (toolRef.current === 'distance') setPoints((m) => (m.length >= 2 ? [hit.point.clone()] : [...m, hit.point.clone()]))
+    else if (toolRef.current === 'angle') setPoints((m) => (m.length >= 3 ? [hit.point.clone()] : [...m, hit.point.clone()]))
+    else {
+      let d: number | null = null
+      if (hit.object === mesh && hit.face && snapshotN.current !== null) {
+        // The reading of the scan vertex nearest the click, where the map has been made.
+        const local = mesh.worldToLocal(hit.point.clone())
+        const pos = mesh.geometry.getAttribute('position')
+        const nearest = [hit.face.a, hit.face.b, hit.face.c].reduce((best, i) => (new THREE.Vector3().fromBufferAttribute(pos, i).distanceTo(local) < new THREE.Vector3().fromBufferAttribute(pos, best).distanceTo(local) ? i : best))
+        const map = deviations.current.get(snapshotN.current)
+        d = map && Number.isFinite(map[nearest]) ? map[nearest] : null
       }
+      setProbe({ point: hit.point.clone(), d, on: hit.object === mesh ? 'scan' : 'model' })
     }
-    renderer.domElement.addEventListener('pointerdown', onDown)
-    renderer.domElement.addEventListener('pointerup', onUp)
-    const resize = () => {
-      const { clientWidth: w, clientHeight: h } = el
-      renderer.setSize(w, h)
-      aspect = w / Math.max(1, h)
-      persp.aspect = aspect
-      persp.updateProjectionMatrix()
-      setOrthoHeight(orthoHeight)
-      render()
+  }
+
+  /** The model's face or edge under a click: an edge when the click is within a few pixels of one in front. */
+  const featureAt = (ray: THREE.Raycaster, perPixel: number, solid: THREE.Mesh, clipped: (h: THREE.Intersection) => boolean): FeaturePick | null => {
+    const faceHit = ray.intersectObject(solid, false).filter(clipped)[0]
+    const edges = model.current?.getObjectByName('edges')
+    const f = features.current
+    ray.params.Line = { threshold: perPixel * EDGE_PICK_PX }
+    const slack = perPixel * EDGE_PICK_PX * 2
+    const edgeHit = edges && f ? ray.intersectObject(edges, false).filter((h) => clipped(h) && (!faceHit || h.distance <= faceHit.distance + slack))[0] : undefined
+    if (edgeHit && f && edgeHit.index !== undefined) {
+      const e = f.edgeOf[edgeHit.index / 2]
+      const geo = f.edgeGeo[e]
+      if (geo) return { geo, at: edgeHit.point.toArray() as Vec, lit: { kind: 'edge', index: e } }
     }
-    const observer = new ResizeObserver(resize)
-    observer.observe(el)
-    world.current = { render, drawNow, canvas: renderer.domElement, scene, persp, ortho, active: () => camera, controls, project, setOrthoHeight, clipPlane: new THREE.Plane(), lights: { hemi, key } }
+    if (!faceHit) return null
+    const at = faceHit.point.toArray() as Vec
+    const face = f && faceHit.faceIndex != null ? f.faceOf[faceHit.faceIndex] : undefined
+    const geo = face !== undefined ? f!.faceGeo[face] : null
+    // A face the tools do not read (a free-form surface), or a model from its mesh: the point clicked.
+    return geo ? { geo, at, lit: { kind: 'face', index: face! } } : { geo: { kind: 'point', p: at }, at, lit: null }
+  }
+
+  // The world, once.
+  useEffect(() => {
+    const w = createWorld(host.current!, cubeHost.current!, {
+      scan: () => scan.current,
+      model: () => model.current,
+      pass: () => pass.current,
+      overlay: () => overlay.current,
+      solid: (m, on) => applyLook(m, appearanceRef.current, on || solidWanted.current),
+      look: (dir) => lookRef.current(dir, 250),
+      click: (c) => click.current(c),
+    })
+    world.current = w
     return () => {
-      observer.disconnect()
-      cube.dispose()
-      controls.dispose()
-      renderer.dispose()
-      renderer.forceContextLoss()
-      el.removeChild(renderer.domElement)
+      w.dispose()
       world.current = null
     }
   }, [])
-  const clipOn = useRef(false)
-  clipOn.current = clip.on
 
-  // The scan, once per job; the camera framed on it then, and never again.
+  // The scan, once per job, read off the main thread; the camera framed on it then, and never again.
   useEffect(() => {
     const w = world.current!
-    let stopped = false
     // A new map per job: a deviation still arriving for the previous job lands in the old one.
     deviations.current = new Map()
     models.current = new Map()
@@ -590,18 +433,10 @@ export function Viewer({
       setScanReady((n) => n + 1)
     }
     setBusy(t.loading)
-    fetch(`/api/jobs/${encodeURIComponent(jobId)}/scan.bin`)
-      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
-      .then((buf) => {
-        if (stopped) return
-        const head = new Uint32Array(buf, 0, 2)
-        const positions = new Float32Array(buf, 8, head[0] * 3)
-        const index = new Uint32Array(buf, 8 + head[0] * 12, head[1])
-        const g = new THREE.BufferGeometry()
-        g.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-        g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(positions.length), 3))
-        g.setIndex(new THREE.BufferAttribute(index, 1))
-        g.computeVertexNormals()
+    return loadScan(
+      `/api/jobs/${encodeURIComponent(jobId)}/scan.bin`,
+      (g) => {
+        g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count * 3), 3))
         // The scan stays a matte measurement surface: little of the studio room on it.
         const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0, side: THREE.DoubleSide, envMapIntensity: 0.25 }))
         mesh.matrixAutoUpdate = false
@@ -609,17 +444,15 @@ export function Viewer({
         w.scene.add(mesh)
         g.computeBoundingSphere()
         g.computeBoundingBox()
-        // Built after the first picture, so the scan shows before the tree is ready.
-        setTimeout(() => scan.current === mesh && g.computeBoundsTree())
         framedPose.current = null
         frame()
         setBusy(null)
         setScanReady((n) => n + 1)
-      })
-      .catch(() => !stopped && setBusy(null))
-    return () => {
-      stopped = true
-    }
+      },
+      // Clicks before the tree came test every triangle; after, the tree.
+      () => {},
+      () => setBusy(null),
+    )
   }, [jobId])
 
   // The snapshot's model.
@@ -631,17 +464,19 @@ export function Viewer({
         w.scene.remove(model.current)
         disposeTree(model.current)
         model.current = null
+        features.current = null
       }
     }
     if (!snapshot?.hasModel) {
       drop()
+      setModelOf(null)
       setModelReady((n) => n + 1)
       return
     }
     const get = (file: string) =>
       fetch(`/api/jobs/${encodeURIComponent(jobId)}/snapshots/${snapshot.n}/${file}`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
-    /** From the STEP: faces meshed off the exact surfaces, edges off the B-rep's curves. */
-    const fromStep = async () => {
+    /** From the STEP: faces meshed off the exact surfaces, edges off the B-rep's curves, each face and edge's geometry. */
+    const fromStep = async (): Promise<MadeModel> => {
       const m = await meshStep(await get('model.step'))
       const faces = new THREE.BufferGeometry()
       faces.setAttribute('position', new THREE.BufferAttribute(m.positions, 3))
@@ -649,19 +484,18 @@ export function Viewer({
       faces.setIndex(new THREE.BufferAttribute(m.indices, 1))
       const lines = new THREE.BufferGeometry()
       lines.setAttribute('position', new THREE.BufferAttribute(m.edges, 3))
-      return { faces, lines, cad: true }
+      return { faces, lines, cad: true, features: { faceOf: m.faceOf, edgeOf: m.edgeOf, faceGeo: m.faceGeo, edgeGeo: m.edgeGeo } }
     }
     /** From the STL: smooth across a curved face's triangles, sharp where faces meet. */
-    const fromStl = async () => {
+    const fromStl = async (): Promise<MadeModel> => {
       const g = new STLLoader().parse(await get('model.stl'))
       const faces = toCreasedNormals(g, THREE.MathUtils.degToRad(CREASE_DEG))
       g.dispose()
-      return { faces, lines: new THREE.EdgesGeometry(faces, CREASE_DEG), cad: false }
+      return { faces, lines: new THREE.EdgesGeometry(faces, CREASE_DEG), cad: false, features: null }
     }
     const kept = models.current
     let made = kept.get(snapshot.n)
     if (!made) {
-      if (snapshot.hasStep) setBusy(t.cadBusy)
       made = snapshot.hasStep ? fromStep().catch(fromStl) : fromStl()
       kept.set(snapshot.n, made)
       made.catch(() => kept.get(snapshot.n) === made && kept.delete(snapshot.n))
@@ -669,32 +503,27 @@ export function Viewer({
       while (kept.size > MODELS_KEPT) kept.delete(kept.keys().next().value!)
     }
     made
-      .then(({ faces, lines, cad }) => {
+      .then(({ faces, lines, cad, features: f }) => {
         if (stopped) return
         drop()
-        if (!faces.boundsTree) faces.computeBoundsTree()
-        const solid = new THREE.Mesh(faces, new THREE.MeshPhysicalMaterial({ side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }))
-        solid.name = 'solid'
-        const edges = new THREE.LineSegments(lines, new THREE.LineBasicMaterial({ color: '#ffcf6b' }))
-        edges.name = 'edges'
-        // The same edges through the faces, dashed: hidden lines, drawn when the style asks.
-        lines.computeBoundingSphere()
-        const dash = (lines.boundingSphere?.radius ?? 50) / 90
-        const hidden = new THREE.LineSegments(lines, new THREE.LineDashedMaterial({ dashSize: dash, gapSize: dash, transparent: true, opacity: 0.45, depthTest: false }))
-        hidden.computeLineDistances()
-        hidden.name = 'hiddenEdges'
-        hidden.renderOrder = 2
-        model.current = new THREE.Group().add(solid, edges, hidden)
+        // Indirect, so a hit's triangle is the mesh's own and names its B-rep face.
+        if (!faces.boundsTree) faces.computeBoundsTree({ indirect: true })
+        model.current = modelGroup(faces, lines)
+        features.current = f
         w.scene.add(model.current)
         setFromCad(cad)
+        setModelOf(snapshot.n)
         setModelReady((n) => n + 1)
       })
-      .catch(() => {})
-      .finally(() => !stopped && snapshot.hasStep && setBusy(null))
+      // Neither its STEP nor its mesh could be read: nothing more is coming for it.
+      .catch(() => !stopped && setModelOf(snapshot.n))
     return () => {
       stopped = true
     }
   }, [jobId, snapshot?.n, snapshot?.hasModel, snapshot?.hasStep])
+
+  // Picks on another model mean nothing on this one.
+  useEffect(() => setPicks([]), [jobId, snapshot?.n])
 
   // Visibility, pose, section and the see-through scan.
   useEffect(() => {
@@ -733,27 +562,43 @@ export function Viewer({
     w.render()
   }, [snapshot, shown, mode, scanOpacity, clip, showGrid, scanReady, modelReady, appearance])
 
-  // The section's outline in its plane: the scan's and the model's, drawn over everything.
+  // The section's outline in its plane: the scan's and the model's, drawn over everything, and flat for the profile.
   useEffect(() => {
     const w = world.current!
-    if (!clip.on) return
+    if (!clip.on) return setProfile(null)
     const drawn: THREE.LineSegments[] = []
-    const outline = (on: THREE.Mesh | undefined, parent: THREE.Object3D | null, color: string) => {
-      if (!on || !parent) return
+    const i = { x: 0, y: 1, z: 2 }[clip.axis]
+    // The profile's drawing axes: the two the plane holds, in order.
+    const [u, v] = [0, 1, 2].filter((k) => k !== i)
+    const flat: Profile = { scan: null, model: null, axes: [['X', 'Y', 'Z'][u], ['X', 'Y', 'Z'][v]], at: `${clip.axis.toUpperCase()} ${mm(-w.clipPlane.constant / w.clipPlane.normal.getComponent(i))}` }
+    const outline = (on: THREE.Mesh | undefined, parent: THREE.Object3D | null, color: string): Float32Array | null => {
+      if (!on || !parent) return null
       const g = on.geometry
       // The cut is made in the mesh's own frame, so the outline rides on its pose like the note pins.
       on.updateWorldMatrix(true, false)
       const plane = w.clipPlane.clone().applyMatrix4(on.matrixWorld.clone().invert())
       const segs = sectionSegments(g.getAttribute('position').array, g.getIndex()?.array ?? null, plane.normal.toArray(), plane.constant)
-      if (!segs.length) return
+      if (!segs.length) return null
       const line = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(segs, 3)), new THREE.LineBasicMaterial({ color, depthTest: false }))
       line.renderOrder = 8
       parent.add(line)
       drawn.push(line)
+      if (!profileOpen) return null
+      // In the world's frame, the two drawing axes only.
+      const m = on.matrixWorld
+      const p = new THREE.Vector3()
+      const out = new Float32Array((segs.length / 3) * 2)
+      for (let k = 0, o = 0; k < segs.length; k += 3, o += 2) {
+        p.set(segs[k], segs[k + 1], segs[k + 2]).applyMatrix4(m)
+        out[o] = p.getComponent(u)
+        out[o + 1] = p.getComponent(v)
+      }
+      return out
     }
-    if (shown.scan) outline(scan.current ?? undefined, scan.current, '#5bd0ff')
+    if (shown.scan) flat.scan = outline(scan.current ?? undefined, scan.current, '#5bd0ff')
     const solid = model.current?.getObjectByName('solid') as THREE.Mesh | undefined
-    if (shown.model) outline(solid, model.current, '#ff8a3d')
+    if (shown.model) flat.model = outline(solid, model.current, '#ff8a3d')
+    setProfile(profileOpen ? flat : null)
     w.render()
     return () => {
       for (const l of drawn) {
@@ -762,7 +607,7 @@ export function Viewer({
       }
       w.render()
     }
-  }, [clip, snapshot?.scanPose, shown.scan, shown.model, scanReady, modelReady])
+  }, [clip, snapshot?.scanPose, shown.scan, shown.model, scanReady, modelReady, profileOpen])
 
   // Colours: the deviation map, or its change since the compared snapshot.
   const tol = snapshot?.tolerance ?? 0.1
@@ -790,16 +635,17 @@ export function Viewer({
       colors.needsUpdate = true
       w.render()
     }
-    const pos = mesh.geometry.getAttribute('position').array
+    /** The worst places, searched where the scan's points are kept, once per map and tolerance. */
     const hot = (d: Float32Array) => {
       const had = hotCache.get(d)
       if (had?.tol === tol) return had.h
-      const h = hotspots(d, pos, tol, sceneRadius.current / 6)
+      const h = findHotspots(d, tol, sceneRadius.current / 6)
       hotCache.set(d, { tol, h })
       return h
     }
     if (!snapshot?.hasModel) {
       statsOut.current(null)
+      setPaintOf(snapshot?.n ?? null)
       return paint(null, null, null)
     }
     const cache = deviations.current
@@ -817,56 +663,75 @@ export function Viewer({
         })
     }
     let stopped = false
-    const ready = cache.has(snapshot.n) && (!comparing || cache.has(compareTo!))
-    if (!ready) setBusy(t.deviationBusy)
     Promise.all([get(snapshot.n), comparing ? get(compareTo!).catch(() => null) : null])
       .then(([d, ref]) => {
         if (stopped) return
         const h = histogram(d, range, tol)
-        statsOut.current({ hist: h, hotspots: hot(d), tolerance: tol })
         paint(shown.deviation ? d : null, shown.deviation ? ref : null, h)
+        setPaintOf(snapshot.n)
+        hot(d).then((spots) => !stopped && statsOut.current({ hist: h, hotspots: spots, tolerance: tol }))
       })
       .catch(() => {
         if (stopped) return
         statsOut.current(null)
         paint(null, null, null)
+        setPaintOf(snapshot.n)
       })
-      .finally(() => !stopped && setBusy(null))
     return () => {
-      // Scrubbed away before the map came: its label goes with it.
       stopped = true
-      setBusy(null)
     }
   }, [jobId, snapshot?.n, snapshot?.hasModel, compareTo, comparing, shown.deviation, outOnly, range, tol, scanReady])
 
   useEffect(() => world.current?.project(projection), [projection])
 
-  // Measurements: points, the line between two, drawn over everything.
+  /** What the model-measuring tool reads: one pick on its own, two together. */
+  const measured: Measured | null = picks.length === 1 ? readOne(picks[0].geo) : picks.length === 2 ? relate(picks[0].geo, picks[1].geo) : null
+
+  // Measurements: points, the lines between them, the model's picked faces and edges, drawn over everything.
   useEffect(() => {
     const w = world.current!
     const group = new THREE.Group()
+    // The model's picks belong to its picture alone, when scan and model are shown apart.
+    const own = new THREE.Group()
+    own.userData.modelOnly = true
     const size = sceneRadius.current / 120
-    const dot = (p: THREE.Vector3, color: string) => {
+    const dot = (p: THREE.Vector3, color: string, to = group) => {
       const m = new THREE.Mesh(new THREE.SphereGeometry(size, 12, 8), new THREE.MeshBasicMaterial({ color, depthTest: false }))
       m.position.copy(p)
       m.renderOrder = 10
-      group.add(m)
+      to.add(m)
     }
-    measure.forEach((p) => dot(p, '#ffffff'))
-    if (measure.length === 2) {
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(measure), new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false }))
-      line.renderOrder = 10
-      group.add(line)
+    const line = (pts: THREE.Vector3[], color = '#ffffff', to = group) => {
+      const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, depthTest: false }))
+      l.renderOrder = 10
+      to.add(l)
     }
-    if (probe) dot(probe.point, '#5bd0ff')
-    w.scene.add(group)
+    points.forEach((p) => dot(p, '#ffffff'))
+    if (points.length >= 2) line(points)
+    if (probe) dot(probe.point, PICK_COLOR)
+    const f = features.current
+    const solid = model.current?.getObjectByName('solid') as THREE.Mesh | undefined
+    const edges = model.current?.getObjectByName('edges') as THREE.LineSegments | undefined
+    for (const p of picks) {
+      if (p.lit?.kind === 'face' && f && solid) own.add(litFace(solid.geometry, f.faceOf, p.lit.index, PICK_COLOR))
+      else if (p.lit?.kind === 'edge' && f && edges) own.add(litEdge(edges.geometry, f.edgeOf, p.lit.index, PICK_COLOR))
+      else dot(new THREE.Vector3(...p.at), PICK_COLOR, own)
+    }
+    if (measured?.from && measured.to) {
+      const [a, b] = [new THREE.Vector3(...measured.from), new THREE.Vector3(...measured.to)]
+      line([a, b], PICK_COLOR, own)
+      dot(a, PICK_COLOR, own)
+      dot(b, PICK_COLOR, own)
+    }
+    w.scene.add(group, own)
     w.render()
     return () => {
-      w.scene.remove(group)
+      w.scene.remove(group, own)
       disposeTree(group)
+      disposeTree(own)
       w.render()
     }
-  }, [measure, probe])
+  }, [points, probe, picks, modelReady])
 
   // Note pins ride on the scan mesh, so its pose moves them with it.
   const pinKey = markers.map((m) => `${m.point}|${m.radius}|${m.status}`).join(';')
@@ -877,15 +742,7 @@ export function Viewer({
     const w = world.current!
     const mesh = scan.current
     if (!mesh) return
-    const group = new THREE.Group()
-    for (const m of markers) {
-      const color = MARKER_COLOR[m.status]
-      const halo = new THREE.Mesh(new THREE.SphereGeometry(m.radius, 24, 16), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.22, depthWrite: false }))
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.3, m.radius / 8), 12, 8), new THREE.MeshBasicMaterial({ color }))
-      halo.position.set(...m.point)
-      dot.position.set(...m.point)
-      group.add(halo, dot)
-    }
+    const group = pinsGroup(markers.map((m) => ({ point: m.point, radius: m.radius, color: MARKER_COLOR[m.status] })))
     group.visible = shown.notes
     mesh.add(group)
     w.render()
@@ -906,53 +763,7 @@ export function Viewer({
   useEffect(() => {
     const w = world.current!
     if (!showOrigin) return
-    const L = sceneRadius.current * 0.6
-    const group = new THREE.Group()
-    const axes: [THREE.Vector3, string, string][] = [
-      [new THREE.Vector3(1, 0, 0), '#e5523f', 'X'],
-      [new THREE.Vector3(0, 1, 0), '#34b874', 'Y'],
-      [new THREE.Vector3(0, 0, 1), '#4f86f7', 'Z'],
-    ]
-    for (const [dir, color, name] of axes) {
-      const arrow = new THREE.ArrowHelper(dir, new THREE.Vector3(), L, color, L * 0.08, L * 0.04)
-      arrow.traverse((o) => {
-        const m = (o as THREE.Mesh).material as THREE.Material | undefined
-        if (m) Object.assign(m, { depthTest: false, transparent: true })
-        o.renderOrder = 5
-      })
-      group.add(arrow)
-      const c = document.createElement('canvas')
-      c.width = c.height = 64
-      const g = c.getContext('2d')!
-      g.font = 'bold 44px system-ui, sans-serif'
-      g.textAlign = 'center'
-      g.textBaseline = 'middle'
-      g.fillStyle = color
-      g.fillText(name, 32, 34)
-      const tex = new THREE.CanvasTexture(c)
-      tex.colorSpace = THREE.SRGBColorSpace
-      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }))
-      label.scale.setScalar(L * 0.14)
-      label.position.copy(dir).multiplyScalar(L * 1.12)
-      label.renderOrder = 6
-      group.add(label)
-    }
-    // Origin planes: XY, XZ, YZ, each a faint square in its colour's blend.
-    const planes: [THREE.Euler, string][] = [
-      [new THREE.Euler(0, 0, 0), '#4f86f7'],
-      [new THREE.Euler(Math.PI / 2, 0, 0), '#34b874'],
-      [new THREE.Euler(0, Math.PI / 2, 0), '#e5523f'],
-    ]
-    for (const [rot, color] of planes) {
-      const quad = new THREE.Mesh(new THREE.PlaneGeometry(L, L).translate(L / 2, L / 2, 0), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false }))
-      quad.rotation.copy(rot)
-      // Turned about X, the square already lies on +X +Z; turned about Y it lands on -Z, so it is mirrored back.
-      if (rot.y) quad.scale.x = -1
-      group.add(quad)
-    }
-    const dot = new THREE.Mesh(new THREE.SphereGeometry(L * 0.025, 16, 12), new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false }))
-    dot.renderOrder = 6
-    group.add(dot)
+    const group = originGroup(sceneRadius.current * 0.6)
     w.scene.add(group)
     w.render()
     return () => {
@@ -1029,10 +840,18 @@ export function Viewer({
     a.click()
   }
 
-  const choose = (next: typeof tool) => {
+  const clearMeasures = () => {
+    setPoints([])
+    setProbe(null)
+    setPicks([])
+  }
+  const choose = (next: Tool) => {
     setTool(tool === next ? 'none' : next)
-    if (next !== 'distance') setMeasure([])
-    if (next !== 'probe') setProbe(null)
+    clearMeasures()
+  }
+  const toggleProfile = () => {
+    if (!clip.on) setClip({ ...clip, on: true })
+    setProfileOpen(!profileOpen || !clip.on)
   }
   const keys = useRef<(e: KeyboardEvent) => void>(() => {})
   keys.current = (e) => {
@@ -1043,8 +862,11 @@ export function Viewer({
       f: () => frame(),
       o: () => setProjection(projection === 'ortho' ? 'perspective' : 'ortho'),
       d: () => choose('distance'),
+      r: () => choose('angle'),
       p: () => choose('probe'),
+      x: () => choose('feature'),
       c: () => setClip({ ...clip, on: !clip.on }),
+      z: toggleProfile,
       g: () => setShowGrid(!showGrid),
       a: () => setShowOrigin(!showOrigin),
       k: () => setLookOpen(!lookOpen),
@@ -1059,8 +881,7 @@ export function Viewer({
       '?': () => setHelp(!help),
       Escape: () => {
         setTool('none')
-        setMeasure([])
-        setProbe(null)
+        clearMeasures()
         setHelp(false)
         setLookOpen(false)
       },
@@ -1091,52 +912,72 @@ export function Viewer({
     window.addEventListener('pointerup', up)
   }
 
-  const mm = (v: number) => v.toFixed(3)
-  const labels: { key: string; at: THREE.Vector3; text: string }[] = []
-  if (measure.length === 2) {
-    const [a, b] = measure
+  const labels: { key: string; at: THREE.Vector3; text: string; onModel?: boolean }[] = []
+  if (tool === 'distance' && points.length === 2) {
+    const [a, b] = points
     const d = b.clone().sub(a)
-    labels.push({ key: 'distance', at: a.clone().lerp(b, 0.5), text: t.tools.distanceLabel(mm(d.length()), mm(Math.abs(d.x)), mm(Math.abs(d.y)), mm(Math.abs(d.z))) })
+    labels.push({ key: 'distance', at: a.clone().lerp(b, 0.5), text: t.tools.distanceLabel(mm(d.length()), mm(Math.abs(d.x)), mm(Math.abs(d.y)), mm(Math.abs(d.z))), onModel: pointsOnModel })
+  }
+  if (tool === 'angle' && points.length === 3) {
+    const [a, b, c] = points.map((p) => p.toArray() as Vec)
+    labels.push({ key: 'angle', at: points[1], text: `${angleAt(a, b, c).toFixed(2)}°`, onModel: pointsOnModel })
   }
   if (probe) {
     const p = probe.point
-    labels.push({ key: 'probe', at: p, text: t.tools.probeLabel(`${mm(p.x)}, ${mm(p.y)}, ${mm(p.z)}`, probe.d === null ? null : `${probe.d >= 0 ? '+' : ''}${mm(probe.d)}`, probe.on) })
+    labels.push({ key: 'probe', at: p, text: t.tools.probeLabel(xyz(p), probe.d === null ? null : `${probe.d >= 0 ? '+' : ''}${mm(probe.d)}`, probe.on), onModel: probe.on === 'model' })
+  }
+  if (measured) {
+    const names = picks.map((p) => geoName(p.geo)).join(' · ')
+    const at = measured.from && measured.to ? new THREE.Vector3(...measured.from).lerp(new THREE.Vector3(...measured.to), 0.5) : new THREE.Vector3(...picks[picks.length - 1].at)
+    labels.push({ key: 'feature', at, text: `${names}: ${measured.readings.map(sayReading).join('  ')}`, onModel: true })
+  }
+  const toolHint: Record<Exclude<Tool, 'none'>, string> = {
+    distance: points.length === 1 ? t.tools.secondPoint : t.tools.firstPoint,
+    angle: t.tools.anglePoint(points.length === 3 ? 1 : points.length + 1),
+    probe: t.tools.probeHint,
+    feature: fromCad ? (picks.length === 1 ? t.tools.featureSecond : t.tools.featureFirst) : t.tools.featureNoCad,
   }
   const two = mode !== 'overlay' && shown.scan && shown.model && snapshot?.hasModel
-  const hb = hist ? Math.max(1, ...hist.bins) : 1
+  const toolButton = (k: Exclude<Tool, 'none'>, icon: Parameters<typeof Icon>[0]['name'], key: string) => (
+    <button className={`icon-btn${tool === k ? ' active' : ''}`} onClick={() => choose(k)} title={`${t.tools.hint[k]} (${key})`} aria-label={t.tools.name[k]} aria-pressed={tool === k}>
+      <Icon name={icon} />
+    </button>
+  )
   return (
     <div ref={stage} className={`viewer${onPick || tool !== 'none' ? ' picking' : ''}`}>
       <div ref={host} className="viewer-canvas" />
       <div ref={cubeHost} className="view-cube" title={t.cubeHint} />
       <div ref={overlay} className="viewer-labels">
         {labels.map((l) => (
-          <div key={l.key} className="measure-label" data-x={l.at.x} data-y={l.at.y} data-z={l.at.z}>
+          // In side by side, a measure on the model is labelled in the model's half.
+          <div key={l.key} className="measure-label" data-x={l.at.x} data-y={l.at.y} data-z={l.at.z} {...(l.onModel && two && mode === 'side' ? { 'data-half': '1' } : {})}>
             {l.text}
           </div>
         ))}
         {shown.notes &&
           shown.scan &&
           (two && mode === 'side' ? [false, true] : [false]).flatMap((onModel) =>
-          markers
-            .filter((m) => m.text !== undefined)
-            .map((m) => (
-              <button
-                key={onModel ? `${m.id}@model` : m.id}
-                {...(onModel ? { 'data-half': '1' } : {})}
-                className={`note-label note-${m.status}${m.id === selectedNote ? ' selected' : ''}`}
-                data-local="1"
-                data-x={m.point[0]}
-                data-y={m.point[1]}
-                data-z={m.point[2]}
-                {...(m.normal ? { 'data-nx': m.normal[0], 'data-ny': m.normal[1], 'data-nz': m.normal[2] } : {})}
-                onClick={() => onNote?.(m.id)}
-                title={m.text}
-              >
-                {m.n !== undefined && <b>#{m.n}</b>}
-                {m.priority && <em>{m.priority}</em>}
-                {m.text ? <span>{m.text.length > 60 ? `${m.text.slice(0, 60)}…` : m.text}</span> : m.status === 'draft' ? <span>{t.draftNote}</span> : null}
-              </button>
-            )))}
+            markers
+              .filter((m) => m.text !== undefined)
+              .map((m) => (
+                <button
+                  key={onModel ? `${m.id}@model` : m.id}
+                  {...(onModel ? { 'data-half': '1' } : {})}
+                  className={`note-label note-${m.status}${m.id === selectedNote ? ' selected' : ''}`}
+                  data-local="1"
+                  data-x={m.point[0]}
+                  data-y={m.point[1]}
+                  data-z={m.point[2]}
+                  {...(m.normal ? { 'data-nx': m.normal[0], 'data-ny': m.normal[1], 'data-nz': m.normal[2] } : {})}
+                  onClick={() => onNote?.(m.id)}
+                  title={m.text}
+                >
+                  {m.n !== undefined && <b>#{m.n}</b>}
+                  {m.priority && <em>{m.priority}</em>}
+                  {m.text ? <span>{m.text.length > 60 ? `${m.text.slice(0, 60)}…` : m.text}</span> : m.status === 'draft' ? <span>{t.draftNote}</span> : null}
+                </button>
+              )),
+          )}
       </div>
 
       {/* What is shown, and how scan and model are compared. */}
@@ -1184,6 +1025,13 @@ export function Viewer({
       )}
 
       {busy && <div className="viewer-busy">{busy}</div>}
+      {!busy && snapshot?.hasModel && (modelOf !== snapshot.n || paintOf !== snapshot.n) && (
+        // Scrubbed to a snapshot not drawn yet: say so, and which one is still on show.
+        <div className="viewer-busy loading-snap" role="status">
+          <span className="spinner" aria-hidden="true" />
+          {t.snapLoading(snapshot.n, modelOf !== snapshot.n ? (snapshot.hasStep ? 'step' : 'mesh') : 'map', modelOf)}
+        </div>
+      )}
       <div className="viewer-tools">
         <button className="icon-btn" onClick={() => frame()} title={`${t.fitView} (F)`} aria-label={t.fitView}>
           <Icon name="frame" />
@@ -1192,78 +1040,20 @@ export function Viewer({
           <Icon name={projection === 'ortho' ? 'ortho' : 'persp'} />
         </button>
         <span className="sep" />
-        <button className={`icon-btn${tool === 'distance' ? ' active' : ''}`} onClick={() => choose('distance')} title={`${t.tools.distanceHint} (D)`} aria-label={t.tools.distance}>
-          <Icon name="ruler" />
-        </button>
-        <button className={`icon-btn${tool === 'probe' ? ' active' : ''}`} onClick={() => choose('probe')} title={`${t.tools.probeHint} (P)`} aria-label={t.tools.probe}>
-          <Icon name="probe" />
-        </button>
+        {toolButton('distance', 'ruler', 'D')}
+        {toolButton('angle', 'angle', 'R')}
+        {toolButton('feature', 'feature', 'X')}
+        {toolButton('probe', 'probe', 'P')}
         <button className={`icon-btn${clip.on ? ' active' : ''}`} onClick={() => setClip({ ...clip, on: !clip.on })} title={`${t.tools.sectionHint} (C)`} aria-label={t.tools.section}>
           <Icon name="section" />
         </button>
-        {(measure.length > 0 || probe) && (
-          <button
-            className="icon-btn"
-            onClick={() => {
-              setMeasure([])
-              setProbe(null)
-            }}
-            title={`${t.tools.clear} (${t.keys.esc})`}
-            aria-label={t.tools.clear}
-          >
+        {(points.length > 0 || probe || picks.length > 0) && (
+          <button className="icon-btn" onClick={clearMeasures} title={`${t.tools.clear} (${t.keys.esc})`} aria-label={t.tools.clear}>
             <Icon name="close" />
           </button>
         )}
         <span className="sep" />
-        <div className="look-menu">
-          <button className={`look-btn${lookOpen ? ' active' : ''}`} onClick={() => setLookOpen(!lookOpen)} aria-expanded={lookOpen} aria-haspopup="true" title={`${t.look.title} (K)`}>
-            <span className={`look-swatch mat-${appearance.material}`} style={appearance.color ? { background: COLORS[appearance.color] } : undefined} />
-            {t.look.style[appearance.style]}
-            <span className={`caret${lookOpen ? ' open' : ''}`}>▾</span>
-          </button>
-          {lookOpen && (
-            <div className="look-pop" role="dialog" aria-label={t.look.title}>
-              <h4>{t.look.styleTitle}</h4>
-              <div className="look-styles">
-                {STYLES.map((st) => (
-                  <button key={st} className={appearance.style === st ? 'on' : ''} aria-pressed={appearance.style === st} onClick={() => setAppearance({ ...appearance, style: st })}>
-                    <span className={`style-ico style-${st}`} aria-hidden="true" />
-                    {t.look.style[st]}
-                  </button>
-                ))}
-              </div>
-              <h4>{t.look.materialTitle}</h4>
-              <div className="look-materials">
-                {(Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]).map((m) => (
-                  <button key={m} className={appearance.material === m ? 'on' : ''} aria-pressed={appearance.material === m} onClick={() => setAppearance({ ...appearance, material: m })} title={t.look.material[m]}>
-                    <span className={`look-swatch big mat-${m}`} />
-                    <small>{t.look.material[m]}</small>
-                  </button>
-                ))}
-              </div>
-              <h4>{t.look.colorTitle}</h4>
-              <div className="look-colors">
-                <button className={appearance.color === null ? 'on' : ''} aria-pressed={appearance.color === null} onClick={() => setAppearance({ ...appearance, color: null })} title={t.look.colorOwn}>
-                  <span className={`look-swatch mat-${appearance.material}`} />
-                </button>
-                {(Object.keys(COLORS) as ColorPreset[]).map((c) => (
-                  <button key={c} className={appearance.color === c ? 'on' : ''} aria-pressed={appearance.color === c} onClick={() => setAppearance({ ...appearance, color: c })} title={t.look.color[c]} aria-label={t.look.color[c]}>
-                    <span className="look-swatch" style={{ background: COLORS[c] }} />
-                  </button>
-                ))}
-              </div>
-              <h4>{t.look.lightingTitle}</h4>
-              <div className="seg small">
-                {LIGHTINGS.map((l) => (
-                  <button key={l} className={appearance.lighting === l ? 'on' : ''} aria-pressed={appearance.lighting === l} onClick={() => setAppearance({ ...appearance, lighting: l })}>
-                    {t.look.lighting[l]}
-                  </button>
-                ))}
-              </div>
-              <p className="muted small">{t.look.note}</p>
-            </div>
-          )}
-        </div>
+        <LookMenu look={appearance} set={setAppearance} open={lookOpen} setOpen={setLookOpen} />
         <span className="sep" />
         <button className={`icon-btn${showOrigin ? ' active' : ''}`} onClick={() => setShowOrigin(!showOrigin)} title={`${t.tools.origin} (A)`} aria-label={t.tools.origin} aria-pressed={showOrigin}>
           <Icon name="origin" />
@@ -1279,86 +1069,21 @@ export function Viewer({
         </button>
       </div>
 
-      {clip.on && (
-        <div className="viewer-section">
-          <span className="muted">{t.tools.section}</span>
-          <div className="seg small">
-            {(['x', 'y', 'z'] as const).map((a) => (
-              <button key={a} className={clip.axis === a ? 'on' : ''} onClick={() => setClip({ ...clip, axis: a })}>
-                {a.toUpperCase()}
-              </button>
-            ))}
-          </div>
-          <input type="range" min={0} max={1} step={0.002} value={clip.at} onChange={(e) => setClip({ ...clip, at: Number(e.target.value) })} aria-label={t.tools.sectionAt} />
-          <button className="icon-btn" onClick={() => setClip({ ...clip, flip: !clip.flip })} title={t.tools.sectionFlip} aria-label={t.tools.sectionFlip}>
-            <Icon name="flip" />
-          </button>
-        </div>
-      )}
-
-      {help && (
-        <div className="keys-help" role="dialog" aria-label={t.keys.title}>
-          <h3>{t.keys.title}</h3>
-          <dl>
-            {t.keys.list.map(([k, what]) => (
-              <div key={k}>
-                <dt>
-                  <kbd>{k}</kbd>
-                </dt>
-                <dd>{what}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      )}
+      {clip.on && <SectionBar clip={clip} set={setClip} profile={profileOpen} setProfile={setProfileOpen} />}
+      {clip.on && profileOpen && profile && <SectionProfile profile={profile} onClose={() => setProfileOpen(false)} />}
+      {help && <KeysHelp />}
 
       {onPick && <div className="viewer-hint tool-hint">{t.pickHint}</div>}
-      {tool !== 'none' && !onPick && <div className="viewer-hint tool-hint">{tool === 'distance' ? (measure.length === 1 ? t.tools.secondPoint : t.tools.firstPoint) : t.tools.probeHint}</div>}
+      {tool !== 'none' && !onPick && <div className="viewer-hint tool-hint">{toolHint[tool]}</div>}
       {snapshot && !snapshot.hasModel && <div className="viewer-hint">{t.noModel}</div>}
       {snapshot?.hasModel && shown.model && (
-        <div className={`model-source${fromCad ? ' cad' : ''}`} title={fromCad ? t.cad.fromStepHint : t.cad.fromMeshHint}>
+        <div className={`model-source${fromCad ? ' cad' : ''}${modelOf !== snapshot.n ? ' stale' : ''}`} title={fromCad ? t.cad.fromStepHint : t.cad.fromMeshHint}>
+          {modelOf !== null && `#${modelOf} · `}
           {fromCad ? t.cad.fromStep : t.cad.fromMesh}
         </div>
       )}
       {shown.deviation && snapshot?.hasModel && (
-        <div className="legend">
-          {hist && (
-            <svg className="legend-hist" viewBox={`0 0 ${hist.bins.length} 20`} preserveAspectRatio="none" aria-hidden="true">
-              {hist.bins.map((b, i) => (
-                <rect key={i} x={i + 0.1} width={0.8} y={20 - (20 * b) / hb} height={(20 * b) / hb} />
-              ))}
-              {!comparing && (
-                <>
-                  <line x1={(hist.bins.length * (1 - tol / range)) / 2} x2={(hist.bins.length * (1 - tol / range)) / 2} y1={0} y2={20} className="tol" />
-                  <line x1={(hist.bins.length * (1 + tol / range)) / 2} x2={(hist.bins.length * (1 + tol / range)) / 2} y1={0} y2={20} className="tol" />
-                </>
-              )}
-            </svg>
-          )}
-          <div className={`legend-bar${comparing ? ' change' : ''}${outOnly && !comparing ? ' out-only' : ''}`} style={{ ['--tol' as string]: `${(tol / range) * 50}%` }} />
-          <div className="legend-ends">
-            <span>−{range.toFixed(2)}</span>
-            <small>{comparing ? t.legendChange(range.toFixed(2)) : hist ? t.legendWithin(((100 * hist.within) / Math.max(1, hist.total)).toFixed(1), tol.toFixed(2)) : t.legend(range.toFixed(2))}</small>
-            <span>+{range.toFixed(2)}</span>
-          </div>
-          <div className="legend-controls">
-            <label title={t.display.rangeHint}>
-              ±
-              <input type="number" min={0.01} step={0.05} value={Number(range.toFixed(3))} onChange={(e) => setRangeSet(Math.max(0.01, Number(e.target.value) || autoRange))} />
-              mm
-            </label>
-            {rangeSet !== null && (
-              <button className="link" onClick={() => setRangeSet(null)}>
-                {t.display.auto}
-              </button>
-            )}
-            {!comparing && (
-              <label className="out-toggle" title={`${t.display.outOnlyHint} (H)`}>
-                <input type="checkbox" checked={outOnly} onChange={(e) => setOutOnly(e.target.checked)} /> {t.display.outOnly}
-              </label>
-            )}
-          </div>
-        </div>
+        <Legend hist={hist} comparing={comparing} outOnly={outOnly} setOutOnly={setOutOnly} tol={tol} range={range} rangeSet={rangeSet !== null} setRange={setRangeSet} />
       )}
     </div>
   )
