@@ -7,6 +7,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import { t } from './locale.ts'
+import { createViewCube } from './ViewCube.ts'
 
 export interface ViewSnapshot {
   n: number
@@ -122,10 +123,16 @@ export function Viewer({
     if (!w) return
     const cam = w.active()
     const d = cam.position.distanceTo(w.controls.target)
-    cam.position.copy(w.controls.target).add(dir.clone().normalize().multiplyScalar(d))
+    const v = dir.clone().normalize()
+    // Straight down or up is a hair off the axis: the orbit controls cannot turn about a pole.
+    if (Math.abs(v.z) > 0.9999) v.set(0, -1e-4, Math.sign(v.z)).normalize()
+    cam.position.copy(w.controls.target).add(v.multiplyScalar(d))
     w.controls.update()
     w.render()
   }
+  const lookRef = useRef(look)
+  lookRef.current = look
+  const cubeHost = useRef<HTMLDivElement>(null)
   const sceneRadius = useRef(50)
   const [projection, setProjection] = useState<'perspective' | 'ortho'>('perspective')
   const [tool, setTool] = useState<'none' | 'distance' | 'probe'>('none')
@@ -176,6 +183,7 @@ export function Viewer({
         el.style.visibility = p.z < 1 ? 'visible' : 'hidden'
       }
     }
+    const cube = createViewCube(cubeHost.current!, t.cube, (dir) => lookRef.current(dir))
     let queued = false
     const render = () => {
       if (queued) return
@@ -183,6 +191,7 @@ export function Viewer({
       requestAnimationFrame(() => {
         queued = false
         renderer.render(scene, camera)
+        cube.render(camera, controls.target)
         placeLabels()
       })
     }
@@ -261,6 +270,7 @@ export function Viewer({
     world.current = { render, scene, persp, ortho, active: () => camera, controls, project, setOrthoHeight }
     return () => {
       observer.disconnect()
+      cube.dispose()
       controls.dispose()
       renderer.dispose()
       el.removeChild(renderer.domElement)
@@ -461,6 +471,7 @@ export function Viewer({
   return (
     <div className={`viewer${onPick || tool !== 'none' ? ' picking' : ''}`}>
       <div ref={host} className="viewer-canvas" />
+      <div ref={cubeHost} className="view-cube" title={t.cubeHint} />
       <div ref={overlay} className="viewer-labels">
         {labels.map((l) => (
           <div key={l.key} className="measure-label" data-x={l.at.x} data-y={l.at.y} data-z={l.at.z}>

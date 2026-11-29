@@ -133,3 +133,7 @@ a.button:hover { border-color: var(--accent); }
 .viewer-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .measure-label { position: absolute; left: 0; top: 0; margin: 8px 0 0 8px; padding: 2px 7px; background: rgba(10, 12, 14, 0.85); border: 1px solid #ffffff55; border-radius: 5px; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12px; }
 .tool-hint { top: auto; bottom: 46px; }
+
+.view-cube { position: absolute; left: 10px; bottom: 10px; width: 150px; height: 150px; z-index: 2; cursor: pointer; }
+.view-cube canvas { display: block; }
+.viewer-hint { left: 172px; }
