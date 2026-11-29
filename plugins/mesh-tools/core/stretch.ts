@@ -161,7 +161,9 @@ export function stretchMesh(positions: Float32Array, indices: Uint32Array, verte
   // Every vertex's place along the direction, and the part's reach.
   const used = new Uint8Array(vertexCount)
   for (let i = 0; i < indices.length; i++) used[indices[i]] = 1
-  const place: number[] = new Array(vertexCount)
+  // Doubles, as the plain arrays these were: the result is the same to the
+  // bit, without boxing a value per vertex on every preview.
+  let place: Float64Array = new Float64Array(vertexCount)
   let min = Infinity
   let max = -Infinity
   let largest = 0
@@ -189,7 +191,7 @@ export function stretchMesh(positions: Float32Array, indices: Uint32Array, verte
   // decimetre long.
   const snap = Math.max(largest * 5e-7, 1e-5 * reach, 1e-9)
   const levels = amount < 0 ? [at, out] : [at]
-  const pos: number[] = Array.from(positions.subarray(0, vertexCount * 3))
+  let pos: Float64Array = Float64Array.from(positions.subarray(0, vertexCount * 3))
   for (let v = 0; v < vertexCount; v++) {
     for (const level of levels) {
       const d = place[v] - level
@@ -206,6 +208,8 @@ export function stretchMesh(positions: Float32Array, indices: Uint32Array, verte
   let split = 0
   for (const level of levels) {
     const cut = splitAt(pos, place, tris, level)
+    pos = cut.pos
+    place = cut.place
     tris = cut.indices
     if (level === at) split = cut.split
   }
@@ -303,7 +307,7 @@ export function stretchMesh(positions: Float32Array, indices: Uint32Array, verte
  * with them by `amount`, and each edge of the rim joined to its copy by two
  * triangles. With nothing to put in, the mesh as split.
  */
-function lengthen(pos: number[], place: number[], tris: Uint32Array, moving: Uint8Array, vertexCount: number, amount: number, n: Vec3) {
+function lengthen(pos: Float64Array, place: Float64Array, tris: Uint32Array, moving: Uint8Array, vertexCount: number, amount: number, n: Vec3) {
   const total = place.length
   const triCount = tris.length / 3
   const movingVert = new Uint8Array(total)
@@ -315,12 +319,15 @@ function lengthen(pos: number[], place: number[], tris: Uint32Array, moving: Uin
   // The rim: points both sides use, each given a copy for the side moving.
   const copyOf = new Int32Array(total).fill(-1)
   let next = total
-  if (amount > 0) {
-    for (let v = 0; v < total; v++) {
-      if (!movingVert[v] || !fixedVert[v]) continue
-      copyOf[v] = next++
-      pos.push(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2])
-    }
+  if (amount > 0) for (let v = 0; v < total; v++) if (movingVert[v] && fixedVert[v]) copyOf[v] = next++
+  const positions = new Float32Array(next * 3)
+  positions.set(pos.subarray(0, total * 3))
+  for (let v = 0; v < total; v++) {
+    const c = copyOf[v]
+    if (c < 0) continue
+    positions[c * 3] = pos[v * 3]
+    positions[c * 3 + 1] = pos[v * 3 + 1]
+    positions[c * 3 + 2] = pos[v * 3 + 2]
   }
   // The rim's edges as the side that stays runs them.
   const fixedEdges = new Set<number>()
@@ -333,30 +340,40 @@ function lengthen(pos: number[], place: number[], tris: Uint32Array, moving: Uin
       }
     }
   }
-  const out: number[] = []
-  const slab: number[] = []
+  // Where an edge of a moving triangle is on the rim, with the side that
+  // stays across it: the section between the edge and its copy goes in.
+  const onRim = (p: number, q: number) => copyOf[p] >= 0 && copyOf[q] >= 0 && fixedEdges.has(q * total + p)
   let added = 0
+  for (let t = 0; t < triCount; t++) {
+    if (!moving[t]) continue
+    const a = tris[t * 3], b = tris[t * 3 + 1], c = tris[t * 3 + 2]
+    if (onRim(a, b)) added += 2
+    if (onRim(b, c)) added += 2
+    if (onRim(c, a)) added += 2
+  }
+  const out = new Uint32Array(tris.length + added * 3)
+  const slab = new Uint8Array(triCount + added)
+  let o = 0
+  let st = 0
   for (let t = 0; t < triCount; t++) {
     const a = tris[t * 3], b = tris[t * 3 + 1], c = tris[t * 3 + 2]
     if (!moving[t]) {
-      out.push(a, b, c)
-      slab.push(0)
+      out[o++] = a; out[o++] = b; out[o++] = c
+      slab[st++] = 0
       continue
     }
     const m = (v: number) => (copyOf[v] >= 0 ? copyOf[v] : v)
-    out.push(m(a), m(b), m(c))
-    slab.push(3)
-    // Where an edge of it is on the rim, with the side that stays across
-    // it: the section between the edge and its copy, wound so each of its
-    // edges runs against its neighbour's.
+    out[o++] = m(a); out[o++] = m(b); out[o++] = m(c)
+    slab[st++] = 3
+    // Wound so each of the section's edges runs against its neighbour's.
     for (const [p, q] of [[a, b], [b, c], [c, a]]) {
-      if (copyOf[p] < 0 || copyOf[q] < 0 || !fixedEdges.has(q * total + p)) continue
-      out.push(p, q, copyOf[q], p, copyOf[q], copyOf[p])
-      slab.push(2, 2)
-      added += 2
+      if (!onRim(p, q)) continue
+      out[o++] = p; out[o++] = q; out[o++] = copyOf[q]
+      out[o++] = p; out[o++] = copyOf[q]; out[o++] = copyOf[p]
+      slab[st++] = 2
+      slab[st++] = 2
     }
   }
-  const positions = new Float32Array(pos)
   if (amount !== 0) {
     for (let v = 0; v < next; v++) {
       const moves = v >= total || (movingVert[v] && copyOf[v] < 0 && !fixedVert[v])
@@ -368,7 +385,7 @@ function lengthen(pos: number[], place: number[], tris: Uint32Array, moving: Uin
   }
   const vertexMap = new Int32Array(vertexCount)
   for (let v = 0; v < vertexCount; v++) vertexMap[v] = v
-  return { positions, indices: Uint32Array.from(out), vertexMap, slab: Uint8Array.from(slab), added }
+  return { positions, indices: out, vertexMap, slab, added }
 }
 
 /**
@@ -377,7 +394,7 @@ function lengthen(pos: number[], place: number[], tris: Uint32Array, moving: Uin
  * came to nothing collapsed — into the lower-numbered end — the triangles
  * on them dropped.
  */
-function shorten(pos: number[], place: number[], tris: Uint32Array, moving: Uint8Array, vertexCount: number, at: number, by: number, n: Vec3, snap: number) {
+function shorten(pos: Float64Array, place: Float64Array, tris: Uint32Array, moving: Uint8Array, vertexCount: number, at: number, by: number, n: Vec3, snap: number) {
   const total = place.length
   const triCount = tris.length / 3
   const moves = new Uint8Array(total)
@@ -466,22 +483,24 @@ function shorten(pos: number[], place: number[], tris: Uint32Array, moving: Uint
     }
   }
 
-  const out: number[] = []
-  const slab: number[] = []
-  for (let t = 0; t < triCount; t++) {
+  let kept = 0
+  for (let t = 0; t < triCount; t++) kept += alive[t]
+  const out = new Uint32Array(kept * 3)
+  const slab = new Uint8Array(kept)
+  for (let t = 0, k = 0; t < triCount; t++) {
     if (!alive[t]) continue
     const a = corner[t * 3], b = corner[t * 3 + 1], c = corner[t * 3 + 2]
-    out.push(a, b, c)
-    slab.push(!moving[t] ? 0 : onCut[a] && onCut[b] && onCut[c] ? 2 : 3)
+    out[k * 3] = a; out[k * 3 + 1] = b; out[k * 3 + 2] = c
+    slab[k++] = !moving[t] ? 0 : onCut[a] && onCut[b] && onCut[c] ? 2 : 3
   }
-  const compact = compactEdit(new Float32Array(pos), Uint32Array.from(out), vertexCount)
+  const compact = compactEdit(new Float32Array(pos), out, vertexCount)
   // A point joined into another goes where that one went.
   const vertexMap = new Int32Array(vertexCount)
   for (let v = 0; v < vertexCount; v++) {
     const r = find(v)
     vertexMap[v] = r < vertexCount ? compact.vertexMap[r] : -1
   }
-  return { positions: compact.positions, indices: compact.indices, vertexMap, slab: Uint8Array.from(slab), added: 0 }
+  return { positions: compact.positions, indices: compact.indices, vertexMap, slab, added: 0 }
 }
 
 /**
@@ -489,31 +508,42 @@ function shorten(pos: number[], place: number[], tris: Uint32Array, moving: Uint
  * direction: each one the plane goes through is cut into the part short of
  * it and the part past it, the corners made on the plane shared by the
  * triangles either side of the edge they are on. Their places and positions
- * go on the end of `place` and `pos`.
+ * go on the end of `place` and `pos`, in the longer copies handed back.
  */
-function splitAt(pos: number[], place: number[], indices: Uint32Array, level: number): { indices: Uint32Array; split: number } {
+function splitAt(
+  pos: Float64Array,
+  place: Float64Array,
+  indices: Uint32Array,
+  level: number,
+): { pos: Float64Array; place: Float64Array; indices: Uint32Array; split: number } {
   const sideOf = (v: number) => (place[v] < level ? -1 : place[v] > level ? 1 : 0)
+  // The corners made on the plane: few — the cut's rim — so plain arrays.
+  const made: number[] = []
   const crossings = new Map<string, number>()
   const crossing = (p: number, q: number): number => {
     const key = p < q ? `${p}:${q}` : `${q}:${p}`
     const known = crossings.get(key)
     if (known !== undefined) return known
     const t = (level - place[p]) / (place[q] - place[p])
-    const id = place.length
-    for (let k = 0; k < 3; k++) pos.push(pos[p * 3 + k] + t * (pos[q * 3 + k] - pos[p * 3 + k]))
-    place.push(level)
+    const id = place.length + made.length / 3
+    for (let k = 0; k < 3; k++) made.push(pos[p * 3 + k] + t * (pos[q * 3 + k] - pos[p * 3 + k]))
     crossings.set(key, id)
     return id
   }
-  const out: number[] = []
+  const crosses = (sa: number, sb: number, sc: number) => !((sa <= 0 && sb <= 0 && sc <= 0) || (sa >= 0 && sb >= 0 && sc >= 0))
+  // A triangle split comes back as three at the most.
+  let crossed = 0
+  for (let t = 0; t < indices.length; t += 3) if (crosses(sideOf(indices[t]), sideOf(indices[t + 1]), sideOf(indices[t + 2]))) crossed++
+  const out = new Uint32Array(indices.length + crossed * 6)
+  let o = 0
   const short: number[] = []
   const past: number[] = []
   let split = 0
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t], b = indices[t + 1], c = indices[t + 2]
     const sa = sideOf(a), sb = sideOf(b), sc = sideOf(c)
-    if ((sa <= 0 && sb <= 0 && sc <= 0) || (sa >= 0 && sb >= 0 && sc >= 0)) {
-      out.push(a, b, c)
+    if (!crosses(sa, sb, sc)) {
+      out[o++] = a; out[o++] = b; out[o++] = c
       continue
     }
     split++
@@ -535,9 +565,21 @@ function splitAt(pos: number[], place: number[], indices: Uint32Array, level: nu
         past.push(x)
       }
     }
-    for (const poly of [short, past]) for (let k = 1; k + 1 < poly.length; k++) out.push(poly[0], poly[k], poly[k + 1])
+    for (const poly of [short, past]) {
+      for (let k = 1; k + 1 < poly.length; k++) {
+        out[o++] = poly[0]; out[o++] = poly[k]; out[o++] = poly[k + 1]
+      }
+    }
   }
-  return { indices: Uint32Array.from(out), split }
+  const tris = o === out.length ? out : out.slice(0, o)
+  if (made.length === 0) return { pos, place, indices: tris, split }
+  const grownPos = new Float64Array(pos.length + made.length)
+  grownPos.set(pos)
+  grownPos.set(made, pos.length)
+  const grownPlace = new Float64Array(place.length + made.length / 3)
+  grownPlace.set(place)
+  grownPlace.fill(level, place.length)
+  return { pos: grownPos, place: grownPlace, indices: tris, split }
 }
 
 /** The pieces the triangles past the cut fall into, by the vertices they
@@ -570,7 +612,7 @@ function piecesPast(total: number, tris: Uint32Array, past: Uint8Array): { root:
  * is not past it, and joins nothing.
  */
 function pieceOf(
-  pos: number[],
+  pos: Float64Array,
   tris: Uint32Array,
   past: Uint8Array,
   root: (v: number) => number,

@@ -34,7 +34,7 @@ import { Vector2 } from 'three'
 import { buildAdjacency } from '../../../src/core/geometry/adjacency'
 import { orthoBasis } from '../../../src/core/fit/linalg'
 import type { Vec3 } from '../../../src/core/types'
-import { round125 } from './reduce'
+import { round125 } from './round125'
 import { boundaryLoops, loopSize, type BoundaryLoop } from './boundary'
 import { compactEdit, type EditedMesh } from './edit'
 import { fillPlanarLoops, selfCrossing } from './planar'
@@ -160,6 +160,9 @@ export function fillHoles(
   const { loops } = boundaryLoops(indices, vertexCount)
   let holes = loops.filter((l) => loopSize(positions, l.vertices) < maxSize)
   if (holes.length === 0) throw new Error('No hole in the scan is smaller than that.')
+  // Before `at` narrows the holes to one: the others under the size are not
+  // past it.
+  const left = loops.length - holes.length
   if (at) {
     let best: BoundaryLoop | null = null
     let bestDistance = Infinity
@@ -210,7 +213,7 @@ export function fillHoles(
       triangles: added.length / 3,
       vertices: extra.length / 3,
       failed,
-      left: loops.length - holes.length,
+      left,
     },
   }
 }

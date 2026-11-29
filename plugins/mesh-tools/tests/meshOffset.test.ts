@@ -151,7 +151,7 @@ describe('Shrink / expand', () => {
       expect(hi[k]).toBeCloseTo(5.5, 4)
     }
     expect(signedVolume(out.positions, out.indices)).toBeCloseTo(11 ** 3, 2)
-    expect(shut(out)).toEqual({ open: 0, bad: 0 })
+    expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
     // The same vertices and triangles, each where it was moved to.
     expect(out.indices.length).toBe(g.indices.length)
     expect(Array.from(out.vertexMap)).toEqual(Array.from({ length: g.vertexCount }, (_, v) => v))
@@ -181,7 +181,7 @@ describe('Shrink / expand', () => {
     for (const d of [0.2, -0.2]) {
       const out = offsetMesh(g.positions, g.indices, g.vertexCount, { distance: d })
       expect(turnedOver(g, out)).toBe(0)
-      expect(shut(out)).toEqual({ open: 0, bad: 0 })
+      expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
       expect(signedVolume(out.positions, out.indices) / (10 + 2 * d) ** 3).toBeCloseTo(1, 2)
     }
   })
@@ -215,7 +215,7 @@ describe('Shrink / expand', () => {
       expect(lo[0]).toBeCloseTo(-5, 5)
       expect(hi[0]).toBeCloseTo(5, 5)
       expect(signedVolume(out.positions, out.indices)).toBeCloseTo(100 * (10 + d), 2)
-      expect(shut(out)).toEqual({ open: 0, bad: 0 })
+      expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
       // A push further than the side's triangles are tall still turns none
       // of them over: the band beside the rim is squeezed, not crossed.
       expect(turnedOver(g, out)).toBe(0)
@@ -231,7 +231,7 @@ describe('Shrink / expand', () => {
     const patch = pickVertices(g, (x, y, z) => z > 5 - 1e-6 && Math.abs(x) <= 2 + 1e-6 && Math.abs(y) <= 2 + 1e-6)
     for (const d of [0.3, -0.3]) {
       const out = offsetMesh(g.positions, g.indices, g.vertexCount, { distance: d, region: patch })
-      expect(shut(out)).toEqual({ open: 0, bad: 0 })
+      expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
       // A 4 × 4 mm patch, raised or sunk.
       expect(signedVolume(out.positions, out.indices)).toBeCloseTo(1000 + 16 * d, 2)
       expect(bounds(out).hi[2]).toBeCloseTo(Math.max(5, 5 + d), 4)
@@ -263,7 +263,7 @@ describe('Shell on an open surface: thickened into a solid', () => {
     const ways = { in: [-1, 0], out: [0, 1], both: [-0.5, 0.5] } as const
     for (const side of ['in', 'out', 'both'] as const) {
       const out = thickenMesh(s.positions, s.indices, s.vertexCount, 1, side)
-      expect(shut(out)).toEqual({ open: 0, bad: 0 })
+      expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
       expect(signedVolume(out.positions, out.indices)).toBeCloseTo(100, 3)
       const { lo, hi } = bounds(out)
       expect(lo[2]).toBeCloseTo(ways[side][0], 5)
@@ -293,7 +293,7 @@ describe('Shell on an open surface: thickened into a solid', () => {
     const cup = withoutTriangles(g.positions, g.indices, g.vertexCount, mask)
     const n = cup.positions.length / 3
     const out = thickenMesh(cup.positions, cup.indices, n, 0.5, 'in')
-    expect(shut(out)).toEqual({ open: 0, bad: 0 })
+    expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
     expect(signedVolume(out.positions, out.indices)).toBeCloseTo(1000 - 9 * 9 * 9.5, 2)
   })
 
@@ -317,7 +317,7 @@ describe('Shell on an open surface: thickened into a solid', () => {
     }
     const out = thickenMesh(cup.positions, cup.indices, n, 1, 'in', undefined, surface)
     expect(built).toBe(1)
-    expect(shut(out)).toEqual({ open: 0, bad: 0 })
+    expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
     expect(Math.abs(signedVolume(out.positions, out.indices) - (1000 - 8 * 8 * 9))).toBeLessThan(0.5)
     // The inner skin ends a millimetre in from every wall, its edges sharp —
     // the strips closed up into them, merged away rather than left as
@@ -350,7 +350,7 @@ describe('a scan thickened, then expanded', () => {
     expect(folds({ positions: scan.positions, indices: scan.indices })).toBe(0)
     const scanSurface = new NominalSurface(scan.positions, scan.indices)
     const thick = thickenMesh(scan.positions, scan.indices, scan.vertexCount, 2, 'in', undefined, () => scanSurface)
-    expect(shut(thick)).toEqual({ open: 0, bad: 0 })
+    expect(shut(thick)).toEqual({ open: 0, bad: 0, misWound: 0 })
     const back = { positions: thick.positions, indices: thick.indices.subarray(scan.indices.length, thick.indices.length - thick.report.rimEdges * 6) }
     const triangles = back.indices.length / 3
     // A triangle turned over is a speck in the shading, and its corners a
@@ -362,7 +362,7 @@ describe('a scan thickened, then expanded', () => {
     const n = thick.positions.length / 3
     const thickSurface = new NominalSurface(thick.positions, thick.indices)
     const grown = offsetMesh(thick.positions, thick.indices, n, { distance: 0.5 }, undefined, () => thickSurface)
-    expect(shut(grown)).toEqual({ open: 0, bad: 0 })
+    expect(shut(grown)).toEqual({ open: 0, bad: 0, misWound: 0 })
     const hit = emptyHit()
     let least = Infinity
     for (let v = 0; v < n; v++) {
@@ -387,7 +387,7 @@ describe('Shell on a closed part: hollowed', () => {
     const b = ball(4, 10)
     const surface = new NominalSurface(b.positions, b.indices)
     const out = hollowMesh(b.positions, b.indices, b.vertexCount, 2, surface, simplifier)
-    expect(shut(out)).toEqual({ open: 0, bad: 0 })
+    expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
     expect(out.report.cavities).toBe(1)
     const cavity = (4 / 3) * Math.PI * 8 ** 3
     expect(out.report.removed / cavity).toBeCloseTo(1, 1)
@@ -411,7 +411,7 @@ describe('Shell on a closed part: hollowed', () => {
     const g = box(20, 8)
     const surface = new NominalSurface(g.positions, g.indices)
     const out = hollowMesh(g.positions, g.indices, g.vertexCount, 2, surface, null)
-    expect(shut(out)).toEqual({ open: 0, bad: 0 })
+    expect(shut(out)).toEqual({ open: 0, bad: 0, misWound: 0 })
     expect(out.report.cavities).toBe(1)
     expect(Math.abs(out.report.removed / 16 ** 3 - 1)).toBeLessThan(0.03)
     const inner = { positions: out.positions, indices: out.indices.subarray(g.indices.length) }
@@ -429,5 +429,15 @@ describe('Shell on a closed part: hollowed', () => {
     expect(() => hollowMesh(g.positions, g.indices, g.vertexCount, 2, surface, null)).toThrow(/Nothing to hollow/)
     const s = sheet()
     expect(() => hollowMesh(s.positions, s.indices, s.vertexCount, 1, new NominalSurface(s.positions, s.indices), null)).toThrow(/not closed/)
+  })
+
+  it('refuses a box with one triangle turned over, and says to flip it rather than fill a hole', () => {
+    const g = box(20, 8)
+    const indices = g.indices.slice()
+    ;[indices[1], indices[2]] = [indices[2], indices[1]]
+    expect(shut({ positions: g.positions, indices })).toEqual({ open: 0, bad: 3, misWound: 3 })
+    expect(() => hollowMesh(g.positions, indices, g.vertexCount, 2, new NominalSurface(g.positions, indices), null)).toThrow(
+      /3 edges walked the same way by two triangles\. .*Flip normals/,
+    )
   })
 })

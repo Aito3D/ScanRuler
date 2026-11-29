@@ -44,11 +44,25 @@ export function fillPlanarLoops(
 
   // How many loops each lies inside, and the smallest of them — the face it
   // is a hole in, when it lies an odd number deep.
+  // A point off a loop's bounds is not inside it: checked first, as a cut
+  // across a scan can leave hundreds of loops, and the full test is a walk
+  // round each. Off below or on and over the top no edge is crossed, so the
+  // answer is the same; off to the right lies past every crossing.
+  const bounds = flat.map((pts) => {
+    let minY = Infinity, maxY = -Infinity, maxX = -Infinity
+    for (const q of pts) {
+      if (q.y < minY) minY = q.y
+      if (q.y > maxY) maxY = q.y
+      if (q.x > maxX) maxX = q.x
+    }
+    return { minY, maxY, maxX }
+  })
+  const off = (p: Vector2, j: number) => p.y < bounds[j].minY || p.y >= bounds[j].maxY || p.x > bounds[j].maxX
   const depth = flat.map(() => 0)
   const parent = flat.map(() => -1)
   for (let i = 0; i < flat.length; i++) {
     for (let j = 0; j < flat.length; j++) {
-      if (i === j || areas[j] <= areas[i] || !inside(flat[i][0], flat[j])) continue
+      if (i === j || areas[j] <= areas[i] || off(flat[i][0], j) || !inside(flat[i][0], flat[j])) continue
       depth[i]++
       if (parent[i] < 0 || areas[j] < areas[parent[i]]) parent[i] = j
     }

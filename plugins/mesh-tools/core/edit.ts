@@ -120,19 +120,21 @@ export interface CopyDeviationStats {
 }
 
 export function summarizeCopyDeviation(values: Float32Array): CopyDeviationStats {
-  const abs: number[] = []
+  // A float's size is a float too, so the percentile is the same as it was
+  // in doubles — with no array grown a value at a time.
+  const abs = new Float32Array(values.length)
+  let measured = 0
   let sq = 0
   let maxAbs = 0
   for (let i = 0; i < values.length; i++) {
     const v = values[i]
     if (!Number.isFinite(v)) continue
     const a = Math.abs(v)
-    abs.push(a)
+    abs[measured++] = a
     sq += a * a
     if (a > maxAbs) maxAbs = a
   }
-  const measured = abs.length
-  const sorted = Float64Array.from(abs).sort()
+  const sorted = abs.subarray(0, measured).sort()
   const p99 = measured ? sorted[Math.min(measured - 1, Math.floor(measured * 0.99))] : 0
   return {
     range: round125(Math.max(p99, 0.001)),

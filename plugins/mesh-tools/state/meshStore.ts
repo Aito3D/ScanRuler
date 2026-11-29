@@ -22,7 +22,7 @@ import { defaultHoleSize, type FillMode, type HoleSurvey } from '../core/fillHol
 import { defaultSmoothLimit, defaultSmoothSize } from '../core/smooth'
 import { densifyEdgeFor } from '../../../src/core/geometry/scanQa'
 import type { CopyDeviationStats } from '../core/edit'
-import type { BooleanOp } from '../core/boolean'
+import type { BooleanOp, Closedness } from '../core/boolean'
 import { defaultWallThickness } from '../core/hollow'
 import type { ThickenSide } from '../core/offset'
 import { DEFAULT_BREAK_DEPTH, type BreakReport } from '../core/breakSurface'
@@ -427,7 +427,7 @@ interface MeshState {
   boolSolids: string[]
   /** The mesh the tool works on, closed or not — null while being looked
    *  at. A boolean needs it closed. */
-  boolClosed: { open: number; bad: number } | null
+  boolClosed: Closedness | null
 
   // ---- Trim to scan -------------------------------------------------------------
   /** The body to cut, by its key among the solids on offer — null for none
@@ -575,7 +575,7 @@ interface MeshState {
   /** Put a solid in hand, or take it out again if it is. */
   toggleBoolSolid: (key: string) => void
   setBoolSolids: (keys: string[]) => void
-  setBoolClosed: (closed: { open: number; bad: number } | null) => void
+  setBoolClosed: (closed: Closedness | null) => void
   setTrimSolid: (key: string | null) => void
   /** A click on a body: it is put in hand, or put down if it is the one in
    *  hand. */

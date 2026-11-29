@@ -11,7 +11,8 @@
 // scan is often several real pieces — the two balls of a ball bar and the rod
 // between them — and a size in millimetres says which are specks.
 
-import { round125 } from './reduce'
+import { round125 } from './round125'
+import { compactEdit } from './edit'
 import { vertexComponents } from '../../../src/core/geometry/unionFind'
 
 export interface PieceSurvey {
@@ -138,33 +139,16 @@ export function withoutTriangles(
   vertexCount: number,
   drop: Uint8Array,
 ): { positions: Float32Array; indices: Uint32Array; vertexMap: Int32Array } {
-  // Every vertex a kept triangle uses marked with 0, then numbered in order.
-  const vertexMap = new Int32Array(vertexCount).fill(-1)
   let kept = 0
-  for (let t = 0; t < drop.length; t++) {
-    if (drop[t]) continue
-    kept++
-    for (let k = 0; k < 3; k++) vertexMap[indices[t * 3 + k]] = 0
-  }
-  let n = 0
-  for (let v = 0; v < vertexCount; v++) if (vertexMap[v] === 0) vertexMap[v] = n++
-  const outPositions = new Float32Array(n * 3)
-  for (let v = 0; v < vertexCount; v++) {
-    const w = vertexMap[v]
-    if (w < 0) continue
-    outPositions[w * 3] = positions[v * 3]
-    outPositions[w * 3 + 1] = positions[v * 3 + 1]
-    outPositions[w * 3 + 2] = positions[v * 3 + 2]
-  }
-  const outIndices = new Uint32Array(kept * 3)
+  for (let t = 0; t < drop.length; t++) if (!drop[t]) kept++
+  const keptIndices = new Uint32Array(kept * 3)
   let o = 0
   for (let t = 0; t < drop.length; t++) {
     if (drop[t]) continue
-    outIndices[o++] = vertexMap[indices[t * 3]]
-    outIndices[o++] = vertexMap[indices[t * 3 + 1]]
-    outIndices[o++] = vertexMap[indices[t * 3 + 2]]
+    keptIndices[o++] = indices[t * 3]
+    keptIndices[o++] = indices[t * 3 + 1]
+    keptIndices[o++] = indices[t * 3 + 2]
   }
-  return { positions: outPositions, indices: outIndices, vertexMap }
+  return compactEdit(positions, keptIndices, vertexCount)
 }
 
-export { remapVertices } from '../../../src/core/geometry/remap'

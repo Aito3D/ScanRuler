@@ -148,6 +148,9 @@ export function createMeshToolsSession({
   // was made of, whose vertices it keeps none of.
   const wrapped: { current: { positions: Float32Array; indices: Uint32Array; from: number } | null } = { current: null }
   const wrapClient = new WrapClient()
+  // Cancel while the triangles are still on their way has no wrap to stop
+  // yet: the wrap reads this once they come.
+  let wrapCancelAsked = false
 
   const tools = () => meshToolsOf(clientRef.current!)
 
@@ -231,8 +234,10 @@ export function createMeshToolsSession({
     // volume before, measured there while the wrap is worked out in its own.
     const triangles = client.triangles()
     const before = client.describe().catch(() => null)
+    wrapCancelAsked = false
     try {
       const { positions, indices } = await triangles
+      if (wrapCancelAsked) throw new WrapCancelled()
       const from = positions.length / 3
       const result = await wrapClient.run(positions, indices, settings, (text) => {
         useMeshTools.getState().wrapProgress(text)
@@ -263,7 +268,9 @@ export function createMeshToolsSession({
 
   /** Stop the wrap being worked out; the one on hand, if any, stays. */
   const cancelWrap = () => {
-    if (useMeshTools.getState().wrapStatus === 'running') wrapClient.cancel()
+    if (useMeshTools.getState().wrapStatus !== 'running') return
+    wrapCancelAsked = true
+    wrapClient.cancel()
   }
 
   /** Put the wrap on hand away: the mesh it was made of is shown again. */

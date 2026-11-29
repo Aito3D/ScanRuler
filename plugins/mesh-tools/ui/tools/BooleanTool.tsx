@@ -6,9 +6,8 @@ import { useSolids } from '../../../../src/app/solids'
 import { useStore } from '../../../../src/state/store'
 import { InfoDot } from '../../../../src/ui/InfoDot'
 import { booleanSolids, elementSolidsKey } from '../../app/booleanSolids'
-import type { BooleanOp } from '../../core/boolean'
+import { whyNotClosed, type BooleanOp } from '../../core/boolean'
 import { useMeshTools } from '../../state/meshStore'
-import { count } from '../meshFormat'
 
 const BOOLEAN_OPS: { id: BooleanOp; label: string; title: string }[] = [
   { id: 'subtract', label: 'Subtract', title: 'Take the solid out of the mesh — a bore cut out with the cylinder modelled in it' },
@@ -30,8 +29,8 @@ export function BooleanTool({ ready, busy, onBoolean }: { ready: boolean; busy: 
   useStore((s) => elementSolidsKey(s.elements))
   const solids = booleanSolids(bySource)
   const inHand = solids.filter((x) => chosen.includes(x.key)).length
-  const open = closed !== null && (closed.open > 0 || closed.bad > 0)
-  const edges = (n: number, what: string) => `${count(n)} ${what}${n === 1 ? '' : 's'}`
+  const why = closed && whyNotClosed(closed, 'Fill holes', 'Flip normals')
+  const open = why !== null
 
   return (
     <div className="group" data-test="boolean-tool">
@@ -139,7 +138,7 @@ export function BooleanTool({ ready, busy, onBoolean }: { ready: boolean; busy: 
           {closed === null
             ? 'Looking at whether the mesh is closed…'
             : open
-              ? `⚠ The mesh is not closed — ${[closed.open > 0 ? edges(closed.open, 'open edge') : '', closed.bad > 0 ? edges(closed.bad, 'edge') + ' shared by more than two triangles' : ''].filter(Boolean).join(' and ')}. A boolean needs a closed mesh: close it with Fill holes first.`
+              ? `⚠ The mesh is not closed — ${why!.what}. A boolean needs a closed mesh: ${why!.fix}`
               : 'The mesh is closed.'}
         </p>
       )}

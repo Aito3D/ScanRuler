@@ -292,6 +292,8 @@ describe('filling holes', () => {
     const c = before.marks.centres
     const filled = fillHoles(g.positions, g.indices, g.vertexCount, 5, 'flat', undefined, [c[0], c[1], c[2]])
     expect(filled.report.filled).toBe(1)
+    // The other hole is under the size, so not one of those left open past it.
+    expect(filled.report.left).toBe(0)
     const after = surveyHoles(filled.positions, filled.indices, filled.positions.length / 3, 5)
     expect(after.survey.holes).toBe(1)
     // The one left is the other one.

@@ -534,7 +534,7 @@ export function useMeshWorkspace(session: MeshToolsSession) {
     const current = () => !stale && scanVersion === client.scanVersion && editedVersion === client.editedVersion
     const timer = setTimeout(() => {
       client
-        .stretchPreview(settings)
+        .latestStretchPreview(settings)
         .then((p) => {
           if (!current()) return
           meshSceneOf(scene).setStretchPreview(p, { origin: settings.origin, dir: settings.dir, at: p.report.at, amount: settings.amount })

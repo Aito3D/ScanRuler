@@ -40,7 +40,6 @@ import type { FieldScale } from '../../../src/core/field/colormap'
 import { compactEdit } from './edit'
 import { round125 } from './round125'
 
-export { round125 }
 
 /** What the reduction is asked for. */
 export interface ReduceSettings {

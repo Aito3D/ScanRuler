@@ -82,13 +82,14 @@ function offer(...solids: { key: string; name: string; soup: Float32Array }[]) {
 }
 
 let headless: Headless
+let session: ReturnType<typeof createMeshToolsSession>
 const stops: (() => void)[] = []
 
 beforeAll(async () => {
   plugin.install?.()
   headless = await startHeadless()
   const s = headless.session
-  const session = createMeshToolsSession({
+  session = createMeshToolsSession({
     clientRef: s.clientRef,
     sceneRef: { current: null },
     sources: s.sources,
@@ -569,6 +570,19 @@ describe('a wrap', () => {
     expect(once.edit).toMatchObject({ kind: 'wrap', grow: 0.5 })
     expect(once.mesh).toMatchObject({ working: 'edited copy', open: 0, bad: 0 })
     expect(once.mesh.volume!).toBeGreaterThan(made.wrap.volume)
+  }, 120_000)
+
+  it('stops a wrap cancelled while its triangles are still on the way', async () => {
+    await open('box.stl', cuboid([-10, -10, -10], [10, 10, 10], 2))
+    useMeshTools.getState().dropWrap()
+    // Cancel before the mesh worker has answered: no wrap is running yet.
+    const wrapping = session.wrap()
+    session.cancelWrap()
+    expect(await wrapping).toBeNull()
+    expect(useMeshTools.getState()).toMatchObject({ wrapStatus: 'idle', wrapMade: null, wrapMessage: null })
+    // The next wrap is not cancelled by it.
+    expect((await session.wrap())?.shells).toBe(1)
+    useMeshTools.getState().dropWrap()
   }, 120_000)
 
   it('refuses an open sheet unless grown, and grow past the gap, leaving no step', async () => {

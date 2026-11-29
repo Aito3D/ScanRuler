@@ -29,9 +29,10 @@
 
 import type { MeshoptSimplifier as Simplifier } from 'meshoptimizer/simplifier'
 import { emptyHit, type ClosestHit } from '../../../src/core/deviation/surface'
-import { closedness } from './boolean'
+import { closedness, whyNotClosed } from './boolean'
 import { compactEdit, type EditedMesh } from './edit'
-import { compactMesh, round125 } from './reduce'
+import { compactMesh } from './reduce'
+import { round125 } from './round125'
 import { distanceTransform, FAR, JITTER } from './distanceGrid'
 import { dropSpecks, marchTetrahedra } from './marching'
 
@@ -91,10 +92,12 @@ export function hollowMesh(
 ): EditedMesh & { report: HollowReport } {
   if (!(thickness > 0) || !Number.isFinite(thickness)) throw new Error('The wall thickness must be more than zero.')
   const shut = closedness(indices, vertexCount)
-  if (shut.open > 0) {
-    throw new Error(
-      `The mesh is not closed — ${shut.open.toLocaleString('en-US')} open edge${shut.open === 1 ? '' : 's'}. Hollowing needs a closed part: close it with Fill holes first.`,
-    )
+  // Edges shared by more than two triangles are let through, as before: the
+  // inside is read by which way the surface faces. Turned-over triangles
+  // are not — the volume and the inside would be read wrong.
+  if (shut.open > 0 || shut.misWound > 0) {
+    const why = whyNotClosed({ ...shut, bad: shut.misWound }, 'Fill holes', 'Flip normals')!
+    throw new Error(`The mesh is not closed — ${why.what}. Hollowing needs a closed part: ${why.fix}`)
   }
   const triangles = indices.length / 3
   const volumeBefore = signedVolume(positions, indices)

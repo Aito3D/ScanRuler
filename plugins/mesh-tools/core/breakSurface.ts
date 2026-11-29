@@ -32,7 +32,7 @@ import { emptyHit } from '../../../src/core/deviation/surface'
 import { clipCrossed, compactEdit, composeVertexMaps, edgeCrossings } from './edit'
 import type { DistanceSurface } from './hollow'
 import { surveyPieces, withoutTriangles } from './pieces'
-import { round125 } from './reduce'
+import { round125 } from './round125'
 import { meanEdgeLength } from './smooth'
 import { triangleAreaSum } from '../../../src/core/geometry/centroid'
 

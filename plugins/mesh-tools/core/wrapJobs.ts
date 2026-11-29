@@ -87,7 +87,7 @@ export type WrapJobResult =
   | { kind: 'r'; indices: Uint32Array }
 
 /** The buffers a job's arrays live in, to transfer it. */
-export function jobBuffers(job: WrapJob): ArrayBuffer[] {
+function jobBuffers(job: WrapJob): ArrayBuffer[] {
   switch (job.kind) {
     case 'a':
       return [job.tri.buffer as ArrayBuffer]
@@ -131,7 +131,7 @@ const scratchFor = (plan: WrapPlan): TileScratch => {
 
 /** Which of a tile's core points are outside, from its runs and which of
  *  its pieces are. */
-export function coreOutside(runs: TileRuns, outside: Uint8Array, out: Uint8Array): Uint8Array {
+function coreOutside(runs: TileRuns, outside: Uint8Array, out: Uint8Array): Uint8Array {
   const T = TILE
   out.fill(0)
   for (let L = 0; L < T * T; L++) {
@@ -236,7 +236,7 @@ const NO_ATTRIBUTES = new Float32Array(0)
 /** `indices` reduced as far as `tolerance` lets them go, `lock`ed vertices
  *  held: the simplifier called again on its own result while that still
  *  shrinks by more than a few percent. */
-export function simplifyFully(simplifier: typeof Simplifier, indices: Uint32Array, positions: Float32Array, lock: Uint8Array, tolerance: number): Uint32Array {
+function simplifyFully(simplifier: typeof Simplifier, indices: Uint32Array, positions: Float32Array, lock: Uint8Array, tolerance: number): Uint32Array {
   let current = indices
   for (let call = 0; call < 8; call++) {
     const [reduced] = simplifier.simplifyWithAttributes(current, positions, 3, NO_ATTRIBUTES, 0, [], lock, 0, tolerance, ['ErrorAbsolute'])

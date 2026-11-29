@@ -72,7 +72,7 @@ function areaPastBreak(positions: ArrayLike<number>, indices: ArrayLike<number>)
  *  V − E + F = 2. */
 function expectClosedBall(piece: TrimmedPiece) {
   const count = piece.positions.length / 3
-  expect(closedness(piece.indices, count)).toEqual({ open: 0, bad: 0 })
+  expect(closedness(piece.indices, count)).toEqual({ open: 0, bad: 0, misWound: 0 })
   expect(count - piece.indices.length / 6).toBe(2)
 }
 
@@ -86,8 +86,8 @@ function boxBody(shift = 0) {
 describe('the broken ring', () => {
   it('is a closed scan with a rough break, and a closed body oversize all round', () => {
     const { scan, body } = ring
-    expect(closedness(scan.indices, scan.vertexCount)).toEqual({ open: 0, bad: 0 })
-    expect(closedness(body.indices, body.vertexCount)).toEqual({ open: 0, bad: 0 })
+    expect(closedness(scan.indices, scan.vertexCount)).toEqual({ open: 0, bad: 0, misWound: 0 })
+    expect(closedness(body.indices, body.vertexCount)).toEqual({ open: 0, bad: 0, misWound: 0 })
     // The ring's outside, where the body covers it, is the oversize inside
     // the body — 0.19 mm at the median, 0.26 at the most: shallower than the
     // depth, so it never counts as break.

@@ -25,7 +25,7 @@ import type { BuiltFile } from '../../../src/app/exports'
 import { meshToolsOf } from '../core/meshClient'
 import { cutPlaneOf } from '../core/cutPlane'
 import { summarizeCopyDeviation } from '../core/edit'
-import type { BooleanOp } from '../core/boolean'
+import { whyNotClosed, type BooleanOp } from '../core/boolean'
 import type { FillMode } from '../core/fillHoles'
 import type { ThickenSide } from '../core/offset'
 import type { WrapEdges } from '../core/wrap'
@@ -704,12 +704,8 @@ const boolean: Command<{ op: BooleanOp; solids: string[] }> = {
     requireScan()
     const keys = [...new Set(solids.map((s) => solidNamed(s).key))]
     const closed = await client().closedness()
-    if (closed.open > 0 || closed.bad > 0) {
-      throw new CommandError(
-        'invalid_state',
-        `The mesh is not closed — ${closed.open} open edges, ${closed.bad} shared by more than two triangles. A boolean needs it closed: close it with mesh.fill_holes first.`,
-      )
-    }
+    const why = whyNotClosed(closed, 'mesh.fill_holes', 'mesh.flip_normals')
+    if (why) throw new CommandError('invalid_state', `The mesh is not closed — ${why.what}. A boolean needs it closed: ${why.fix}`)
     const names = keys.map((k) => booleanSolids().find((s) => s.key === k)!.name).join(', ')
     return editAnswer(
       await step(`${op} ${names}`, 'The boolean', async () => {

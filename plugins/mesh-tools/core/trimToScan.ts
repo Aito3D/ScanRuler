@@ -42,7 +42,7 @@
 
 import type { Manifold, ManifoldToplevel, Mesh } from 'manifold-3d'
 import { NominalSurface, emptyHit } from '../../../src/core/deviation/surface'
-import type { Triangles } from './boolean'
+import { mergeRoots, type Triangles } from './boolean'
 import type { DistanceSurface } from './hollow'
 import { defaultBreakSpeck, findBreak, type BreakReport } from './breakSurface'
 import { extendRim, type ExtendReport } from './extendRim'
@@ -392,19 +392,12 @@ function weldedWithMating(mesh: Mesh) {
   const props = mesh.vertProperties
   const tri = mesh.triVerts
   const count = props.length / np
-  const rep = new Int32Array(count)
-  for (let v = 0; v < count; v++) rep[v] = v
-  for (let i = 0; i < mesh.mergeFromVert.length; i++) rep[mesh.mergeFromVert[i]] = mesh.mergeToVert[i]
+  const root = mergeRoots(mesh)
   const number = new Int32Array(count).fill(-1)
   const pos: number[] = []
-  const root = (v: number) => {
-    let r = v
-    while (rep[r] !== r) r = rep[r]
-    return r
-  }
   const indices = new Uint32Array(tri.length)
   for (let i = 0; i < tri.length; i++) {
-    const r = root(tri[i])
+    const r = root[tri[i]]
     if (number[r] < 0) {
       number[r] = pos.length / 3
       pos.push(props[r * np], props[r * np + 1], props[r * np + 2])

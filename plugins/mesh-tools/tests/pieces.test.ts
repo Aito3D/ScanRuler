@@ -5,10 +5,10 @@ import { parsePLY } from '../../../src/core/parsers/ply'
 import {
   defaultMinPiece,
   maskedTriangles,
-  remapVertices,
   surveyPieces,
   withoutTriangles,
 } from '../core/pieces'
+import { remapVertices } from '../../../src/core/geometry/remap'
 import { buildBinaryPly } from '../core/plyWriter'
 import type { MeshGraph } from '../../../src/core/types'
 import { boxMesh } from '../../../tests/helpers'

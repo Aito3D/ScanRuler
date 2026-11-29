@@ -63,7 +63,7 @@ describe('a boolean of the scan and a solid', () => {
     // In through the top at z = 10, down to z = −5.
     const out = booleanMesh(wasm, g, [cylinder(3, -5, 15)], 'subtract')
     const n = out.positions.length / 3
-    expect(closedness(out.indices, n)).toEqual({ open: 0, bad: 0 })
+    expect(closedness(out.indices, n)).toEqual({ open: 0, bad: 0, misWound: 0 })
     const c = meshCentroid(out.positions, out.indices)
     expect(c.closed).toBe(true)
     expect(c.volumeMm3).toBeCloseTo(8000 - ngon(3) * 15, 2)
@@ -92,7 +92,7 @@ describe('a boolean of the scan and a solid', () => {
     const g = block()
     const boss = booleanMesh(wasm, g, [cylinder(3, 5, 15)], 'add')
     expect(meshCentroid(boss.positions, boss.indices).volumeMm3).toBeCloseTo(8000 + ngon(3) * 5, 2)
-    expect(closedness(boss.indices, boss.positions.length / 3)).toEqual({ open: 0, bad: 0 })
+    expect(closedness(boss.indices, boss.positions.length / 3)).toEqual({ open: 0, bad: 0, misWound: 0 })
     const common = booleanMesh(wasm, g, [cylinder(3, 5, 15)], 'intersect')
     expect(meshCentroid(common.positions, common.indices).volumeMm3).toBeCloseTo(ngon(3) * 5, 2)
   })
@@ -113,7 +113,7 @@ describe('a boolean of the scan and several solids', () => {
   it('takes two bores out in one edit, and a solid given twice once', () => {
     const g = block()
     const two = booleanMesh(wasm, g, [cylinder(2, -5, 15, -5), cylinder(2, -5, 15, 5)], 'subtract')
-    expect(closedness(two.indices, two.positions.length / 3)).toEqual({ open: 0, bad: 0 })
+    expect(closedness(two.indices, two.positions.length / 3)).toEqual({ open: 0, bad: 0, misWound: 0 })
     expect(meshCentroid(two.positions, two.indices).volumeMm3).toBeCloseTo(8000 - 2 * ngon(2) * 15, 2)
     // As one: their union, so the same solid twice takes what it takes once.
     const once = booleanMesh(wasm, g, [cylinder(3, -5, 15)], 'subtract')
@@ -137,5 +137,30 @@ describe('a boolean of the scan and several solids', () => {
     expect(() => booleanMesh(wasm, g, [named('Boss', cylinder(2, 5, 15, -5)), named('Plug', cylinder(2, -5, 5, 5))], 'add')).toThrow(/^Plug lies wholly inside the mesh — there is nothing to add/)
     // A solid with no name is the solid.
     expect(() => booleanMesh(wasm, g, [cylinder(2, 20, 30)], 'subtract')).toThrow(/^The solid does not reach/)
+  })
+})
+
+describe('how far a mesh is from closed', () => {
+  // A tetrahedron, every face wound outward.
+  const tet = () => new Uint32Array([0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2])
+
+  it('counts a closed tetrahedron closed, and one face taken away as three open edges', () => {
+    expect(closedness(tet(), 4)).toEqual({ open: 0, bad: 0, misWound: 0 })
+    expect(closedness(tet().subarray(3), 4)).toEqual({ open: 3, bad: 0, misWound: 0 })
+  })
+
+  it('counts a face turned over as three mis-wound edges, not six open ones, and says to flip it', () => {
+    const t = tet()
+    ;[t[1], t[2]] = [t[2], t[1]]
+    expect(closedness(t, 4)).toEqual({ open: 0, bad: 3, misWound: 3 })
+    const positions = new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10])
+    expect(() => booleanMesh(wasm, { positions, indices: t, vertexCount: 4 }, [cylinder(1, -1, 1)], 'subtract')).toThrow(
+      'The mesh is not closed — 3 edges walked the same way by two triangles. A boolean needs a closed mesh: some triangles face the wrong way — turn them over with Flip normals first.',
+    )
+  })
+
+  it('counts an edge three triangles walk the same way as one bad edge, not mis-wound', () => {
+    // Three fans sharing the edge 0→1, each walking it the same way.
+    expect(closedness(new Uint32Array([0, 1, 2, 0, 1, 3, 0, 1, 4]), 5)).toEqual({ open: 6, bad: 1, misWound: 0 })
   })
 })

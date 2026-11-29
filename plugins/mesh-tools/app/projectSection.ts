@@ -229,7 +229,7 @@ function validateMeshPart(raw: unknown): MeshPart {
       else if (edit.kind === 'delete') fields(edit, 'triangles', 'number', where)
       else if (edit.kind === 'flip') {
         fields(edit, 'triangles', 'number', where)
-        if (edit.region !== undefined && typeof edit.region !== 'number') invalid(`${where}.region`)
+        if (edit.region !== undefined && !Number.isFinite(edit.region)) invalid(`${where}.region`)
       } else if (edit.kind === 'cut') {
         fields(edit, 'plane', 'string', where)
         fields(edit, 'removed capped open', 'number', where)
@@ -246,7 +246,7 @@ function validateMeshPart(raw: unknown): MeshPart {
         if (edit.mode !== 'curved' && edit.mode !== 'flat') invalid(`${where}.mode`)
       } else if (edit.kind === 'smooth') {
         fields(edit, 'size limit maxMove', 'number', where)
-        if (edit.region !== undefined && typeof edit.region !== 'number') invalid(`${where}.region`)
+        if (edit.region !== undefined && !Number.isFinite(edit.region)) invalid(`${where}.region`)
       } else if (edit.kind === 'densify') {
         fields(edit, 'maxEdge added triangles', 'number', where)
       } else if (edit.kind === 'boolean') {
@@ -255,7 +255,7 @@ function validateMeshPart(raw: unknown): MeshPart {
         if (!BOOLEAN_OPS.includes(edit.op as string)) invalid(`${where}.op`)
       } else if (edit.kind === 'offset') {
         fields(edit, 'distance maxMove', 'number', where)
-        if (edit.region !== undefined && typeof edit.region !== 'number') invalid(`${where}.region`)
+        if (edit.region !== undefined && !Number.isFinite(edit.region)) invalid(`${where}.region`)
       } else if (edit.kind === 'reduce') {
         fields(edit, 'tolerance p999 triangles', 'number', where)
         fields(edit, 'held', 'boolean', where)
@@ -267,7 +267,7 @@ function validateMeshPart(raw: unknown): MeshPart {
         if (edit.mode !== 'hollow' && edit.mode !== 'thicken') invalid(`${where}.mode`)
         if (edit.side !== undefined && !SIDES.includes(edit.side as string)) invalid(`${where}.side`)
         for (const key of ['cavities', 'volume'] as const) {
-          if (edit[key] !== undefined && typeof edit[key] !== 'number') invalid(`${where}.${key}`)
+          if (edit[key] !== undefined && !Number.isFinite(edit[key])) invalid(`${where}.${key}`)
         }
       } else invalid(`${where}.kind`)
     }

@@ -14,6 +14,14 @@ import type { ReduceSettings } from './reduce'
 import type { StretchSettings } from './stretch'
 import type { TrimSettings } from './trimToScan'
 
+/** What a panel preview rejects with when a newer one took its place
+ *  before it was sent. */
+export class PreviewSuperseded extends Error {
+  constructor() {
+    super('A newer preview took its place.')
+  }
+}
+
 class MeshToolsClient {
   /** Bumped whenever the edited copy is put in place or taken away. A copy
    *  also goes with the scan it was made of, which scanVersion says. */
@@ -64,6 +72,30 @@ class MeshToolsClient {
    *  Nothing changes. */
   stretchPreview(settings: StretchSettings) {
     return this.call('stretch-preview', { settings })
+  }
+
+  private panelStretch: { generation: number; running: Promise<unknown> | null } = { generation: 0, running: null }
+
+  /** The panel's preview, which follows a hand on the amount: one at a time
+   *  in the worker, and one asked for while another runs waits for it and
+   *  is dropped — rejecting with PreviewSuperseded — when a newer one comes
+   *  meanwhile. The worker holds every request back behind the one it is
+   *  on, so it cannot see the newer ones queued; the dropping is done here,
+   *  before they are sent. */
+  async latestStretchPreview(settings: StretchSettings) {
+    const panel = this.panelStretch
+    const generation = ++panel.generation
+    while (panel.running) {
+      await panel.running.catch(() => undefined)
+      if (generation !== panel.generation) throw new PreviewSuperseded()
+    }
+    const running = this.stretchPreview(settings)
+    panel.running = running
+    try {
+      return await running
+    } finally {
+      if (panel.running === running) panel.running = null
+    }
   }
 
   /** How far it is from closed — open edges, and edges more than two

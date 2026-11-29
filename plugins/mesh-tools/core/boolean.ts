@@ -59,6 +59,10 @@ export interface BooleanTool extends Triangles {
 export interface Closedness {
   open: number
   bad: number
+  /** Of the bad edges, those two triangles walk the same way and none walks
+   *  back: a triangle turned over, which Flip normals mends and Fill holes
+   *  cannot — it has no hole to fill. */
+  misWound: number
 }
 
 /** Count the edges that keep a mesh from being closed. Each is counted
@@ -68,19 +72,51 @@ export function closedness(indices: Uint32Array, vertexCount: number): Closednes
   const { offsets, to } = he
   let open = 0
   let bad = 0
+  let misWound = 0
   for (let a = 0; a < vertexCount; a++) {
     for (let h = offsets[a]; h < offsets[a + 1]; h++) {
       const b = to[h]
       let same = 0
-      for (let k = offsets[a]; k < offsets[a + 1]; k++) if (to[k] === b) same++
+      let first = h
+      for (let k = offsets[a]; k < offsets[a + 1]; k++) {
+        if (to[k] !== b) continue
+        same++
+        if (k < first) first = k
+      }
       let back = 0
       for (let k = offsets[b]; k < offsets[b + 1]; k++) if (to[k] === a) back++
-      if (back === 0) open++
+      if (back === 0) {
+        if (same === 1) open++
+        // Nothing walks it back, so it is counted from its first half-edge
+        // here rather than from the smaller end.
+        else if (h === first) {
+          bad++
+          if (same === 2) misWound++
+        }
+      }
       // Counted from the smaller end only, so an edge is one count.
       else if ((same > 1 || back > 1) && a < b) bad++
     }
   }
-  return { open, bad }
+  return { open, bad, misWound }
+}
+
+/** Manifold hands a vertex back once per side where the properties part
+ *  ways along a crossing or a run; the merge vectors say which are one
+ *  point. Each vertex's number here is the one it is merged into. */
+export function mergeRoots(mesh: Mesh): Int32Array {
+  const count = mesh.vertProperties.length / mesh.numProp
+  const rep = new Int32Array(count)
+  for (let v = 0; v < count; v++) rep[v] = v
+  const from = mesh.mergeFromVert
+  const toVert = mesh.mergeToVert
+  for (let i = 0; i < from.length; i++) rep[from[i]] = toVert[i]
+  for (let v = 0; v < count; v++) {
+    let r = rep[v]
+    while (rep[r] !== r) r = rep[r]
+    rep[v] = r
+  }
+  return rep
 }
 
 /** Two halves of a vertex number, each exact in a float — a scan of more
@@ -138,12 +174,28 @@ function areaByOriginal(mesh: Mesh): Map<number, number> {
  *  part in ten thousand off at the most. */
 const SHARE_NONE = 1e-4
 
-function describeOpen(c: Closedness, what: string, fix: string): string | null {
+/** What keeps a mesh from closing, in words — "3 open edges and 2 edges
+ *  walked the same way by two triangles" — and the fix: Flip normals when
+ *  only turned-over triangles do, as Fill holes finds no hole there; Fill
+ *  holes otherwise. Null when it is closed. */
+export function whyNotClosed(c: Closedness, fillHoles: string, flipNormals: string): { what: string; fix: string } | null {
   if (c.open === 0 && c.bad === 0) return null
+  const edges = (n: number, what: string) => `${n.toLocaleString('en-US')} ${what}${n === 1 ? '' : 's'}`
   const parts: string[] = []
-  if (c.open > 0) parts.push(`${c.open.toLocaleString('en-US')} open edge${c.open === 1 ? '' : 's'}`)
-  if (c.bad > 0) parts.push(`${c.bad.toLocaleString('en-US')} edge${c.bad === 1 ? '' : 's'} shared by more than two triangles`)
-  return `${what} is not closed — ${parts.join(' and ')}. A boolean needs a closed mesh: ${fix}`
+  if (c.open > 0) parts.push(edges(c.open, 'open edge'))
+  const shared = c.bad - c.misWound
+  if (shared > 0) parts.push(`${edges(shared, 'edge')} shared by more than two triangles`)
+  if (c.misWound > 0) parts.push(`${edges(c.misWound, 'edge')} walked the same way by two triangles`)
+  const fix =
+    c.open === 0 && shared === 0
+      ? `some triangles face the wrong way — turn them over with ${flipNormals} first.`
+      : `close its holes with ${fillHoles} first.`
+  return { what: parts.join(' and '), fix }
+}
+
+function describeOpen(c: Closedness, what: string): string | null {
+  const why = whyNotClosed(c, 'Fill holes', 'Flip normals')
+  return why && `${what} is not closed — ${why.what}. A boolean needs a closed mesh: ${why.fix}`
 }
 
 /**
@@ -164,7 +216,7 @@ export function booleanMesh(
 ): EditedMesh & { report: BooleanReport } {
   if (tools.length === 0) throw new Error('No solid to make one with the mesh.')
   const { vertexCount } = subject
-  const open = describeOpen(closedness(subject.indices, vertexCount), 'The mesh', 'close its holes with Fill holes first.')
+  const open = describeOpen(closedness(subject.indices, vertexCount), 'The mesh')
   if (open) throw new Error(open)
 
   // Manifolds live in the WebAssembly heap and are let go by hand; a Mesh
@@ -214,18 +266,7 @@ export function booleanMesh(
     const props = out.vertProperties
     const np = out.numProp
     const outCount = props.length / np
-    // Manifold hands a vertex back once per side where the properties part
-    // ways along the crossing; the merge vectors say which are one point.
-    const rep = new Int32Array(outCount)
-    for (let v = 0; v < outCount; v++) rep[v] = v
-    const from = out.mergeFromVert
-    const toVert = out.mergeToVert
-    for (let i = 0; i < from.length; i++) rep[from[i]] = toVert[i]
-    for (let v = 0; v < outCount; v++) {
-      let r = rep[v]
-      while (rep[r] !== r) r = rep[r]
-      rep[v] = r
-    }
+    const rep = mergeRoots(out)
 
     // Each result vertex as a vertex of the subject, where it was one, or a
     // new one numbered on after them.

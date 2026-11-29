@@ -40,7 +40,7 @@
 
 import { buildAdjacency } from '../../../src/core/geometry/adjacency'
 import { compactEdit, type EditedMesh } from './edit'
-import { round125 } from './reduce'
+import { round125 } from './round125'
 import { triangleAreaSum } from '../../../src/core/geometry/centroid'
 
 export interface SmoothSettings {

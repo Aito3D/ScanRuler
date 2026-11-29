@@ -29,7 +29,7 @@ export interface DensifyReport {
 }
 
 /** The most triangles a densify makes before it gives up and says so. */
-export const DENSIFY_MAX_TRIANGLES = 20_000_000
+const DENSIFY_MAX_TRIANGLES = 20_000_000
 const MAX_PASSES = 48
 
 /**

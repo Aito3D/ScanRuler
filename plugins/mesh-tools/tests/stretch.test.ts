@@ -294,3 +294,32 @@ describe('the pieces past the cut', () => {
     expect(stretchMesh(u.positions, u.indices, u.vertexCount, along([1, 0, 0], { at: 5, amount: 0 })).report.pieces).toBe(1)
   })
 })
+
+describe('the panel’s stretch preview, following a hand', () => {
+  it('sends one at a time, and of those asked for meanwhile only the newest', async () => {
+    const { meshToolsOf, PreviewSuperseded } = await import('../core/meshClient')
+    const sent: number[] = []
+    const answers: (() => void)[] = []
+    const worker = {
+      pluginCall: (_id: string, _op: string, payload: { settings: StretchSettings }) => {
+        sent.push(payload.settings.amount)
+        return new Promise((resolve) => answers.push(() => resolve({ amount: payload.settings.amount })))
+      },
+    }
+    const client = meshToolsOf(worker as never)
+    const ask = (amount: number) => client.latestStretchPreview(along([1, 0, 0], { amount }))
+    const first = ask(1)
+    const second = ask(2)
+    const third = ask(3)
+    await Promise.resolve()
+    expect(sent).toEqual([1])
+    answers[0]()
+    expect(await first).toEqual({ amount: 1 })
+    await expect(second).rejects.toBeInstanceOf(PreviewSuperseded)
+    // The second never reached the worker; the newest goes once the first is back.
+    await new Promise((r) => setTimeout(r, 0))
+    expect(sent).toEqual([1, 3])
+    answers[1]()
+    expect(await third).toEqual({ amount: 3 })
+  })
+})
