@@ -78,6 +78,50 @@ export function revolve(profile: [number, number][], segments = 180, step = 1): 
   return tris
 }
 
+/** A w × d × h plate from the origin with a round hole of radius r through it
+ *  at (cx, cy). Top and bottom are rings of quads from the hole's edge out to
+ *  the rectangle, one spoke per boundary point, so every edge is shared. */
+export function plateWithHole(w: number, d: number, h: number, cx: number, cy: number, r: number, step = 1): Tri[] {
+  // The rectangle's boundary, counter-clockwise from (0, 0), corners included.
+  const outer: [number, number][] = []
+  const corners: [number, number][] = [[0, 0], [w, 0], [w, d], [0, d]]
+  for (let i = 0; i < 4; i++) {
+    const [a, b] = [corners[i], corners[(i + 1) % 4]]
+    const n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / step))
+    for (let k = 0; k < n; k++) outer.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n])
+  }
+  const inner = outer.map(([x, y]): [number, number] => {
+    const a = Math.atan2(y - cy, x - cx)
+    return [cx + r * Math.cos(a), cy + r * Math.sin(a)]
+  })
+  const rings = Math.max(2, Math.round((Math.min(w, d) / 2 - r) / step))
+  const at = (i: number, k: number): [number, number] => {
+    const [o, n] = [outer[i % outer.length], inner[i % outer.length]]
+    return [n[0] + ((o[0] - n[0]) * k) / rings, n[1] + ((o[1] - n[1]) * k) / rings]
+  }
+  const layers = Math.max(1, Math.round(h / step))
+  const tris: Tri[] = []
+  for (let i = 0; i < outer.length; i++) {
+    for (let k = 0; k < rings; k++) {
+      const [a, b, c, e] = [at(i, k), at(i + 1, k), at(i + 1, k + 1), at(i, k + 1)]
+      const up = (p: [number, number]): Vec3 => [p[0], p[1], h]
+      const down = (p: [number, number]): Vec3 => [p[0], p[1], 0]
+      // a → b runs round the hole, a → e outward: (e − a) × (b − a) points up.
+      tris.push([up(a), up(c), up(b)], [up(a), up(e), up(c)])
+      tris.push([down(a), down(b), down(c)], [down(a), down(c), down(e)])
+    }
+    for (let j = 0; j < layers; j++) {
+      const [z0, z1] = [(h * j) / layers, (h * (j + 1)) / layers]
+      const [o0, o1] = [at(i, rings), at(i + 1, rings)]
+      tris.push([[o0[0], o0[1], z0], [o1[0], o1[1], z0], [o1[0], o1[1], z1]], [[o0[0], o0[1], z0], [o1[0], o1[1], z1], [o0[0], o0[1], z1]])
+      const [n0, n1] = [at(i, 0), at(i + 1, 0)]
+      // The hole's wall faces the axis: wound the other way.
+      tris.push([[n0[0], n0[1], z0], [n1[0], n1[1], z1], [n1[0], n1[1], z0]], [[n0[0], n0[1], z0], [n0[0], n0[1], z1], [n1[0], n1[1], z1]])
+    }
+  }
+  return tris
+}
+
 export function syntheticFixtures(noise = 0.02): Fixture[] {
   return [
     { name: 'block-40x20x12', nominal: 'block 40 × 20 × 12 from the origin', tris: noisy(block(40, 20, 12), noise) },
@@ -86,6 +130,7 @@ export function syntheticFixtures(noise = 0.02): Fixture[] {
       nominal: 'about +z: Ø30 × 10 flange, then Ø16 up to z = 25',
       tris: noisy(revolve([[0, 0], [15, 0], [15, 10], [8, 10], [8, 25], [0, 25]]), noise),
     },
+    { name: 'plate-hole', nominal: 'plate 60 × 40 × 8 from the origin, Ø10 through hole at (30, 20)', tris: noisy(plateWithHole(60, 40, 8, 30, 20, 5), noise) },
   ]
 }
 

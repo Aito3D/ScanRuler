@@ -11,11 +11,13 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { jobState, readJournal, type JournalEvent } from './journal.ts'
+import { appendRequest, parseRequest } from './inbox.ts'
 
 const PILOT_DIST = fileURLToPath(new URL('../../pilot/dist/', import.meta.url))
 const TAIL_MS = 300
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' }
 const JOB_ID = /^[\w.-]+$/
+const BODY_MAX = 64 * 1024
 
 export interface PilotServer {
   url: string
@@ -84,10 +86,52 @@ export async function startPilotServer({ root, port = 7420 }: { root: string; po
     createReadStream(path).pipe(res)
   }
 
+  const readBody = (req: IncomingMessage) =>
+    new Promise<string>((done, fail) => {
+      let size = 0
+      const chunks: Buffer[] = []
+      // Past the limit the rest is read and dropped, so the window still gets an answer.
+      req.on('data', (c: Buffer) => {
+        size += c.length
+        if (size <= BODY_MAX) chunks.push(c)
+      })
+      req.on('end', () => (size > BODY_MAX ? fail(new Error('body too large')) : done(Buffer.concat(chunks).toString('utf8'))))
+      req.on('error', fail)
+    })
+
+  let port_ = 0
+  /** Only this machine's own addresses: a page from elsewhere that rebinds a
+   *  name to 127.0.0.1 is turned away by its Host. */
+  const hostOk = (req: IncomingMessage) => new RegExp(`^(127\\.0\\.0\\.1|localhost|\\[::1\\]):${port_}$`).test(req.headers.host ?? '')
+  /** A write must come from the window itself: JSON (so a cross-site form or
+   *  no-cors fetch cannot send it without a preflight) and our own Origin. */
+  const writeOk = (req: IncomingMessage) =>
+    /^application\/json\b/.test(req.headers['content-type'] ?? '') && (req.headers.origin === undefined || req.headers.origin === `http://${req.headers.host}`)
+
   const http = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const parts = url.pathname.split('/').filter(Boolean)
+    if (!hostOk(req)) return send(res, 421, '{"error":"wrong host"}')
     try {
+      if (req.method === 'POST') {
+        const dir = parts[0] === 'api' && parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
+        if (!dir || !existsSync(dir) || parts.length !== 4 || (parts[3] !== 'notes' && parts[3] !== 'control')) return send(res, 404, '{"error":"not found"}')
+        if (!writeOk(req)) return send(res, 403, '{"error":"send JSON from the pilot window"}')
+        let request
+        try {
+          const body = JSON.parse(await readBody(req))
+          request = parseRequest(parts[3] === 'notes' ? { ...body, type: 'note' } : body)
+          if (parts[3] === 'control' && request.type === 'note') throw new Error('type: pause, resume or stop')
+        } catch (e) {
+          return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
+        }
+        const status = jobState(readJournal(join(dir, 'journal.jsonl'))).status
+        // shortcut: notes before a job starts or after it ends need the queue (Phase 5); refused until then.
+        if (status !== 'running' && status !== 'paused') return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
+        appendRequest(join(dir, 'inbox.jsonl'), request)
+        return send(res, 202, JSON.stringify({ rid: request.rid }))
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, '{"error":"method not allowed"}')
       if (parts[0] === 'api') {
         if (parts[1] === 'jobs' && parts.length === 2) return send(res, 200, JSON.stringify(listJobs()))
         const dir = parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
@@ -123,7 +167,7 @@ export async function startPilotServer({ root, port = 7420 }: { root: string; po
   const pumps = new Set<() => void>()
   http.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
-    const dir = url.pathname === '/ws' ? jobDir(url.searchParams.get('job') ?? '') : null
+    const dir = url.pathname === '/ws' && hostOk(req) && (req.headers.origin === undefined || req.headers.origin === `http://${req.headers.host}`) ? jobDir(url.searchParams.get('job') ?? '') : null
     if (!dir || !existsSync(join(dir, 'journal.jsonl'))) return socket.destroy()
     wss.handleUpgrade(req, socket, head, (ws) => tail(ws, join(dir, 'journal.jsonl')))
   })
@@ -165,6 +209,7 @@ export async function startPilotServer({ root, port = 7420 }: { root: string; po
     http.listen(port, '127.0.0.1', done)
   })
   const actual = (http.address() as { port: number }).port
+  port_ = actual
   return {
     url: `http://127.0.0.1:${actual}/`,
     close: async () => {

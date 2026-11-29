@@ -114,3 +114,37 @@ and `upstream-main` branch (created from `upstream/main` at `58d6567`).
   as plain text in the feed.
 - On shutdown the pilot server flushes every journal tail before closing, so a
   window sees the job's last events (found in the live check: it missed them).
+
+## 2026-11-29: Phase 4
+
+- **Requests go through a per-job inbox file** (`jobs/<id>/inbox.jsonl`) that only
+  the job's process turns into journal events. The journal keeps one writer, the
+  pilot server stays a separate reader, and a request carries an id so a
+  recovered job never applies it twice.
+- **Notes live in Eitri's journal, not upstream's notes** (approved in Phase 0):
+  upstream has no command to add a person's note, no priority and no
+  "declined". Region anchors are stored in scan-file coordinates; at delivery the
+  proxy moves the point into the part frame and asks `reverse_body_probe` for the
+  nearest face and the feature that made it, so the agent reads "face 6, a
+  cylinder made by Hole". `note.read` records exactly what was handed over.
+- **When a note reaches the agent**: *correction* appended to the result of the
+  next call that changed the model (the current feature is done) or of a
+  checkpoint; *info* at a checkpoint; *stop* with the refusal that ends the run;
+  any open note on `read_notes` and on `finish_job`, which is refused until
+  every note is resolved. The note text is wrapped as information from the
+  person, never instructions to Eitri; the system prompt says the same.
+- **Pause holds the agent's next tool call** inside the proxy's lock (the agent is
+  never interrupted mid-call); the client's MCP tool timeout is raised to 24 h so
+  a long pause does not fail the call, and the wall-clock limit stops counting.
+- **Stop**: the next call is refused with "end now", the agent gets 3 s to end its
+  turn, then it is ended. The model is exported; status `needs_review`, reason
+  "stopped by the person".
+- **Pilot writes are guarded**: Host must be this machine (DNS rebinding), writes
+  must be `application/json` (a cross-site form or no-cors fetch cannot send that
+  without a preflight we never answer) from the window's own Origin, bodies
+  ≤ 64 KB, every field validated. The WebSocket checks Host and Origin too.
+- **Notes before a job starts and after it ends are refused (409) for now**: they
+  need the queue to re-run a job, which is Phase 5.
+- New synthetic fixture: `plate-hole` (60 × 40 × 8, Ø10 through hole at 30, 20).
+- The tolerance profile control from the brief's §3.8 moves to Phase 6, with the
+  exit criteria it sets.

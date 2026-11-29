@@ -15,6 +15,16 @@ export interface ViewSnapshot {
   tolerance: number
 }
 
+/** A note's pin, in the scan file's own coordinates. */
+export interface Marker {
+  id: string
+  point: [number, number, number]
+  radius: number
+  status: 'draft' | 'pending' | 'read' | 'applied' | 'declined'
+}
+
+const MARKER_COLOR: Record<Marker['status'], string> = { draft: '#ffffff', pending: '#e0a43a', read: '#5b8def', applied: '#2fb36b', declined: '#8b939c' }
+
 export interface Shown {
   scan: boolean
   model: boolean
@@ -37,8 +47,23 @@ export function deviationColor(d: number, range: number, out: THREE.Color): THRE
 const poseMatrix = (p: ViewSnapshot['scanPose']) =>
   p ? new THREE.Matrix4().set(p.r[0], p.r[1], p.r[2], p.t[0], p.r[3], p.r[4], p.r[5], p.t[1], p.r[6], p.r[7], p.r[8], p.t[2], 0, 0, 0, 1) : new THREE.Matrix4()
 
-export function Viewer({ jobId, snapshot, shown }: { jobId: string; snapshot: ViewSnapshot | null; shown: Shown }) {
+export function Viewer({
+  jobId,
+  snapshot,
+  shown,
+  onPick,
+  markers,
+}: {
+  jobId: string
+  snapshot: ViewSnapshot | null
+  shown: Shown
+  /** While set, a click (not a drag) on the scan picks a point, in scan coordinates. */
+  onPick?: ((point: [number, number, number], normal: [number, number, number]) => void) | null
+  markers: Marker[]
+}) {
   const host = useRef<HTMLDivElement>(null)
+  const pick = useRef(onPick)
+  pick.current = onPick
   const world = useRef<{ render: () => void; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls } | null>(null)
   const scan = useRef<THREE.Mesh | null>(null)
   // The model as its CAD edges over the scan, and as a solid when the scan is
@@ -75,6 +100,22 @@ export function Viewer({ jobId, snapshot, shown }: { jobId: string; snapshot: Vi
       })
     }
     controls.addEventListener('change', render)
+    // A click that did not move the view picks a point on the scan.
+    let down: { x: number; y: number } | null = null
+    const onDown = (e: PointerEvent) => (down = { x: e.clientX, y: e.clientY })
+    const onUp = (e: PointerEvent) => {
+      const mesh = scan.current
+      if (!pick.current || !down || !mesh || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
+      const r = renderer.domElement.getBoundingClientRect()
+      const ray = new THREE.Raycaster()
+      ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera)
+      const hit = ray.intersectObject(mesh, false)[0]
+      if (!hit?.face) return
+      const p = mesh.worldToLocal(hit.point.clone())
+      pick.current([p.x, p.y, p.z], [hit.face.normal.x, hit.face.normal.y, hit.face.normal.z])
+    }
+    renderer.domElement.addEventListener('pointerdown', onDown)
+    renderer.domElement.addEventListener('pointerup', onUp)
     const resize = () => {
       const { clientWidth: w, clientHeight: h } = el
       renderer.setSize(w, h)
@@ -215,9 +256,32 @@ export function Viewer({ jobId, snapshot, shown }: { jobId: string; snapshot: Vi
     }
   }, [jobId, snapshot, shown, scanReady])
 
+  // Note pins ride on the scan mesh, so its pose moves them with it.
+  useEffect(() => {
+    const w = world.current!
+    const mesh = scan.current
+    if (!mesh) return
+    const group = new THREE.Group()
+    for (const m of markers) {
+      const color = MARKER_COLOR[m.status]
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(m.radius, 24, 16), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.22, depthWrite: false }))
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.3, m.radius / 8), 12, 8), new THREE.MeshBasicMaterial({ color }))
+      halo.position.set(...m.point)
+      dot.position.set(...m.point)
+      group.add(halo, dot)
+    }
+    mesh.add(group)
+    w.render()
+    return () => {
+      mesh.remove(group)
+      group.traverse((o) => (o as THREE.Mesh).geometry?.dispose())
+      w.render()
+    }
+  }, [markers, scanReady])
+
   const range = Math.max(0.05, 3 * (snapshot?.tolerance ?? 0.1))
   return (
-    <div className="viewer">
+    <div className={`viewer${onPick ? ' picking' : ''}`}>
       <div ref={host} className="viewer-canvas" />
       {busy && <div className="viewer-busy">{busy}</div>}
       {snapshot && !snapshot.hasModel && <div className="viewer-hint">{t.noModel}</div>}

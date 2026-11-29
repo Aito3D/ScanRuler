@@ -82,3 +82,23 @@ button:hover { border-color: var(--accent); }
 .feed-err span { color: var(--err); }
 
 .empty { display: grid; place-items: center; height: 100vh; color: var(--muted); }
+
+.controls { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+button.danger { border-color: var(--err); color: #ffd0cb; }
+button.primary { border-color: var(--accent); color: #ffe6b8; }
+button.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, #22262b); }
+button:disabled { opacity: 0.45; cursor: default; }
+.viewer.picking .viewer-canvas { cursor: crosshair; }
+.note-form { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.note-form textarea, .note-form input, .note-form select { font: inherit; color: var(--text); background: #111316; border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+.note-form textarea { resize: vertical; }
+.note-form input[type='number'] { width: 64px; }
+.anchor-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.notes { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.notes li { padding: 6px 0; border-top: 1px solid #20242a; display: flex; flex-direction: column; gap: 2px; }
+.notes .reply { color: #c6f2d9; }
+.chip-note-pending { background: color-mix(in srgb, var(--warn) 30%, transparent); color: #ffe6b8; }
+.chip-note-read { background: color-mix(in srgb, var(--info) 30%, transparent); color: #cfe0ff; }
+.chip-note-applied { background: color-mix(in srgb, var(--ok) 30%, transparent); color: #c6f2d9; }
+.chip-note-declined { background: #2a2f35; color: var(--muted); }
+.side { overflow-y: auto; }

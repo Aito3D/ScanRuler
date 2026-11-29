@@ -9,7 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { runAgent, type AuthMode } from './agent.ts'
-import { Journal, jobState, type JournalEvent } from './journal.ts'
+import { Journal, applyEvent, jobState, type JournalEvent } from './journal.ts'
+import { watchInbox } from './inbox.ts'
 import { startProxy } from './proxy.ts'
 import {
   AGENT_SYSTEM_PROMPT,
@@ -91,14 +92,21 @@ async function execute(jobId: string, o: RunOptions, recovering: boolean): Promi
   const journal = new Journal(join(jobDir, 'journal.jsonl'))
   const before = journal.events()
   const state = jobState(before)
+  // Kept current event by event: the proxy's gate and the inbox read it.
+  const live = jobState(before)
+  journal.onEvent((e) => applyEvent(live, e))
   const scan = state.scan!
   const stem = basename(scan, extname(scan)).replace(/[^\w.-]+/g, '_')
   const started = Date.now()
   const result: RunResult = { jobId, jobDir, outDir, status: 'failed' }
 
   log(`job ${jobId}: ${recovering ? 'recovering' : 'starting'}`)
+  const stopInbox = watchInbox(join(jobDir, 'inbox.jsonl'), journal, live)
   journal.append('stage.started', { stage: 'ingest' })
-  const up = await startUpstream({ outDir: jobDir })
+  const up = await startUpstream({ outDir: jobDir }).catch((e) => {
+    stopInbox()
+    throw e
+  })
   writeFileSync(join(jobDir, 'runtime.json'), JSON.stringify({ pid: process.pid, pids: up.pids() }))
   let proxy: Awaited<ReturnType<typeof startProxy>> | undefined
   try {
@@ -121,7 +129,9 @@ async function execute(jobId: string, o: RunOptions, recovering: boolean): Promi
     }
     journal.append('stage.finished', { stage: 'ingest', ok: true })
 
-    proxy = await startProxy({ up, journal, jobDir, lastToolId: state.lastToolId, snapshots: state.snapshots, instructions: up.instructions() })
+    const stop = new AbortController()
+    // The agent was told to end; it gets a moment to say so, then it is ended.
+    proxy = await startProxy({ up, journal, jobDir, live, instructions: up.instructions(), onStop: () => setTimeout(() => stop.abort(), 3000) })
     const mcpConfigPath = join(jobDir, 'agent-mcp.json')
     writeFileSync(mcpConfigPath, JSON.stringify(proxy.mcpConfig(), null, 2), { mode: 0o600 })
     journal.append('stage.started', { stage: 'build' })
@@ -140,6 +150,8 @@ async function execute(jobId: string, o: RunOptions, recovering: boolean): Promi
       maxTurns: o.maxTurns,
       timeoutMs: o.timeoutMin * 60_000,
       env: o.agentEnv,
+      signal: stop.signal,
+      isPaused: () => live.status === 'paused',
       onEvent: (event) => {
         if (event.type !== 'assistant' || !event.message) return
         for (const c of event.message.content ?? []) if (c.type === 'text' && c.text?.trim()) journal.append('agent.message', { text: c.text })
@@ -165,15 +177,17 @@ async function execute(jobId: string, o: RunOptions, recovering: boolean): Promi
     result.step = step.path
     result.project = await saveProject(up, join(outDir, `${stem}.scanruler`))
     journal.append('stage.finished', { stage: 'export', ok: true, info: { step: step.path, bytes: step.bytes, verify: step.verify } })
-    const handedOver = jobState(journal.events()).finished !== null
-    result.status = agent.ok && handedOver ? 'done' : 'needs_review'
-    journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started })
+    const handedOver = live.finished !== null
+    result.status = agent.ok && handedOver && !live.stopRequested ? 'done' : 'needs_review'
+    const reason = live.stopRequested ? 'stopped by the person' : !handedOver ? 'the agent did not hand the model over' : !agent.ok ? 'the agent ended with an error' : undefined
+    journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started, ...(reason ? { reason } : {}) })
     log(`STEP written: ${step.path} (${step.bytes} bytes), status ${result.status}`)
   } catch (e) {
     result.error = e instanceof Error ? e.message : String(e)
     journal.append('job.failed', { error: result.error, durationMs: Date.now() - started })
     log(`failed: ${result.error}`)
   } finally {
+    stopInbox()
     await proxy?.close()
     await up.close()
   }

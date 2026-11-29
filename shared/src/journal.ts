@@ -7,6 +7,15 @@ export type Stage = 'ingest' | 'analyze' | 'plan' | 'build' | 'validate' | 'corr
 export type JobStatus = 'queued' | 'running' | 'paused' | 'needs_review' | 'done' | 'failed'
 export type Support = 'measured' | 'partly_supported' | 'inferred'
 
+export type NotePriority = 'info' | 'correction' | 'stop'
+
+/** Where a note points. A region is in the scan file's own coordinates, so it
+ *  stays put for the whole job whatever alignment the app applies. */
+export type NoteAnchor =
+  | { kind: 'region'; point: [number, number, number]; normal?: [number, number, number]; radius: number }
+  | { kind: 'feature'; feature: string }
+  | { kind: 'part' }
+
 export interface Usage {
   input_tokens: number
   output_tokens: number
@@ -28,9 +37,12 @@ export interface EventMap {
   'job.created': { jobId: string; scan: string; units: string }
   /** A job picked up again after its process died, from its last saved project. */
   'job.recovered': { fromSnapshot: number | null; project: string | null }
-  'job.paused': { reason?: string }
-  'job.resumed': Record<string, never>
-  'job.finished': { status: 'done' | 'needs_review'; step: string; project: string; durationMs: number }
+  /** rid: the pilot window's request id, so a request is applied once even after a recovery. */
+  'job.paused': { rid?: string }
+  'job.resumed': { rid?: string }
+  /** A clean halt asked for: by the controls, or by a note of priority stop. */
+  'job.stop_requested': { rid?: string; noteId?: string }
+  'job.finished': { status: 'done' | 'needs_review'; step: string; project: string; durationMs: number; reason?: string }
   'job.failed': { error: string; durationMs: number }
   'stage.started': { stage: Stage }
   'stage.finished': { stage: Stage; ok: boolean; info?: Record<string, unknown> }
@@ -59,8 +71,9 @@ export interface EventMap {
   }
   'validation.result': { metrics: Metrics; met: boolean }
   'progress.reported': { stage?: Stage; message: string }
-  'note.created': { noteId: string; text: string }
-  'note.read': { noteId: string }
+  'note.created': { noteId: string; text: string; priority: NotePriority; anchor: NoteAnchor }
+  /** Handed to the agent, as it was handed: a region placed on the model as it then stood. */
+  'note.read': { noteId: string; as?: unknown }
   'note.resolved': { noteId: string; outcome: 'applied' | 'declined'; reply: string }
   'question.opened': { questionId: string; question: string; assumption: string }
   'question.answered': { questionId: string; answer: string }

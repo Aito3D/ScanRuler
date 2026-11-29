@@ -50,4 +50,4 @@ export class Journal {
   }
 }
 
-export { jobState, type JobState } from '../../shared/src/jobState.ts'
+export { applyEvent, emptyJobState, jobState, type JobState, type NoteState } from '../../shared/src/jobState.ts'

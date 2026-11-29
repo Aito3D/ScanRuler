@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The pilot server's writes: only from its own window, only well-formed, only to a live job.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { request } from 'node:http'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Journal } from '../src/journal.ts'
+import { startPilotServer } from '../src/pilot-server.ts'
+
+const root = mkdtempSync(join(tmpdir(), 'eitri-pilot-'))
+new Journal(join(root, 'jobs', 'live', 'journal.jsonl')).append('job.created', { jobId: 'live', scan: '/s.stl', units: 'mm' })
+const ended = new Journal(join(root, 'jobs', 'ended', 'journal.jsonl'))
+ended.append('job.created', { jobId: 'ended', scan: '/s.stl', units: 'mm' })
+ended.append('job.failed', { error: 'x', durationMs: 1 })
+
+const post = (port: number, path: string, body: string, headers: Record<string, string>) =>
+  new Promise<number>((done, fail) => {
+    const r = request({ host: '127.0.0.1', port, path, method: 'POST', headers }, (res) => {
+      res.resume()
+      done(res.statusCode ?? 0)
+    })
+    r.on('error', fail)
+    r.end(body)
+  })
+
+test('writes are accepted only from the window, well-formed, for a live job', async () => {
+  const pilot = await startPilotServer({ root, port: 0 })
+  const port = Number(new URL(pilot.url).port)
+  const json = { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` }
+  const note = JSON.stringify({ text: 'Le trou fait Ø10', priority: 'correction', anchor: { kind: 'region', point: [35, 20, 4], radius: 3 } })
+  try {
+    assert.equal(await post(port, '/api/jobs/live/notes', note, json), 202)
+    const line = JSON.parse(readFileSync(join(root, 'jobs', 'live', 'inbox.jsonl'), 'utf8').trim())
+    assert.equal(line.type, 'note')
+    assert.equal(await post(port, '/api/jobs/live/control', '{"type":"pause"}', json), 202)
+    assert.equal(await post(port, '/api/jobs/live/control', note, json), 400, 'a note is not a control')
+    assert.equal(await post(port, '/api/jobs/live/notes', note, { 'content-type': 'text/plain', origin: json.origin }), 403, 'not JSON: a cross-site form')
+    assert.equal(await post(port, '/api/jobs/live/notes', note, { ...json, origin: 'https://evil.example' }), 403, 'another origin')
+    assert.equal(await post(port, '/api/jobs/live/notes', note, { ...json, host: `evil.example:${port}` }), 421, 'another host name')
+    assert.equal(await post(port, '/api/jobs/live/notes', '{"text":"x","priority":"urgent"}', json), 400)
+    assert.equal(await post(port, '/api/jobs/live/notes', 'x'.repeat(70_000), json), 400, 'too large')
+    assert.equal(await post(port, '/api/jobs/ended/notes', note, json), 409, 'the job has ended')
+    assert.equal(await post(port, '/api/jobs/nope/notes', note, json), 404)
+    assert.ok(!existsSync(join(root, 'jobs', 'ended', 'inbox.jsonl')))
+  } finally {
+    await pilot.close()
+  }
+})

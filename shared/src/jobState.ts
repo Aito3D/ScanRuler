@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The job as its journal tells it: the one reading of the journal that the
 // orchestrator (recovery, queue) and the pilot window share.
-import type { EventMap, JobStatus, JournalEvent, Stage } from './journal.ts'
+import type { EventMap, JobStatus, JournalEvent, NoteAnchor, NotePriority, Stage } from './journal.ts'
+
+export interface NoteState {
+  noteId: string
+  text: string
+  priority: NotePriority
+  anchor: NoteAnchor
+  ts: string
+  status: 'pending' | 'read' | 'applied' | 'declined'
+  reply?: string
+}
 
 export interface JobState {
   jobId: string | null
@@ -14,49 +24,91 @@ export interface JobState {
   lastToolId: number
   finished: EventMap['agent.finished'] | null
   progress: string[]
+  notes: NoteState[]
+  stopRequested: boolean
+  /** Request ids from the pilot window already applied. */
+  rids: Set<string>
 }
 
-/** The job as the journal tells it. A job with no end event is `running`
- *  (or `paused`): if its process is gone, it needs recovering. */
-export function jobState(events: JournalEvent[]): JobState {
-  const s: JobState = { jobId: null, scan: null, status: 'queued', stage: null, snapshots: 0, lastProject: null, lastToolId: 0, finished: null, progress: [] }
-  for (const e of events) {
-    switch (e.type) {
-      case 'job.created':
-        s.jobId = e.data.jobId
-        s.scan = e.data.scan
-        s.status = 'running'
-        break
-      case 'job.recovered':
-      case 'job.resumed':
-        s.status = 'running'
-        break
-      case 'job.paused':
-        s.status = 'paused'
-        break
-      case 'job.finished':
-        s.status = e.data.status
-        break
-      case 'job.failed':
-        s.status = 'failed'
-        break
-      case 'stage.started':
-        s.stage = e.data.stage
-        break
-      case 'snapshot.created':
-        s.snapshots = Math.max(s.snapshots, e.data.n)
-        if (e.data.project) s.lastProject = { n: e.data.n, project: e.data.project }
-        break
-      case 'tool.called':
-        s.lastToolId = Math.max(s.lastToolId, e.data.id)
-        break
-      case 'agent.finished':
-        s.finished = e.data
-        break
-      case 'progress.reported':
-        s.progress.push(e.data.message)
-        break
+export const emptyJobState = (): JobState => ({
+  jobId: null,
+  scan: null,
+  status: 'queued',
+  stage: null,
+  snapshots: 0,
+  lastProject: null,
+  lastToolId: 0,
+  finished: null,
+  progress: [],
+  notes: [],
+  stopRequested: false,
+  rids: new Set(),
+})
+
+/** One event folded into the state, in place: a live reader keeps its state
+ *  current event by event instead of reading the journal again. */
+export function applyEvent(s: JobState, e: JournalEvent): JobState {
+  switch (e.type) {
+    case 'job.created':
+      s.jobId = e.data.jobId
+      s.scan = e.data.scan
+      s.status = 'running'
+      break
+    case 'job.recovered':
+      s.status = 'running'
+      break
+    case 'job.paused':
+      s.status = 'paused'
+      if (e.data.rid) s.rids.add(e.data.rid)
+      break
+    case 'job.resumed':
+      s.status = 'running'
+      if (e.data.rid) s.rids.add(e.data.rid)
+      break
+    case 'job.stop_requested':
+      s.stopRequested = true
+      if (e.data.rid) s.rids.add(e.data.rid)
+      break
+    case 'job.finished':
+      s.status = e.data.status
+      break
+    case 'job.failed':
+      s.status = 'failed'
+      break
+    case 'stage.started':
+      s.stage = e.data.stage
+      break
+    case 'snapshot.created':
+      s.snapshots = Math.max(s.snapshots, e.data.n)
+      if (e.data.project) s.lastProject = { n: e.data.n, project: e.data.project }
+      break
+    case 'tool.called':
+      s.lastToolId = Math.max(s.lastToolId, e.data.id)
+      break
+    case 'agent.finished':
+      s.finished = e.data
+      break
+    case 'progress.reported':
+      s.progress.push(e.data.message)
+      break
+    case 'note.created':
+      s.rids.add(e.data.noteId)
+      s.notes.push({ noteId: e.data.noteId, text: e.data.text, priority: e.data.priority, anchor: e.data.anchor, ts: e.ts, status: 'pending' })
+      break
+    case 'note.read': {
+      const n = s.notes.find((x) => x.noteId === e.data.noteId)
+      if (n && n.status === 'pending') n.status = 'read'
+      break
+    }
+    case 'note.resolved': {
+      const n = s.notes.find((x) => x.noteId === e.data.noteId)
+      if (n) Object.assign(n, { status: e.data.outcome, reply: e.data.reply })
+      break
     }
   }
   return s
 }
+
+/** The job as the journal tells it. A job with no end event is `running`
+ *  (or `paused`): if its process is gone, it needs recovering. */
+export const jobState = (events: JournalEvent[]): JobState => events.reduce(applyEvent, emptyJobState())

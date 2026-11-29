@@ -26,6 +26,10 @@ export interface AgentOptions {
   timeoutMs: number
   /** Added to the agent's environment. */
   env?: Record<string, string>
+  /** Aborting ends the agent (a stop from the person). */
+  signal?: AbortSignal
+  /** While true, the wall-clock limit does not count: a paused job is waiting on the person. */
+  isPaused?: () => boolean
   /** Each stream-json event as it arrives. */
   onEvent?: (event: any) => void
 }
@@ -78,7 +82,8 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
     o.kind === 'mock'
       ? [process.execPath, [join(fileURLToPath(new URL('.', import.meta.url)), 'upstream-adapter/mock-agent.ts'), o.mcpConfigPath]]
       : ['claude', claudeArgs(o)]
-  const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: '900000', ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  // A tool call held by a pause can wait for hours: the client must not give up on it.
+  const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: String(24 * 3600_000), ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
   const transcript = createWriteStream(o.transcriptPath)
   let last: any = null
   let timedOut = false
@@ -100,17 +105,25 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
     lines.forEach(onLine)
   })
   child.stderr.on('data', (chunk: Buffer) => transcript.write(JSON.stringify({ type: 'stderr', text: chunk.toString('utf8') }) + '\n'))
-  const timer = setTimeout(() => {
-    timedOut = true
-    child.kill('SIGTERM')
-  }, o.timeoutMs)
+  let active = 0
+  const timer = setInterval(() => {
+    if (!o.isPaused?.()) active += 1000
+    if (active >= o.timeoutMs) {
+      timedOut = true
+      child.kill('SIGTERM')
+    }
+  }, 1000)
+  const abort = () => child.kill('SIGTERM')
+  if (o.signal?.aborted) abort()
+  o.signal?.addEventListener('abort', abort, { once: true })
   return new Promise((done, fail) => {
     child.once('error', (e) => {
-      clearTimeout(timer)
+      clearInterval(timer)
       fail(e)
     })
     child.once('close', (exitCode) => {
-      clearTimeout(timer)
+      clearInterval(timer)
+      o.signal?.removeEventListener('abort', abort)
       onLine(pending)
       transcript.end()
       done({

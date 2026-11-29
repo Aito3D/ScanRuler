@@ -56,7 +56,18 @@ alone, over the jobs on disk. It follows the job live and changes nothing:
   the scan, a solid with the scan hidden) and the scan coloured by its signed
   distance to the model (blue inside, red outside, ±3 × tolerance);
 - timeline: scrub to any snapshot, "Suivre en direct" goes back to the head;
-- measures, feature list, usage, open questions and the activity feed.
+- measures, feature list, usage, open questions and the activity feed;
+- controls: Pause (the agent's next tool call waits), Reprendre, Arrêter (a clean
+  halt at the next tool call; what was built is exported, status `needs_review`);
+- notes: anchored on a point of the scan (with a radius), on a feature or on the
+  whole part, with a priority: *info* (handed over at the agent's next
+  checkpoint), *correction* (once the current change is done), *stop* (a clean
+  halt). Each shows its status (en attente, lue, appliquée, refusée) and the
+  agent's reply. The agent cannot finish while a note is open.
+
+The window's requests go to `jobs/<jobId>/inbox.jsonl`; the job's process
+journals them (`note.created`, `job.paused`, …), once each. Writes are accepted
+only as JSON from the window's own origin and host.
 
 The pilot server only reads the journal and the snapshot files, tailing the
 journal; the scan mesh and the deviation maps are computed in a worker thread

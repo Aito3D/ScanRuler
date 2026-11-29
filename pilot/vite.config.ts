@@ -10,7 +10,11 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     fs: { allow: ['..'] },
-    proxy: { '/api': target, '/ws': { target: target.replace(/^http/, 'ws'), ws: true } },
+    // The pilot server takes writes only from its own host and origin.
+    proxy: {
+      '/api': { target, changeOrigin: true, configure: (p) => p.on('proxyReq', (r) => r.setHeader('origin', target)) },
+      '/ws': { target: target.replace(/^http/, 'ws'), ws: true, changeOrigin: true, configure: (p) => p.on('proxyReqWs', (r) => r.setHeader('origin', target)) },
+    },
   },
   build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 1500 },
 })

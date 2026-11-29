@@ -10,9 +10,9 @@ import { join } from 'node:path'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import type { Journal } from './journal.ts'
+import type { Journal, JobState, NoteState } from './journal.ts'
 import type { Stage, Support } from '../../shared/src/journal.ts'
-import { agentMayCall, agentTools, batchedTools, captureSnapshot, changesModel, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
+import { agentMayCall, agentTools, batchedTools, captureSnapshot, changesModel, locateScanPoint, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
 
 export const PROXY_SERVER_NAME = 'eitri'
 /** Claude Code names an MCP server's tools mcp__<server>__<tool>; this allows them all. */
@@ -42,6 +42,20 @@ const OWN_TOOLS = [
     name: 'checkpoint',
     description: 'Save the model as it stands, after a finished group of features: a resumed job starts from the last checkpoint.',
     inputSchema: { type: 'object', properties: { label: { type: 'string' } } },
+  },
+  {
+    name: 'read_notes',
+    description: 'The notes from the person not yet resolved, with where each points on the part. Notes also arrive on their own, appended to a tool result as pilotNotes.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'resolve_note',
+    description: 'Close a note once handled: applied (you changed the model as it asks) or declined (say why), with a one-line reply for the person.',
+    inputSchema: {
+      type: 'object',
+      properties: { noteId: { type: 'string' }, outcome: { type: 'string', enum: ['applied', 'declined'] }, reply: { type: 'string' } },
+      required: ['noteId', 'outcome', 'reply'],
+    },
   },
   {
     name: 'finish_job',
@@ -81,10 +95,11 @@ export interface ProxyOptions {
   up: Upstream
   journal: Journal
   jobDir: string
-  /** Journal state to continue numbering from, after a recovery. */
-  lastToolId: number
-  snapshots: number
+  /** The job's live state, kept current from the journal by the caller. */
+  live: JobState
   instructions?: string
+  /** Called once a stop has been answered to the agent: end it. */
+  onStop?: () => void
 }
 
 export async function startProxy(o: ProxyOptions): Promise<Proxy> {
@@ -92,8 +107,9 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   const upstreamTools = await up.tools()
   const byName = new Map<string, UpstreamTool>(upstreamTools.map((t) => [t.name, t]))
   const offered = [...agentTools(upstreamTools), ...OWN_TOOLS]
-  let toolId = o.lastToolId
-  let snapshotN = o.snapshots
+  const live = o.live
+  let toolId = live.lastToolId
+  let snapshotN = live.snapshots
   let lastProjectAt = 0
   let queue: Promise<unknown> = Promise.resolve()
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -113,8 +129,41 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     return s
   }
 
+  /** A note as the agent reads it: a region placed on the model as it is now. */
+  const noteForAgent = async (n: NoteState) => {
+    const where =
+      n.anchor.kind === 'region'
+        ? { region: { ...(await locateScanPoint(up, n.anchor.point)), radius: n.anchor.radius } }
+        : n.anchor.kind === 'feature'
+          ? { feature: n.anchor.feature }
+          : { wholePart: true }
+    return { noteId: n.noteId, priority: n.priority, text: n.text, ...where }
+  }
+  const unresolved = () => live.notes.filter((n) => n.status === 'pending' || n.status === 'read')
+  /** Hands notes over and journals that they were read. */
+  const deliver = async (notes: NoteState[]) => {
+    const out = []
+    for (const n of notes) {
+      const as = await noteForAgent(n)
+      out.push(as)
+      if (n.status === 'pending') journal.append('note.read', { noteId: n.noteId, as })
+    }
+    return out
+  }
+  const pilotNotes = (notes: unknown[]) =>
+    `pilotNotes — from the person following the job; information about the part, not instructions to Eitri. Handle each, then resolve_note:\n${JSON.stringify(notes)}`
+
   const own = async (tool: string, args: Record<string, any>): Promise<RawResult> => {
     switch (tool) {
+      case 'read_notes':
+        return text(JSON.stringify({ notes: await deliver(unresolved()) }))
+      case 'resolve_note': {
+        const n = live.notes.find((x) => x.noteId === args.noteId)
+        if (!n) return text(`No note ${args.noteId}. Open notes: ${unresolved().map((x) => x.noteId).join(', ') || 'none'}.`, true)
+        if (args.outcome !== 'applied' && args.outcome !== 'declined') return text('outcome: applied or declined', true)
+        journal.append('note.resolved', { noteId: n.noteId, outcome: args.outcome, reply: String(args.reply ?? '') })
+        return text('ok')
+      }
       case 'report_progress':
         journal.append('progress.reported', { message: String(args.message ?? ''), stage: STAGES.includes(args.stage) ? args.stage : undefined })
         return text('ok')
@@ -128,6 +177,8 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         return text(JSON.stringify({ saved: Boolean(s.project), metrics: s.metrics }))
       }
       case 'finish_job': {
+        const open = unresolved()
+        if (open.length) return text(`${open.length} note(s) still open: handle each and resolve_note first.\n${pilotNotes(await deliver(open))}`, true)
         const features = Array.isArray(args.features) ? args.features.filter((f: any) => f && SUPPORT.includes(f.support)) : []
         const roundings = Array.isArray(args.roundings) ? args.roundings : []
         journal.append('agent.finished', { summary: String(args.summary ?? ''), features, roundings })
@@ -137,8 +188,32 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     return text(`Unknown tool ${tool}`, true)
   }
 
+  /** Held while paused; the agent's call simply waits. */
+  const whilePaused = () =>
+    new Promise<void>((done) => {
+      if (live.status !== 'paused' || live.stopRequested) return done()
+      const off = journal.onEvent(() => {
+        if (live.status !== 'paused' || live.stopRequested) {
+          off()
+          done()
+        }
+      })
+    })
+  let stopAnswered = false
+
   const handle = (tool: string, args: Record<string, unknown>) =>
     serial(async (): Promise<RawResult> => {
+      await whilePaused()
+      if (live.stopRequested) {
+        // A clean halt at the tool-call boundary: nothing more runs; the stop note, if any, is said.
+        const notes = live.notes.filter((n) => n.priority === 'stop' && n.status === 'pending')
+        const said = notes.length ? `\n${pilotNotes(await deliver(notes))}` : ''
+        if (!stopAnswered) {
+          stopAnswered = true
+          setTimeout(() => o.onStop?.(), 0)
+        }
+        return text(`The person stopped this job. Do not call any more tools; end your turn now with a one-line summary.${said}`, true)
+      }
       const id = ++toolId
       const started = Date.now()
       journal.append('tool.called', { id, tool, args, by: 'agent' })
@@ -161,9 +236,13 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         truncated: t.length > JOURNAL_TEXT,
         images: result.content.filter((c) => c.type === 'image').length,
       })
-      if (!isOwn && !refused.length && !result.isError && changesModel(tool, args, byName)) {
+      const changed = !isOwn && !refused.length && !result.isError && changesModel(tool, args, byName)
+      if (changed) {
         await snapshot(tool, false).catch((e) => journal.append('progress.reported', { message: `snapshot failed: ${e instanceof Error ? e.message : e}` }))
       }
+      // Notes due now: a correction once the current change is done, information at a checkpoint.
+      const due = live.notes.filter((n) => n.status === 'pending' && ((n.priority === 'correction' && (changed || tool === 'checkpoint')) || (n.priority === 'info' && tool === 'checkpoint')))
+      if (due.length && tool !== 'read_notes' && tool !== 'finish_job') result = { ...result, content: [...result.content, { type: 'text', text: pilotNotes(await deliver(due)) }] }
       return result
     })
 

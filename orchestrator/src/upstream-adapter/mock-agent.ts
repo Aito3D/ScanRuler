@@ -5,6 +5,10 @@
 // already built (a recovered job) is not built again.
 // EITRI_MOCK_STALL=1: hang after the checkpoint, for the kill-and-recover test.
 // EITRI_MOCK_DELAY_MS: pause after each call, so a test can watch a job that is still running.
+// EITRI_MOCK_HOLE=<diameter>: also cut a round hole through the middle.
+// EITRI_MOCK_AWAIT_NOTES=1: after building, keep checkpointing until notes come,
+//   then apply each the way the real agent should: a correction naming a
+//   diameter edits the existing hole sketch, anything else is declined.
 // Usage: node mock-agent.ts <mcp-config.json>
 import { readFileSync } from 'node:fs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -15,10 +19,13 @@ const server = Object.values(config.mcpServers)[0] as { url: string; headers: Re
 const client = new Client({ name: 'eitri-mock-agent', version: '0.1.0' })
 await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }))
 let turns = 0
+type Note = { noteId: string; priority: string; text: string }
+const inbox: Note[] = []
 const call = async (name: string, args: Record<string, unknown> = {}) => {
   turns++
-  const r = (await client.callTool({ name, arguments: args }, undefined, { timeout: 600_000 })) as { isError?: boolean; content?: { text?: string }[] }
+  const r = (await client.callTool({ name, arguments: args }, undefined, { timeout: 24 * 3600_000 })) as { isError?: boolean; content?: { text?: string }[] }
   const text = r.content?.[0]?.text ?? ''
+  for (const c of r.content ?? []) if (c.text?.startsWith('pilotNotes')) inbox.push(...(JSON.parse(c.text.slice(c.text.indexOf('\n') + 1)) as Note[]))
   if (r.isError) throw new Error(`${name}: ${text}`)
   await new Promise((done) => setTimeout(done, Number(process.env.EITRI_MOCK_DELAY_MS ?? 0)))
   try {
@@ -52,6 +59,30 @@ try {
       detail: 'none',
     })
     await call('checkpoint', { label: 'block' })
+  }
+  const hole = Number(process.env.EITRI_MOCK_HOLE ?? 0)
+  const centre = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2]
+  const holeSketch = (d: number) => ({ entities: [{ id: 1, kind: 'circle', c: centre, r: d / 2 }] })
+  if (hole && !names.has('Hole')) {
+    await call('reverse_feature_add', {
+      features: [
+        { kind: 'sketch', name: 'Hole sketch', plane: { kind: 'world', axis: 'z' }, sketch: holeSketch(hole) },
+        { kind: 'extrude', name: 'Hole', sketchId: 'Hole sketch', regions: 'all', extent: { kind: 'distance', from: min[2] - 1, to: max[2] + 1 }, op: 'cut' },
+      ],
+      detail: 'none',
+    })
+  }
+  if (process.env.EITRI_MOCK_AWAIT_NOTES === '1') {
+    for (let i = 0; i < 200 && !inbox.length; i++) await call('checkpoint', { label: 'still working' })
+    for (const n of inbox.splice(0)) {
+      const d = /Ø\s*(\d+(?:[.,]\d+)?)/.exec(n.text)?.[1]
+      if (n.priority === 'correction' && d && hole) {
+        await call('reverse_feature_update', { feature: 'Hole sketch', set: { sketch: holeSketch(Number(d.replace(',', '.'))) }, detail: 'none' })
+        await call('resolve_note', { noteId: n.noteId, outcome: 'applied', reply: `Hole sketch set to Ø${d}.` })
+      } else {
+        await call('resolve_note', { noteId: n.noteId, outcome: 'declined', reply: 'The mock agent applies hole diameters only.' })
+      }
+    }
   }
   result = `Mock agent: block ${max.map((v, k) => (v - min[k]).toFixed(2)).join(' × ')} mm from the bounding box.`
   await call('finish_job', { summary: result, features: [{ name: 'Block', support: 'measured', basis: 'bounding box' }], roundings: [] })

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Every string the pilot window shows, in French. Code and comments stay English.
-import type { JobStatus, Stage } from '../../shared/src/journal.ts'
+import type { JobStatus, NotePriority, Stage } from '../../shared/src/journal.ts'
 
 export const t = {
   appName: 'Eitri',
@@ -51,6 +51,31 @@ export const t = {
   tokensIn: 'entrée',
   tokensOut: 'sortie',
   cached: 'dont cache',
+
+  controls: { pause: 'Pause', resume: 'Reprendre', stop: 'Arrêter', confirmStop: 'Confirmer l’arrêt', cancel: 'Annuler' },
+  sendFailed: (why: string) => `Envoi impossible : ${why}`,
+
+  notes: 'Notes',
+  noteText: 'Ce qu’il faut savoir ou corriger…',
+  priority: {
+    info: 'Info — lue au prochain point de contrôle',
+    correction: 'Correction — lue à la fin de la fonction en cours',
+    stop: 'Arrêt — arrêt propre au prochain appel',
+  } satisfies Record<NotePriority, string>,
+  priorityShort: { info: 'Info', correction: 'Correction', stop: 'Arrêt' } satisfies Record<NotePriority, string>,
+  anchor: 'Ancrage',
+  anchorPart: 'Toute la pièce',
+  anchorFeature: 'Une fonction',
+  anchorRegion: 'Une zone du scan',
+  pickOnScan: 'Cliquer sur le scan',
+  picking: 'Cliquez sur le scan…',
+  picked: (p: number[]) => `point (${p.map((v) => v.toFixed(1)).join(', ')})`,
+  radius: 'Rayon (mm)',
+  send: 'Envoyer la note',
+  noteStatus: { pending: 'En attente', read: 'Lue', applied: 'Appliquée', declined: 'Refusée' },
+  reply: 'Réponse :',
+  notesClosed: 'La tâche est terminée : les notes après coup arriveront avec la file d’attente.',
+  noNotes: 'Aucune note.',
 
   activity: 'Activité',
   questions: 'Questions ouvertes',

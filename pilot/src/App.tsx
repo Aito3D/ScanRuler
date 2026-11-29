@@ -2,17 +2,30 @@
 // The pilot window: a pure observer of one job's journal. Scrubbing the
 // timeline or orbiting the view changes only this window.
 import { useEffect, useMemo, useState } from 'react'
-import type { JournalEvent, Metrics } from '../../shared/src/journal.ts'
-import { jobState } from '../../shared/src/jobState.ts'
+import type { JournalEvent, Metrics, NoteAnchor, NotePriority } from '../../shared/src/journal.ts'
+import { jobState, type JobState } from '../../shared/src/jobState.ts'
 import { t } from './locale.ts'
 import { useJobs, useJournal } from './useJournal.ts'
-import { Viewer, type Shown, type ViewSnapshot } from './Viewer.tsx'
+import { Viewer, type Marker, type Shown, type ViewSnapshot } from './Viewer.tsx'
 
 type Snap = JournalEvent<'snapshot.created'>
 
 const time = (ts: string) => new Date(ts).toLocaleTimeString('fr-FR')
 const fmt = (v: number | undefined, digits = 3) => (v === undefined ? '—' : v.toFixed(digits))
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
+
+/** A request to the job, through the pilot server's inbox. Returns an error to show, or null. */
+async function post(jobId: string, what: 'notes' | 'control', body: unknown): Promise<string | null> {
+  try {
+    const r = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    return r.ok ? null : ((await r.json().catch(() => null))?.error ?? String(r.status))
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e)
+  }
+}
+
+type Draft = { text: string; priority: NotePriority; anchorKind: NoteAnchor['kind']; feature: string; point: [number, number, number] | null; normal?: [number, number, number]; radius: number }
+const EMPTY_DRAFT: Draft = { text: '', priority: 'correction', anchorKind: 'region', feature: '', point: null, radius: 3 }
 
 export function App() {
   const jobs = useJobs()
@@ -31,6 +44,20 @@ export function App() {
   const live = chosen === null
   const snap = live ? snaps.at(-1) : snaps.find((s) => s.data.n === chosen)
   const [shown, setShown] = useState<Shown>({ scan: true, model: true, deviation: true })
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
+  const [picking, setPicking] = useState(false)
+  useEffect(() => {
+    setDraft(EMPTY_DRAFT)
+    setPicking(false)
+  }, [jobId])
+  const markers = useMemo<Marker[]>(() => {
+    const pins: Marker[] = state.notes.flatMap((n) => (n.anchor.kind === 'region' ? [{ id: n.noteId, point: n.anchor.point, radius: n.anchor.radius, status: n.status }] : []))
+    return draft.anchorKind === 'region' && draft.point ? [...pins, { id: 'draft', point: draft.point, radius: draft.radius, status: 'draft' }] : pins
+  }, [state.notes, draft])
+  const latestFeatures = useMemo(() => {
+    const f = snaps.at(-1)?.data.features
+    return Array.isArray(f) ? (f as { name?: string }[]).map((x) => x.name).filter((x): x is string => Boolean(x)) : []
+  }, [snaps])
 
   const view: ViewSnapshot | null = useMemo(
     () => (snap ? { n: snap.data.n, hasModel: Boolean(snap.data.model), scanPose: snap.data.scanPose ?? null, tolerance: snap.data.metrics?.tolerance ?? 0.1 } : null),
@@ -56,7 +83,8 @@ export function App() {
         </label>
         <span className={`chip chip-${state.status}`}>{t.status[state.status]}</span>
         {state.stage && state.status === 'running' && <span className="stage">{t.stage[state.stage]}</span>}
-        {!connected && jobId && <span className="warn">{t.disconnected}</span>}
+        {!connected && jobId && (state.status === 'running' || state.status === 'paused') && <span className="warn">{t.disconnected}</span>}
+        {jobId && connected && <Controls jobId={jobId} state={state} />}
       </header>
 
       <main className="main">
@@ -68,15 +96,172 @@ export function App() {
               </label>
             ))}
           </div>
-          {jobId && <Viewer jobId={jobId} snapshot={view} shown={shown} />}
+          {jobId && (
+            <Viewer
+              jobId={jobId}
+              snapshot={view}
+              shown={shown}
+              markers={markers}
+              onPick={
+                picking
+                  ? (point, normal) => {
+                      setDraft((d) => ({ ...d, anchorKind: 'region', point, normal }))
+                      setPicking(false)
+                    }
+                  : null
+              }
+            />
+          )}
           <Timeline snaps={snaps} current={snap} live={live} onPick={setChosen} />
         </section>
         <aside className="side">
           <MetricsCard metrics={snap?.data.metrics ?? null} features={snap?.data.features} events={events} />
+          {jobId && <NotesPanel jobId={jobId} state={state} draft={draft} setDraft={setDraft} picking={picking} setPicking={setPicking} features={latestFeatures} />}
           <Questions events={events} />
           <Feed events={events} />
         </aside>
       </main>
+    </div>
+  )
+}
+
+function Controls({ jobId, state }: { jobId: string; state: JobState }) {
+  const [confirming, setConfirming] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const live = state.status === 'running' || state.status === 'paused'
+  useEffect(() => setConfirming(false), [jobId, state.status])
+  if (!live || state.stopRequested) return null
+  const act = async (type: 'pause' | 'resume' | 'stop') => {
+    setError(await post(jobId, 'control', { type }))
+    setConfirming(false)
+  }
+  return (
+    <div className="controls">
+      {state.status === 'running' ? <button onClick={() => act('pause')}>{t.controls.pause}</button> : <button onClick={() => act('resume')}>{t.controls.resume}</button>}
+      {confirming ? (
+        <>
+          <button className="danger" onClick={() => act('stop')}>
+            {t.controls.confirmStop}
+          </button>
+          <button onClick={() => setConfirming(false)}>{t.controls.cancel}</button>
+        </>
+      ) : (
+        <button onClick={() => setConfirming(true)}>{t.controls.stop}</button>
+      )}
+      {error && <span className="warn">{t.sendFailed(error)}</span>}
+    </div>
+  )
+}
+
+function NotesPanel({
+  jobId,
+  state,
+  draft,
+  setDraft,
+  picking,
+  setPicking,
+  features,
+}: {
+  jobId: string
+  state: JobState
+  draft: Draft
+  setDraft: (d: Draft) => void
+  picking: boolean
+  setPicking: (on: boolean) => void
+  features: string[]
+}) {
+  const [error, setError] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  const open = state.status === 'running' || state.status === 'paused'
+  const anchor: NoteAnchor | null =
+    draft.anchorKind === 'part'
+      ? { kind: 'part' }
+      : draft.anchorKind === 'feature'
+        ? draft.feature
+          ? { kind: 'feature', feature: draft.feature }
+          : null
+        : draft.point
+          ? { kind: 'region', point: draft.point, radius: draft.radius, ...(draft.normal ? { normal: draft.normal } : {}) }
+          : null
+  const send = async () => {
+    if (!anchor || !draft.text.trim()) return
+    setSending(true)
+    const err = await post(jobId, 'notes', { text: draft.text, priority: draft.priority, anchor })
+    setSending(false)
+    setError(err)
+    if (!err) setDraft({ ...EMPTY_DRAFT, priority: draft.priority, radius: draft.radius })
+  }
+  return (
+    <div className="card">
+      <h2>{t.notes}</h2>
+      {open ? (
+        <div className="note-form">
+          <textarea value={draft.text} placeholder={t.noteText} rows={3} maxLength={4000} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+          <select value={draft.priority} onChange={(e) => setDraft({ ...draft, priority: e.target.value as NotePriority })}>
+            {(Object.keys(t.priority) as NotePriority[]).map((p) => (
+              <option key={p} value={p}>
+                {t.priority[p]}
+              </option>
+            ))}
+          </select>
+          <div className="anchor-row">
+            <span>{t.anchor}</span>
+            <select value={draft.anchorKind} onChange={(e) => setDraft({ ...draft, anchorKind: e.target.value as NoteAnchor['kind'] })}>
+              <option value="region">{t.anchorRegion}</option>
+              <option value="feature">{t.anchorFeature}</option>
+              <option value="part">{t.anchorPart}</option>
+            </select>
+          </div>
+          {draft.anchorKind === 'region' && (
+            <div className="anchor-row">
+              <button className={picking ? 'active' : ''} onClick={() => setPicking(!picking)}>
+                {picking ? t.picking : t.pickOnScan}
+              </button>
+              <span className="muted">{draft.point ? t.picked(draft.point) : ''}</span>
+              <label>
+                {t.radius}{' '}
+                <input type="number" min={0.5} max={100} step={0.5} value={draft.radius} onChange={(e) => setDraft({ ...draft, radius: Math.max(0.5, Number(e.target.value) || 3) })} />
+              </label>
+            </div>
+          )}
+          {draft.anchorKind === 'feature' && (
+            <select value={draft.feature} onChange={(e) => setDraft({ ...draft, feature: e.target.value })}>
+              <option value="">—</option>
+              {features.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          )}
+          <button className="primary" disabled={!anchor || !draft.text.trim() || sending} onClick={send}>
+            {t.send}
+          </button>
+          {error && <span className="warn">{t.sendFailed(error)}</span>}
+        </div>
+      ) : (
+        <p className="muted">{t.notesClosed}</p>
+      )}
+      {state.notes.length === 0 ? (
+        <p className="muted">{t.noNotes}</p>
+      ) : (
+        <ul className="notes">
+          {[...state.notes].reverse().map((n) => (
+            <li key={n.noteId}>
+              <div>
+                <span className={`chip chip-note-${n.status}`}>{t.noteStatus[n.status]}</span> <small>{t.priorityShort[n.priority]}</small>{' '}
+                <small className="muted">{n.anchor.kind === 'feature' ? n.anchor.feature : n.anchor.kind === 'region' ? t.picked(n.anchor.point) : t.anchorPart}</small>
+              </div>
+              <div>{n.text}</div>
+              {n.reply && (
+                <small className="reply">
+                  {t.reply} {n.reply}
+                </small>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
