@@ -13,6 +13,7 @@ import { jobState, readJournal, type JournalEvent } from '../src/journal.ts'
 import { startPilotServer, type PilotServer } from '../src/pilot-server.ts'
 import { Queue } from '../src/queue.ts'
 import { checkUpstreamBuilt, findChrome } from '../src/upstream-adapter/index.ts'
+import { loadConfig } from '../src/config.ts'
 
 const ready = (() => {
   try {
@@ -26,7 +27,7 @@ const ready = (() => {
 const skip = !ready && 'needs Chrome and the upstream build'
 const plate = binaryStl(syntheticFixtures().find((f) => f.name === 'plate-hole')!.tris)
 
-function setup() {
+function setup(hole = '10') {
   const root = mkdtempSync(join(tmpdir(), 'eitri-queue-'))
   mkdirSync(join(root, 'scans'))
   const scan = (name: string) => {
@@ -34,8 +35,8 @@ function setup() {
     writeFileSync(path, plate)
     return path
   }
-  // The mock models the hole Ø8 (the scan's is Ø10) and applies a note naming a diameter.
-  const queue = new Queue({ agent: 'mock', auth: 'subscription', maxTurns: 100, timeoutMin: 5, root, pollMs: 200, agentEnv: { EITRI_MOCK_HOLE: '8' } })
+  // The scan's hole is Ø10; the mock models it at `hole` and applies a note naming a diameter.
+  const queue = new Queue({ agent: 'mock', auth: 'subscription', maxTurns: 100, timeoutMin: 5, root, pollMs: 200, agentEnv: { EITRI_MOCK_HOLE: hole }, config: loadConfig() })
   return { root, scan, queue }
 }
 const events = (root: string, jobId: string) => readJournal(join(root, 'jobs', jobId, 'journal.jsonl'))
@@ -99,8 +100,8 @@ test('a scan dropped in the inbox folder becomes a job and leaves the folder', {
   }
 })
 
-test('notes: one left on a queued job reaches the agent at its start; one on a finished job runs a correction pass on its result', { skip, timeout: 400_000 }, async () => {
-  const { root, scan, queue } = setup()
+test('notes: one left on a queued job reaches the agent at its start; one on a finished job runs a correction pass on its result', { skip, timeout: 600_000 }, async () => {
+  const { root, scan, queue } = setup('8')
   const pilot = await startPilotServer({ root, port: 0, queue })
   try {
     // Before the start.
@@ -114,9 +115,10 @@ test('notes: one left on a queued job reaches the agent at its start; one on a f
     assert.ok(read >= 0 && read < firstAdd, 'the note came with the first call, before any feature')
     assert.equal(ev.find((e): e is JournalEvent<'note.resolved'> => e.type === 'note.resolved')?.data.outcome, 'applied')
 
-    // After the end: a second job, done with the hole Ø8, then a note on its result.
+    // After the end: a second job, the hole left at Ø8 — short of the criteria, so to review — then a note on its result.
     const late = queue.add(scan('late'))
-    await until('late done', () => status(root, late) === 'done')
+    await until('late ended', () => status(root, late) === 'needs_review', 300_000)
+    assert.match(jobState(events(root, late)).endReason ?? '', /criteria not met/)
     const firstStep = jobState(events(root, late)).lastResult!.step
     assert.equal((await post(pilot, `api/jobs/${late}/notes`, note)).status, 202)
     assert.equal(jobState(events(root, late)).mode, 'correction', 're-queued for a correction pass')

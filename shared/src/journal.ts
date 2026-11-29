@@ -34,12 +34,71 @@ export interface Metrics {
   rms?: number
   p95?: number
   bodies?: number
+  /** |scan − model| at the 99th percentile, mm: the "maximum deviation" a stray scan point cannot set. */
+  p99?: number
+  /** Excess + missing material, % of the model's volume. */
+  volumeErrorPct?: number
+}
+
+/** One exit criterion not reached: what, the value read, the limit. */
+export interface Failed {
+  criterion: 'bodies' | 'within' | 'deviation' | 'volume'
+  value: number | null
+  limit: number
+}
+
+/** What a job must reach to be `done`; anything short is `needs_review`. */
+export interface Criteria {
+  tolerance: number
+  minWithinPct: number
+  maxDeviation: number
+  maxVolumeErrorPct: number
+}
+
+export interface Budgets {
+  maxCorrectionIterations: number
+  maxAgentTurns: number
+  maxWallClockMin: number
+  /** Tokens, cache reads counted at a tenth (as they are billed). */
+  maxTokens: number
+}
+
+/** The deterministic reading of the scan the plan is made from. */
+export interface FeatureGraph {
+  size: { min: number[]; max: number[] }
+  noise: number | null
+  planes: { id: string; normal: number[]; offset: number; area: number; sigma: number; box: { min: number[]; max: number[] } }[]
+  cylinders: { id: string; kind: 'hole' | 'boss'; radius: number; axis: number[]; point: number[]; from: number; to: number; sigma: number; area: number }[]
+  axes: { id: string; dir: number[]; point: number[]; radii: number[] }[]
+  extrusions: { dir: number[]; depth: number; planes: string[] }[]
+  symmetries: { normal: number[]; offset: number; planes: string[] }[]
+  patterns: { kind: 'circular' | 'linear'; of: string[]; count: number; detail: string }[]
+  notes: string[]
+}
+
+export interface PlanGroup {
+  name: string
+  features: { kind: string; purpose: string; basis?: string; values?: Record<string, unknown> }[]
+}
+
+export interface Plan {
+  archetype: string
+  groups: PlanGroup[]
+  assumptions: string[]
 }
 
 /** Payload of each event type. */
 export interface EventMap {
   /** The job exists and waits in the queue. */
-  'job.created': { jobId: string; scan: string; units: string; source?: string }
+  'job.created': { jobId: string; scan: string; units: string; source?: string; profile?: string }
+  /** The tolerance profile the job is judged by, chosen by the person. */
+  'job.profile_set': { profile: string; rid?: string }
+  'analysis.created': { graph: FeatureGraph; ms: number }
+  'plan.created': { plan: Plan; by: string; usage?: Usage; ms: number }
+  /** A budget ran out: the agent is told to hand over what it has. */
+  'budget.exceeded': { what: 'turns' | 'tokens' | 'wall_clock' | 'corrections'; used: number; limit: number }
+  /** A numeric correction made by the orchestrator without the LLM, kept or undone. */
+  'correction.tried': { feature: string; how: string; before: Metrics; after: Metrics; kept: boolean }
   /** Back in the queue: re-queued by the person, or for a correction pass after notes on the result. */
   'job.queued': { reason: string; mode: RunMode }
   /** A run begins: from the scan, or (correction) from the last exported project and its feature history. */
@@ -78,7 +137,7 @@ export interface EventMap {
      *  the scan file's coordinates moved into the model's frame. */
     scanPose: { r: number[]; t: number[] } | null
   }
-  'validation.result': { metrics: Metrics; met: boolean }
+  'validation.result': { metrics: Metrics; met: boolean; failed: Failed[]; profile: string; criteria: Criteria; phase: 'checkpoint' | 'final'; iteration: number }
   'progress.reported': { stage?: Stage; message: string }
   'note.created': { noteId: string; text: string; priority: NotePriority; anchor: NoteAnchor }
   /** Handed to the agent, as it was handed: a region placed on the model as it then stood. */

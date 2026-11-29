@@ -6,9 +6,9 @@
 // deviation maps) is cached on disk and the deviation runs in a worker thread.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
-import { extname, join, normalize, sep } from 'node:path'
+import { dirname, extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Worker } from 'node:worker_threads'
+import { made, runningMeshTasks } from './mesh-worker.ts'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { jobState, readJournal, type JournalEvent } from './journal.ts'
 import { appendRequest, parseRequest } from './inbox.ts'
@@ -40,6 +40,9 @@ export interface JobSummary {
   tolerance: number | null
   turns: number
   tokens: number
+  /** The last final validation against the exit criteria: met, not met, or not judged yet. */
+  criteriaMet: boolean | null
+  profile: string | null
 }
 
 /** What the window may ask of the queue, when `eitri serve` runs it. */
@@ -48,12 +51,36 @@ export interface QueueControl {
   move(jobId: string, to: number): void
   cancel(jobId: string): void
   requeue(jobId: string, mode?: 'fresh' | 'correction', reason?: string): void
+  setProfile(jobId: string, profile: string): void
+  resume(): void
+  paused: string | null
 }
 
-export async function startPilotServer({ root, port = 7420, queue }: { root: string; port?: number; queue?: QueueControl }): Promise<PilotServer> {
+/** The tolerance profiles the window offers. */
+export interface ProfileInfo {
+  name: string
+  label: string
+  tolerance: number
+  minWithinPct: number
+  maxDeviation: number
+  maxVolumeErrorPct: number
+}
+
+export async function startPilotServer({
+  root,
+  port = 7420,
+  queue,
+  profiles = [],
+  defaultProfile = null,
+}: {
+  root: string
+  port?: number
+  queue?: QueueControl
+  profiles?: ProfileInfo[]
+  defaultProfile?: string | null
+}): Promise<PilotServer> {
   const jobsDir = join(root, 'jobs')
   const jobDir = (id: string) => (JOB_ID.test(id) ? join(jobsDir, id) : null)
-  const pending = new Map<string, Promise<void>>()
 
   // shortcut: every journal is read on each list (the window asks every 3 s); cache by file size if jobs pile up.
   const listJobs = (): JobSummary[] => {
@@ -80,24 +107,12 @@ export async function startPilotServer({ root, port = 7420, queue }: { root: str
           withinPct: metrics?.withinPct ?? null,
           tolerance: metrics?.tolerance ?? null,
           turns: usage.reduce((n, e) => n + e.data.turn, 0),
+          criteriaMet: s.lastValidation?.phase === 'final' ? s.lastValidation.met : null,
+          profile: s.profile,
           tokens: usage.reduce((n, e) => n + e.data.usage.input_tokens + e.data.usage.output_tokens + (e.data.usage.cache_read_input_tokens ?? 0) + (e.data.usage.cache_creation_input_tokens ?? 0), 0),
         }
       })
       .sort((a, b) => String(b.created).localeCompare(String(a.created)))
-  }
-
-  /** A file made once by the worker; concurrent asks share the run. */
-  const made = (outPath: string, task: Record<string, unknown>): Promise<string> => {
-    if (existsSync(outPath)) return Promise.resolve(outPath)
-    if (!pending.has(outPath)) {
-      const run = new Promise<void>((done, fail) => {
-        const w = new Worker(new URL('./deviation-worker.ts', import.meta.url), { workerData: { ...task, outPath } })
-        w.once('error', fail)
-        w.once('exit', (code) => (code === 0 ? done() : fail(new Error(`pilot worker exited ${code}`))))
-      }).finally(() => pending.delete(outPath))
-      pending.set(outPath, run)
-    }
-    return pending.get(outPath)!.then(() => outPath)
   }
 
   /** The scan as one indexed mesh, made once per job. */
@@ -157,11 +172,15 @@ export async function startPilotServer({ root, port = 7420, queue }: { root: str
         try {
           const body = JSON.parse(await readBody(req)) as { action?: string; jobId?: unknown; to?: unknown }
           const jobId = typeof body.jobId === 'string' && JOB_ID.test(body.jobId) ? body.jobId : null
+          if (body.action === 'resume') {
+            queue.resume()
+            return send(res, 202, '{}')
+          }
           if (!jobId) throw new Error('jobId')
           if (body.action === 'move' && Number.isInteger(body.to)) queue.move(jobId, body.to as number)
           else if (body.action === 'cancel') queue.cancel(jobId)
           else if (body.action === 'requeue') queue.requeue(jobId, 'fresh')
-          else throw new Error('action: move (with to), cancel or requeue')
+          else throw new Error('action: move (with to), cancel, requeue or resume')
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
@@ -181,6 +200,13 @@ export async function startPilotServer({ root, port = 7420, queue }: { root: str
         }
         const status = jobState(readJournal(join(dir, 'journal.jsonl'))).status
         const live = status === 'running' || status === 'paused'
+        if (request.type === 'profile') {
+          if (!profiles.some((p) => p.name === request.profile)) return send(res, 400, JSON.stringify({ error: `no profile ${request.profile}` }))
+          if (status === 'queued' && queue) queue.setProfile(parts[2], request.profile)
+          else if (live) appendRequest(join(dir, 'inbox.jsonl'), request)
+          else return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
+          return send(res, 202, JSON.stringify({ rid: request.rid }))
+        }
         if (request.type !== 'note' && !live) return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
         // A note on a queued job waits in its inbox for the run; one on a finished job re-queues it for a correction pass.
         const ended = !live && status !== 'queued'
@@ -192,6 +218,15 @@ export async function startPilotServer({ root, port = 7420, queue }: { root: str
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, '{"error":"method not allowed"}')
       if (parts[0] === 'api') {
         if (parts[1] === 'jobs' && parts.length === 2) return send(res, 200, JSON.stringify(listJobs()))
+        if (parts[1] === 'profiles' && parts.length === 2) return send(res, 200, JSON.stringify({ profiles, defaultProfile }))
+        if (parts[1] === 'queue' && parts.length === 2) return send(res, 200, JSON.stringify({ serving: Boolean(queue), paused: queue?.paused ?? null }))
+        if (parts[1] === 'jobs' && parts[3] === 'report.md' && parts.length === 4) {
+          const report = (() => {
+            const s = jobState(readJournal(join(jobsDir, parts[2], 'journal.jsonl')))
+            return s.lastResult ? join(dirname(s.lastResult.step), 'report.md') : null
+          })()
+          return report && existsSync(report) ? sendFile(res, report, 'text/markdown; charset=utf-8') : send(res, 404, '{"error":"no report yet"}')
+        }
         const dir = parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
         if (!dir || !existsSync(dir)) return send(res, 404, '{"error":"no such job"}')
         if (parts[3] === 'scan.bin') return sendFile(res, await scanMesh(dir))
@@ -275,7 +310,7 @@ export async function startPilotServer({ root, port = 7420, queue }: { root: str
       for (const pump of pumps) pump()
       for (const c of wss.clients) c.close()
       await new Promise<void>((done) => http.close(() => done()))
-      await Promise.allSettled(pending.values())
+      await Promise.allSettled(runningMeshTasks())
     },
   }
 }

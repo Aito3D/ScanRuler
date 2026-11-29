@@ -176,3 +176,52 @@ and `upstream-main` branch (created from `upstream/main` at `58d6567`).
   same JSON/origin guards); without `eitri serve` they answer 503.
 - Known reasons are translated in the window; other end reasons (errors) are
   shown as the journal has them.
+
+## 2026-11-29: Phase 6
+
+- **The feature graph comes from upstream's `scan_segment`** (read-only): planes
+  with their fit sigma, and `curvedRuns`, which already names each round surface
+  as a cylinder (radius, axis, sigma) but not where its axis is. Eitri locates
+  the axis from the strips (each strip's point moved R along its normal lands on
+  it: towards the axis for a hole, away for a boss), merges runs of one surface,
+  claims the strips segmentation took for flat, snaps each cylinder's ends to
+  the faces square to its axis (segmentation stops ~1 mm short of every edge),
+  then derives axes, opposite-face depths, mirror candidates and repeats. Pure
+  geometry in `orchestrator/src/core/feature-graph.ts`; tested on answers
+  recorded from the real app on the synthetic fixtures. No `element_fit`: it
+  would add elements and undo steps to the session before the agent starts.
+  "Form error" per primitive is not in upstream's answer; the graph gives sigma.
+- **Planning is one `claude -p` call with no tools and no MCP server**, so it
+  carries neither the 50 k tokens of tool schemas nor the guides. Its JSON is
+  checked; if it fails, the build agent plans for itself (as upstream's guides
+  teach) and the journal says so. The build agent gets the plan, the compact
+  graph and the exit criteria in its task.
+- **Exit criteria**: share within tolerance and volume error from
+  `reverse_body_review` at the job's tolerance (volume error = excess + missing,
+  % of the model's volume, as upstream reports it); "maximum deviation" is the
+  99th percentile of Eitri's own |scan − model| distances (fine tessellation):
+  a true maximum would be set by one stray scan point. A reading that could not
+  be taken fails its criterion. Checkpoints are validated too, and the agent sees
+  the result.
+- **Numeric correction without the LLM**: `reverse_feature_refit` on the worst
+  features by upstream's per-feature score (extent of an extrude, radius of a
+  fillet, distance of a chamfer, angle of a draft), each wrapped in
+  `history_checkpoint` / `history_restore`, kept only when the share within
+  tolerance rises by 0.5 point without more volume error. Then, only if criteria
+  still fail, one agent pass given the failed criteria and upstream's places
+  (structural errors). Both count against `maxCorrectionIterations`.
+- **Budgets at the tool-call boundary**: past turns, tokens or minutes, every
+  upstream call is refused with "hand over now" while `finish_job`,
+  `resolve_note` and the like still work; after 5 refused calls the agent is
+  ended. The CLI's own `--max-turns` and the wall-clock kill stay as backstops.
+  Paused time does not count.
+- **Credit exhaustion** (api_key mode) is read from the CLI's answer; the job goes
+  back to the front of the queue and the queue pauses (window: "Reprendre la
+  file") or carries on with the subscription, as `auth.onCreditExhausted` says.
+- **The report is made from the journal only**, French text in
+  `orchestrator/src/locale-fr.ts`.
+- **Profiles are named in French** (`usine`, `impression`, `fonderie`, `libre`)
+  since they are chosen in the window; criteria per profile are a first guess
+  to tune on real parts.
+- Bug found by the queue test: validation results are cached by folder, and a
+  job's second run reused the first's deviation map. Folders now carry the run.

@@ -46,6 +46,40 @@ Options: `--agent claude|mock` (mock models the bounding box, no LLM),
 `--auth subscription|api_key` (api_key reads `ANTHROPIC_API_KEY` from
 `orchestrator/.env`), `--model`, `--max-turns` (150), `--timeout-min` (60).
 
+## Pipeline and guardrails
+
+Each fresh run goes: **ingest** (open the scan) → **analyze** (no LLM: upstream's
+segmentation read into a feature graph — planes, holes and bosses with axes,
+opposite-face depths, mirror planes, repeats) → **plan** (one LLM call, no tools:
+the graph, the tolerance profile and any notes become an ordered feature plan)
+→ **build** (the agent, given the plan and the graph, one feature group at a
+time; every checkpoint is validated) → **validate** (exit criteria) →
+**correct** (first without the LLM: the worst-fitting features' numbers refitted
+to the scan, each kept only if the fit improves; then, only if criteria still
+fail, one agent pass on what is structurally wrong) → **export** (STEP,
+`.scanruler`, `report.md` and `report.json`).
+
+A job is `done` only when its exit criteria are met; otherwise, or when a budget
+ran out or the person stopped it, `needs_review` with the reason.
+
+`orchestrator/config.json` holds the defaults; put your own in
+`orchestrator/config.local.json` (git-ignored, merged key by key):
+
+- `profiles`: tolerance profiles (`usine` ±0.1 mm, `impression` ±0.2,
+  `fonderie` ±0.3, `libre` ±0.5), each with its exit criteria: share of the scan
+  within tolerance, deviation at the 99th percentile, volume error. Pick one per
+  job with `--profile` or in the pilot window (until the job ends).
+- `budgets`: correction passes, agent turns, minutes, tokens (cache reads counted
+  at a tenth).
+- `auth`: `mode` (`subscription` | `api_key`), `queueMode` (the queue's own, or
+  null), `onCreditExhausted` (`pause_queue` | `fallback_subscription`).
+- `agent.model`, `agent.planModel`: models, or null for the CLI's default.
+
+The report lists every feature as measured, partly supported or inferred (the
+agent's hand-over; a feature it did not label is flagged), the roundings to
+nominal values with their reasons, assumptions and open questions, notes and
+their outcome, automatic corrections, validations, budgets and usage.
+
 ## Queue
 
 ```bash

@@ -13,6 +13,7 @@ import type { Journal } from './journal.ts'
 export type InboxRequest =
   | { rid: string; type: 'note'; text: string; priority: NotePriority; anchor: NoteAnchor }
   | { rid: string; type: 'pause' | 'resume' | 'stop' }
+  | { rid: string; type: 'profile'; profile: string }
 
 const PRIORITIES: NotePriority[] = ['info', 'correction', 'stop']
 export const NOTE_TEXT_MAX = 4000
@@ -27,6 +28,10 @@ export function parseRequest(raw: unknown): InboxRequest {
   const r = raw as Record<string, any>
   const rid = typeof r.rid === 'string' && /^[\w-]{8,64}$/.test(r.rid) ? r.rid : randomUUID()
   if (r.type === 'pause' || r.type === 'resume' || r.type === 'stop') return { rid, type: r.type }
+  if (r.type === 'profile') {
+    if (typeof r.profile !== 'string' || !/^[\w-]{1,40}$/.test(r.profile)) throw new Error('profile: a profile name')
+    return { rid, type: 'profile', profile: r.profile }
+  }
   if (r.type !== 'note') throw new Error('type: note, pause, resume or stop')
   const text = typeof r.text === 'string' ? r.text.trim() : ''
   if (!text || text.length > NOTE_TEXT_MAX) throw new Error(`text: 1 to ${NOTE_TEXT_MAX} characters`)
@@ -64,6 +69,9 @@ export function watchInbox(path: string, journal: Journal, state: JobState, ever
         break
       case 'stop':
         if (!state.stopRequested) journal.append('job.stop_requested', { rid: req.rid })
+        break
+      case 'profile':
+        journal.append('job.profile_set', { profile: req.profile, rid: req.rid })
         break
     }
   }

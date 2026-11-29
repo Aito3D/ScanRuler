@@ -1,0 +1,25 @@
+{
+  "units": "mm",
+  "auth": {
+    "mode": "subscription",
+    "queueMode": null,
+    "onCreditExhausted": "pause_queue"
+  },
+  "agent": {
+    "model": null,
+    "planModel": null
+  },
+  "defaultProfile": "usine",
+  "profiles": {
+    "usine": { "label": "Pièce usinée", "tolerance": 0.1, "minWithinPct": 90, "maxDeviation": 0.3, "maxVolumeErrorPct": 2 },
+    "impression": { "label": "Pièce imprimée", "tolerance": 0.2, "minWithinPct": 85, "maxDeviation": 0.6, "maxVolumeErrorPct": 3 },
+    "fonderie": { "label": "Pièce de fonderie", "tolerance": 0.3, "minWithinPct": 80, "maxDeviation": 1, "maxVolumeErrorPct": 5 },
+    "libre": { "label": "Forme libre", "tolerance": 0.5, "minWithinPct": 75, "maxDeviation": 1.5, "maxVolumeErrorPct": 8 }
+  },
+  "budgets": {
+    "maxCorrectionIterations": 2,
+    "maxAgentTurns": 150,
+    "maxWallClockMin": 60,
+    "maxTokens": 3000000
+  }
+}

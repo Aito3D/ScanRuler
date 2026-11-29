@@ -9,6 +9,7 @@ import { extname, join } from 'node:path'
 import { appendRequest, parseRequest } from './inbox.ts'
 import { Journal, jobState, readJournal, type JobState } from './journal.ts'
 import { createJob, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
+import type { Config } from './config.ts'
 
 export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj', '.3mf']
 /** A file in the inbox is taken once its size has held still this long: a scan still being copied is left alone. */
@@ -18,6 +19,7 @@ export interface QueueOptions extends RunOptions {
   root: string
   inboxDir?: string
   pollMs?: number
+  config: Config
 }
 
 const journalOf = (root: string, jobId: string) => join(root, 'jobs', jobId, 'journal.jsonl')
@@ -68,24 +70,54 @@ export class Queue {
   private loopDone: Promise<void> | null = null
   private watcher: ReturnType<typeof setInterval> | null = null
   current: string | null = null
+  /** Set when the API key ran out of credit (auth.onCreditExhausted: pause_queue). */
+  paused: string | null = null
+  /** The subscription stands in for the key once its credit ran out (fallback_subscription). */
+  private authOverride: RunOptions['auth'] | null = null
 
   constructor(o: QueueOptions) {
     this.o = o
     this.orderPath = join(o.root, 'jobs', 'queue.json')
     this.inboxDir = o.inboxDir ?? join(o.root, 'inbox')
+    this.paused = this.file().paused
   }
 
-  private saved(): string[] {
+  private file(): { order: string[]; paused: string | null } {
     try {
-      return (JSON.parse(readFileSync(this.orderPath, 'utf8')) as { order?: string[] }).order ?? []
+      const f = JSON.parse(readFileSync(this.orderPath, 'utf8')) as { order?: string[]; paused?: string | null }
+      return { order: f.order ?? [], paused: f.paused ?? null }
     } catch {
-      return []
+      return { order: [], paused: null }
     }
   }
 
-  private save(order: string[]) {
+  private saved(): string[] {
+    return this.file().order
+  }
+
+  private save(order: string[], paused = this.paused) {
     mkdirSync(join(this.o.root, 'jobs'), { recursive: true })
-    writeFileSync(this.orderPath, JSON.stringify({ order }, null, 1))
+    writeFileSync(this.orderPath, JSON.stringify({ order, paused }, null, 1))
+  }
+
+  /** The queue picks no new job until resumed (a run in progress goes on). */
+  pause(reason: string) {
+    this.paused = reason
+    this.save(this.order())
+  }
+
+  resume() {
+    this.paused = null
+    this.save(this.order())
+    this.wake?.()
+  }
+
+  /** The tolerance profile a job that is not running will be judged by. */
+  setProfile(jobId: string, profile: string) {
+    if (!this.o.config.profiles[profile]) throw new Error(`no profile ${profile}`)
+    const s = this.stateOf(jobId)
+    if (s.status === 'running' || s.status === 'paused') appendRequest(join(this.o.root, 'jobs', jobId, 'inbox.jsonl'), parseRequest({ type: 'profile', profile }))
+    else new Journal(journalOf(this.o.root, jobId)).append('job.profile_set', { profile })
   }
 
   order(): string[] {
@@ -172,7 +204,7 @@ export class Queue {
     const crashed = readJobs(this.o.root).filter((j) => j.state.status === 'running' || j.state.status === 'paused').map((j) => j.jobId)
     while (!this.stopped) {
       const recover = crashed.shift()
-      const next = recover ?? this.order()[0]
+      const next = recover ?? (this.paused ? undefined : this.order()[0])
       if (!next) {
         await new Promise<void>((done) => {
           this.wake = done
@@ -182,9 +214,22 @@ export class Queue {
         continue
       }
       this.current = next
+      const auth = this.authOverride ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
       try {
-        const r = recover ? await recoverJob(next, this.o) : await startQueuedJob(next, this.o)
+        const r = recover ? await recoverJob(next, { ...this.o, auth }) : await startQueuedJob(next, { ...this.o, auth })
         this.o.log?.(`${next}: ${r.status}${r.error ? ` (${r.error})` : ''}`)
+        if (r.creditExhausted) {
+          // The job goes back to the front: it is not the part's fault the key ran dry.
+          this.requeue(next, 'fresh', 'API credit exhausted')
+          this.save([next, ...this.order().filter((id) => id !== next)])
+          if (this.o.config.auth.onCreditExhausted === 'fallback_subscription') {
+            this.authOverride = 'subscription'
+            this.o.log?.('API credit exhausted: the queue goes on with the subscription')
+          } else {
+            this.pause('API credit exhausted')
+            this.o.log?.('API credit exhausted: the queue is paused until resumed from the pilot window')
+          }
+        }
       } catch (e) {
         this.o.log?.(`${next}: could not run: ${e instanceof Error ? e.message : e}`)
         // A job that cannot even start must not block the queue.

@@ -53,6 +53,8 @@ export interface JobSummary {
   tolerance: number | null
   turns: number
   tokens: number
+  criteriaMet: boolean | null
+  profile: string | null
 }
 
 /** The jobs on disk, refreshed every few seconds. */

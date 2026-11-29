@@ -2,7 +2,7 @@
 // The pilot window: a pure observer of one job's journal. Scrubbing the
 // timeline or orbiting the view changes only this window.
 import { useEffect, useMemo, useState } from 'react'
-import type { JournalEvent, Metrics, NoteAnchor, NotePriority } from '../../shared/src/journal.ts'
+import type { Failed, JournalEvent, Metrics, NoteAnchor, NotePriority } from '../../shared/src/journal.ts'
 import { jobState, type JobState } from '../../shared/src/jobState.ts'
 import { t } from './locale.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
@@ -93,6 +93,12 @@ export function App() {
         <span className={`chip chip-${state.status}`}>{t.status[state.status]}</span>
         {state.stage && state.status === 'running' && <span className="stage">{t.stage[state.stage]}</span>}
         {!connected && jobId && (state.status === 'running' || state.status === 'paused') && <span className="warn">{t.disconnected}</span>}
+        {jobId && <ProfilePicker jobId={jobId} state={state} />}
+        {jobId && state.lastResult && (
+          <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/report.md`} target="_blank" rel="noreferrer">
+            {t.report}
+          </a>
+        )}
         {jobId && connected && <Controls jobId={jobId} state={state} />}
       </header>
 
@@ -133,12 +139,91 @@ export function App() {
           <Timeline snaps={snaps} current={snap} live={live} onPick={setChosen} />
         </section>
         <aside className="side">
+          <CriteriaCard state={state} />
           <MetricsCard metrics={snap?.data.metrics ?? null} features={snap?.data.features} events={events} />
           {jobId && <NotesPanel jobId={jobId} state={state} draft={draft} setDraft={setDraft} picking={picking} setPicking={setPicking} features={latestFeatures} />}
           <Questions events={events} />
           <Feed events={events} />
         </aside>
       </main>
+    </div>
+  )
+}
+
+interface ProfileInfo {
+  name: string
+  label: string
+  tolerance: number
+}
+
+function useProfiles(): { profiles: ProfileInfo[]; defaultProfile: string | null } {
+  const [p, setP] = useState<{ profiles: ProfileInfo[]; defaultProfile: string | null }>({ profiles: [], defaultProfile: null })
+  useEffect(() => {
+    fetch('/api/profiles')
+      .then((r) => r.json())
+      .then(setP)
+      .catch(() => {})
+  }, [])
+  return p
+}
+
+/** The tolerance profile the job is judged by; it can change until the job ends. */
+function ProfilePicker({ jobId, state }: { jobId: string; state: JobState }) {
+  const { profiles, defaultProfile } = useProfiles()
+  const [error, setError] = useState<string | null>(null)
+  const open = state.status === 'queued' || state.status === 'running' || state.status === 'paused'
+  if (!profiles.length) return null
+  return (
+    <label className="job-pick">
+      {t.profile}
+      <select
+        value={state.profile ?? defaultProfile ?? ''}
+        disabled={!open}
+        onChange={async (e) => setError(await post(jobId, 'control', { type: 'profile', profile: e.target.value }))}
+      >
+        {profiles.map((p) => (
+          <option key={p.name} value={p.name}>
+            {p.label} (±{p.tolerance} mm)
+          </option>
+        ))}
+      </select>
+      {error && <span className="warn">{t.sendFailed(error)}</span>}
+    </label>
+  )
+}
+
+function CriteriaCard({ state }: { state: JobState }) {
+  const v = state.lastValidation
+  const row = (criterion: Failed['criterion'], label: string, want: string, got: string) => {
+    const bad = v?.failed.some((f) => f.criterion === criterion)
+    return (
+      <tr key={criterion} className={bad ? 'bad' : 'good'}>
+        <td>{label}</td>
+        <td>{want}</td>
+        <td>{got}</td>
+        <td>{bad ? '✗' : '✓'}</td>
+      </tr>
+    )
+  }
+  return (
+    <div className="card">
+      <h2>{t.criteria}</h2>
+      {!v ? (
+        <p className="muted">{t.criteriaPending}</p>
+      ) : (
+        <>
+          <p className={v.met ? 'ok' : 'warn'}>
+            {v.met ? t.met : t.notMet} · <small className="muted">{t.criteriaPhase[v.phase]}</small>
+          </p>
+          <table className="criteria">
+            <tbody>
+              {row('within', t.criterion.within(fmt(v.criteria.tolerance, 2)), `≥ ${v.criteria.minWithinPct} %`, v.metrics.withinPct === undefined ? '—' : `${v.metrics.withinPct.toFixed(1)} %`)}
+              {row('deviation', t.criterion.deviation, `≤ ${v.criteria.maxDeviation}`, fmt(v.metrics.p99))}
+              {row('volume', t.criterion.volume, `≤ ${v.criteria.maxVolumeErrorPct} %`, v.metrics.volumeErrorPct === undefined ? '—' : `${v.metrics.volumeErrorPct.toFixed(2)} %`)}
+            </tbody>
+          </table>
+        </>
+      )}
     </div>
   )
 }
@@ -288,8 +373,24 @@ function QueueView({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (jobId: strin
   const rows = [...jobs.filter((j) => j.position !== null).sort((a, b) => a.position! - b.position!), ...jobs.filter((j) => j.position === null)]
   const queued = rows.filter((j) => j.position !== null).length
   const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)} k` : String(n))
+  const [paused, setPaused] = useState<string | null>(null)
+  useEffect(() => {
+    const load = () =>
+      fetch('/api/queue')
+        .then((r) => r.json())
+        .then((q: { paused: string | null }) => setPaused(q.paused))
+        .catch(() => {})
+    load()
+    const timer = setInterval(load, 3000)
+    return () => clearInterval(timer)
+  }, [])
   return (
     <section className="queue">
+      {paused && (
+        <p className="warn">
+          {t.queuePaused(t.reasons[paused] ?? paused)} <button onClick={() => act({ action: 'resume' })}>{t.resumeQueue}</button>
+        </p>
+      )}
       {error && <p className="warn">{t.sendFailed(error.includes('eitri serve') ? t.queue.noQueue : error)}</p>}
       {rows.length === 0 ? (
         <p className="muted">{t.queue.empty}</p>
@@ -302,6 +403,7 @@ function QueueView({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (jobId: strin
               <th>{t.queue.statusCol}</th>
               <th>{t.queue.fitCol}</th>
               <th>{t.queue.attemptsCol}</th>
+              <th>{t.queue.criteriaCol}</th>
               <th>{t.queue.usageCol}</th>
               <th>{t.queue.actionsCol}</th>
             </tr>
@@ -325,6 +427,7 @@ function QueueView({ jobs, onOpen }: { jobs: JobSummary[]; onOpen: (jobId: strin
                   </td>
                   <td>{j.withinPct === null ? '—' : `${j.withinPct.toFixed(1)} % ${t.within(fmt(j.tolerance ?? undefined, 2))}`}</td>
                   <td>{j.attempts}</td>
+                  <td className={j.criteriaMet === false ? 'warn' : j.criteriaMet ? 'ok' : ''}>{j.criteriaMet === null ? '—' : j.criteriaMet ? `✓ ${t.met}` : `✗ ${t.notMet}`}</td>
                   <td>{j.tokens ? `${k(j.tokens)} · ${j.turns} ${t.turns}` : '—'}</td>
                   <td>
                     <div className="row-actions">
@@ -502,7 +605,19 @@ function feedLine(e: JournalEvent): { cls: string; text: string } | null {
     case 'job.finished':
       return { cls: 'sys', text: t.feed.finished(t.status[e.data.status]) }
     case 'job.failed':
-      return { cls: 'err', text: `${t.feed.failed} — ${e.data.error}` }
+      return { cls: 'err', text: `${t.feed.failed} — ${t.reasons[e.data.error] ?? e.data.error}` }
+    case 'analysis.created':
+      return { cls: 'stage', text: t.feed.analysis(e.data.graph.planes.length, e.data.graph.cylinders.length) }
+    case 'plan.created':
+      return { cls: 'progress', text: t.feed.plan(e.data.plan.archetype, e.data.plan.groups.length) }
+    case 'validation.result':
+      return { cls: e.data.met ? 'snap' : 'err', text: t.feed.validation(e.data.met, t.criteriaPhase[e.data.phase]) }
+    case 'correction.tried':
+      return { cls: e.data.kept ? 'snap' : 'tool', text: t.feed.correction(e.data.feature, e.data.kept) }
+    case 'budget.exceeded':
+      return { cls: 'err', text: t.feed.budget(t.budgetWhat[e.data.what] ?? e.data.what, e.data.used, e.data.limit) }
+    case 'job.profile_set':
+      return { cls: 'sys', text: t.feed.profile(e.data.profile) }
     default:
       return null
   }

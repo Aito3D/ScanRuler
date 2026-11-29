@@ -114,3 +114,11 @@ button:disabled { opacity: 0.45; cursor: default; }
 .row-actions { display: flex; gap: 4px; justify-content: flex-end; }
 button.link { background: none; border: none; padding: 0; color: var(--text); text-decoration: underline; text-decoration-color: var(--line); }
 button.link:hover { text-decoration-color: var(--accent); }
+
+a.button { color: var(--text); text-decoration: none; background: #22262b; border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; }
+a.button:hover { border-color: var(--accent); }
+.ok { color: var(--ok); }
+.criteria { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.criteria td { padding: 3px 4px; border-top: 1px solid #20242a; }
+.criteria tr.bad td { color: #ffb4ab; }
+.criteria td:last-child { text-align: right; }

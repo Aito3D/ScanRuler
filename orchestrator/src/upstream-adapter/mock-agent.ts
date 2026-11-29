@@ -6,6 +6,8 @@
 // EITRI_MOCK_STALL=1: hang after the checkpoint, for the kill-and-recover test.
 // EITRI_MOCK_DELAY_MS: pause after each call, so a test can watch a job that is still running.
 // EITRI_MOCK_HOLE=<diameter>: also cut a round hole through the middle.
+// EITRI_MOCK_HEIGHT_OFF=<mm>: extrude the block that much taller than the scan (a numeric error to correct).
+// EITRI_MOCK_LABEL_WRONG=1: hand over a wrongly named feature first (finish_job sends it back).
 // EITRI_MOCK_AWAIT_NOTES=1: after building, keep checkpointing until notes come,
 //   then apply each the way the real agent should: a correction naming a
 //   diameter edits the existing hole sketch, anything else is declined.
@@ -55,7 +57,7 @@ try {
   if (!names.has('Block')) {
     await call('log_open_question', { question: 'Are the edges sharp?', assumption: 'Sharp: the mock models no rounds.' })
     await call('reverse_feature_add', {
-      feature: { kind: 'extrude', name: 'Block', sketchId: 'Outline', regions: 'all', extent: { kind: 'distance', from: min[2], to: max[2] }, op: 'new' },
+      feature: { kind: 'extrude', name: 'Block', sketchId: 'Outline', regions: 'all', extent: { kind: 'distance', from: min[2], to: max[2] + Number(process.env.EITRI_MOCK_HEIGHT_OFF ?? 0) }, op: 'new' },
       detail: 'none',
     })
     await call('checkpoint', { label: 'block' })
@@ -86,7 +88,10 @@ try {
     }
   }
   result = `Mock agent: block ${max.map((v, k) => (v - min[k]).toFixed(2)).join(' × ')} mm from the bounding box.`
-  await call('finish_job', { summary: result, features: [{ name: 'Block', support: 'measured', basis: 'bounding box' }], roundings: [] })
+  const built = ((await call('reverse_feature_list', { detail: 'brief' })).features ?? []).map((f: { name: string }) => f.name)
+  // EITRI_MOCK_LABEL_WRONG=1: first hand over a label that names no feature, as a model might.
+  if (process.env.EITRI_MOCK_LABEL_WRONG === '1') await call('finish_job', { summary: result, features: [{ name: 'Plate (sketch + extrude)', support: 'measured' }], roundings: [] }).catch(() => {})
+  await call('finish_job', { summary: result, features: built.map((name: string) => ({ name, support: 'measured', basis: 'bounding box' })), roundings: [] })
 } catch (e) {
   isError = true
   result = e instanceof Error ? e.message : String(e)

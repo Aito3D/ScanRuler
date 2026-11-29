@@ -36,6 +36,9 @@ export interface JobState {
   created: string | null
   /** The latest end: why a run failed, was cancelled or needs review. */
   endReason: string | null
+  /** The tolerance profile the job is judged by; null: the default one. */
+  profile: string | null
+  lastValidation: EventMap['validation.result'] | null
 }
 
 export const emptyJobState = (): JobState => ({
@@ -56,6 +59,8 @@ export const emptyJobState = (): JobState => ({
   lastResult: null,
   created: null,
   endReason: null,
+  profile: null,
+  lastValidation: null,
 })
 
 /** One event folded into the state, in place: a live reader keeps its state
@@ -67,6 +72,14 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.scan = e.data.scan
       s.status = 'queued'
       s.created = e.ts
+      s.profile = e.data.profile ?? null
+      break
+    case 'job.profile_set':
+      s.profile = e.data.profile
+      if (e.data.rid) s.rids.add(e.data.rid)
+      break
+    case 'validation.result':
+      s.lastValidation = e.data
       break
     case 'job.queued':
       s.status = 'queued'

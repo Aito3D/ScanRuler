@@ -29,7 +29,7 @@ const post = (port: number, path: string, body: string, headers: Record<string, 
   })
 
 test('writes are accepted only from the window, well-formed, for a live job', async () => {
-  const pilot = await startPilotServer({ root, port: 0 })
+  const pilot = await startPilotServer({ root, port: 0, profiles: [{ name: 'usine', label: 'Usinée', tolerance: 0.1, minWithinPct: 90, maxDeviation: 0.3, maxVolumeErrorPct: 2 }] })
   const port = Number(new URL(pilot.url).port)
   const json = { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` }
   const note = JSON.stringify({ text: 'Le trou fait Ø10', priority: 'correction', anchor: { kind: 'region', point: [35, 20, 4], radius: 3 } })
@@ -48,6 +48,9 @@ test('writes are accepted only from the window, well-formed, for a live job', as
     assert.equal(await post(port, '/api/jobs/waiting/notes', note, json), 202, 'a note on a queued job waits for its run')
     assert.equal(await post(port, '/api/jobs/waiting/control', '{"type":"pause"}', json), 409, 'nothing to pause yet')
     assert.equal(await post(port, '/api/queue', '{"action":"cancel","jobId":"waiting"}', json), 503, 'no queue without eitri serve')
+    assert.equal(await post(port, '/api/jobs/live/control', '{"type":"profile","profile":"usine"}', json), 202, 'a running job takes a profile through its inbox')
+    assert.equal(await post(port, '/api/jobs/live/control', '{"type":"profile","profile":"nope"}', json), 400, 'only a known profile')
+    assert.equal(await post(port, '/api/jobs/ended/control', '{"type":"profile","profile":"usine"}', json), 409, 'not once the job has ended')
     assert.equal(await post(port, '/api/jobs/nope/notes', note, json), 404)
     assert.ok(!existsSync(join(root, 'jobs', 'ended', 'inbox.jsonl')))
   } finally {

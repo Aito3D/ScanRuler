@@ -12,7 +12,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Journal, JobState, NoteState } from './journal.ts'
 import type { Stage, Support } from '../../shared/src/journal.ts'
-import { agentMayCall, agentTools, batchedTools, captureSnapshot, changesModel, locateScanPoint, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
+import { agentMayCall, agentTools, batchedTools, captureSnapshot, changesModel, locateScanPoint, modelFeatureNames, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
 
 export const PROXY_SERVER_NAME = 'eitri'
 /** Claude Code names an MCP server's tools mcp__<server>__<tool>; this allows them all. */
@@ -59,7 +59,7 @@ const OWN_TOOLS = [
   },
   {
     name: 'finish_job',
-    description: 'Hand the finished model over, once, at the end. Eitri then exports the STEP and the project and writes the report from this.',
+    description: 'Hand the finished model over, once, at the end. Eitri then exports the STEP and the project and writes the report from this. features: one entry per feature of the model, named exactly as reverse_feature_list names it (sketches included), each with its support and basis.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -100,7 +100,25 @@ export interface ProxyOptions {
   instructions?: string
   /** Called once a stop has been answered to the agent: end it. */
   onStop?: () => void
+  /** The job's tolerance, mm: snapshots read the model at it. */
+  tolerance?: () => number
+  /** A budget run out, if any: the agent is told to hand over. */
+  overBudget?: () => BudgetHit | null
+  onBudget?: (hit: BudgetHit) => void
+  /** At each checkpoint: the model against the exit criteria, for the agent and the journal. */
+  onCheckpoint?: (snapshot: number) => Promise<unknown>
 }
+
+export interface BudgetHit {
+  what: 'turns' | 'tokens' | 'wall_clock'
+  used: number
+  limit: number
+}
+
+/** Own tools an agent over budget may still call, to hand over cleanly. */
+const WHILE_OVER_BUDGET = new Set(['finish_job', 'resolve_note', 'read_notes', 'log_open_question', 'report_progress'])
+/** Refused calls after a budget ran out before the agent is ended. */
+const OVER_BUDGET_GRACE = 5
 
 export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   const { up, journal } = o
@@ -123,7 +141,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     const dir = join(o.jobDir, 'snapshots', String(n))
     mkdirSync(dir, { recursive: true })
     const saveProject = forceProject || Date.now() - lastProjectAt >= PROJECT_EVERY_MS
-    const s = await captureSnapshot(up, dir, { saveProject })
+    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.() })
     if (s.project) lastProjectAt = Date.now()
     journal.append('snapshot.created', { n, afterTool, dir, ...s })
     return s
@@ -174,12 +192,23 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
       }
       case 'checkpoint': {
         const s = await snapshot(`checkpoint${args.label ? `: ${args.label}` : ''}`, true)
-        return text(JSON.stringify({ saved: Boolean(s.project), metrics: s.metrics }))
+        const exit = await o.onCheckpoint?.(snapshotN).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }))
+        return text(JSON.stringify({ saved: Boolean(s.project), metrics: s.metrics, ...(exit ? { exitCriteria: exit } : {}) }))
       }
       case 'finish_job': {
         const open = unresolved()
         if (open.length) return text(`${open.length} note(s) still open: handle each and resolve_note first.\n${pilotNotes(await deliver(open))}`, true)
         const features = Array.isArray(args.features) ? args.features.filter((f: any) => f && SUPPORT.includes(f.support)) : []
+        // The report labels each feature by name: once, a hand-over that misses or misnames them is sent back.
+        if (!finishChecked) {
+          finishChecked = true
+          const names = await modelFeatureNames(up)
+          const labelled = new Set(features.map((f: any) => String(f.name)))
+          const missing = names.filter((n) => !labelled.has(n))
+          const unknown = [...labelled].filter((n) => !names.includes(n))
+          if (names.length && (missing.length || unknown.length))
+            return text(`finish_job: label every feature by its exact name. The model's features: ${JSON.stringify(names)}.${missing.length ? ` Not labelled: ${JSON.stringify(missing)}.` : ''}${unknown.length ? ` Not in the model: ${JSON.stringify(unknown)}.` : ''} Call finish_job again.`, true)
+        }
         const roundings = Array.isArray(args.roundings) ? args.roundings : []
         journal.append('agent.finished', { summary: String(args.summary ?? ''), features, roundings })
         return text('Handed over. Stop now: Eitri exports and writes the report.')
@@ -200,7 +229,10 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
       })
     })
   let stopAnswered = false
+  let finishChecked = false
   let first = true
+  let budgetSaid = false
+  let refusedOverBudget = 0
 
   const handle = (tool: string, args: Record<string, unknown>) =>
     serial(async (): Promise<RawResult> => {
@@ -214,6 +246,18 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
           setTimeout(() => o.onStop?.(), 0)
         }
         return text(`The person stopped this job. Do not call any more tools; end your turn now with a one-line summary.${said}`, true)
+      }
+      const hit = o.overBudget?.()
+      if (hit && !OWN_TOOLS.some((t) => t.name === tool && WHILE_OVER_BUDGET.has(t.name))) {
+        if (!budgetSaid) {
+          budgetSaid = true
+          o.onBudget?.(hit)
+        }
+        if (++refusedOverBudget >= OVER_BUDGET_GRACE && !stopAnswered) {
+          stopAnswered = true
+          setTimeout(() => o.onStop?.(), 0)
+        }
+        return text(`Budget reached (${hit.what}: ${hit.used} of ${hit.limit}). Stop modelling: call finish_job now with the model as it stands, every feature's support and the roundings.`, true)
       }
       const id = ++toolId
       const started = Date.now()

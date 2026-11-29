@@ -11,9 +11,10 @@ import { writeSyntheticFixtures } from './fixtures.ts'
 import { startPilotServer, type PilotServer } from './pilot-server.ts'
 import { recoverJob, runJob, type RunOptions } from './run.ts'
 import { Queue } from './queue.ts'
+import { loadConfig } from './config.ts'
 import { REPO } from './upstream-adapter/index.ts'
 
-const USAGE = `usage: eitri run <scan> [--agent claude|mock] [--auth subscription|api_key] [--model m] [--max-turns n] [--timeout-min n] [--root dir] [--pilot-port n] [--no-pilot]
+const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [--auth subscription|api_key] [--model m] [--max-turns n] [--timeout-min n] [--root dir] [--pilot-port n] [--no-pilot]
        eitri recover <jobId> [same options]
        eitri serve [--inbox dir] [same options as run]
        eitri pilot [--root dir] [--pilot-port n]
@@ -23,10 +24,12 @@ const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
     agent: { type: 'string', default: 'claude' },
-    auth: { type: 'string', default: 'subscription' },
+    // Unset: orchestrator/config.json (and config.local.json) decide.
+    auth: { type: 'string' },
     model: { type: 'string' },
-    'max-turns': { type: 'string', default: '150' },
-    'timeout-min': { type: 'string', default: '60' },
+    'max-turns': { type: 'string' },
+    'timeout-min': { type: 'string' },
+    profile: { type: 'string' },
     dir: { type: 'string', default: join(REPO, 'fixtures/synthetic') },
     root: { type: 'string', default: REPO },
     'pilot-port': { type: 'string', default: '7420' },
@@ -40,31 +43,40 @@ const oneOf = <T extends string>(name: string, value: string, allowed: readonly 
   return value as T
 }
 
+const config = loadConfig()
+if (values.profile && !config.profiles[values.profile]) {
+  console.error(`No profile "${values.profile}"; there are: ${Object.keys(config.profiles).join(', ')}`)
+  process.exit(2)
+}
+const profiles = Object.entries(config.profiles).map(([name, p]) => ({ name, ...p }))
+
 /** The pilot window on its port, or on any free one when another Eitri holds it. */
 async function pilot(queue?: Queue): Promise<PilotServer> {
   const port = Number(values['pilot-port'])
+  const o = { root: values.root, queue, profiles, defaultProfile: config.defaultProfile }
   try {
-    return await startPilotServer({ root: values.root, port, queue })
+    return await startPilotServer({ ...o, port })
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e
-    return startPilotServer({ root: values.root, port: 0, queue })
+    return startPilotServer({ ...o, port: 0 })
   }
 }
 
 const runOptions = (): RunOptions => ({
   agent: oneOf('agent', values.agent, ['claude', 'mock'] as const),
-  auth: oneOf('auth', values.auth, ['subscription', 'api_key'] as const),
+  auth: values.auth ? oneOf('auth', values.auth, ['subscription', 'api_key'] as const) : config.auth.mode,
   model: values.model,
-  maxTurns: Number(values['max-turns']),
-  timeoutMin: Number(values['timeout-min']),
+  ...(values['max-turns'] ? { maxTurns: Number(values['max-turns']) } : {}),
+  ...(values['timeout-min'] ? { timeoutMin: Number(values['timeout-min']) } : {}),
   root: values.root,
+  config,
   log: (line) => console.error(`[eitri] ${line}`),
 })
 
 if (command === 'fixtures') {
   for (const path of writeSyntheticFixtures(values.dir)) console.log(path)
 } else if (command === 'serve') {
-  const queue = new Queue({ ...runOptions(), root: values.root, inboxDir: values.inbox })
+  const queue = new Queue({ ...runOptions(), root: values.root, inboxDir: values.inbox, config })
   const server = await pilot(queue)
   queue.start()
   console.error(`[eitri] watching ${values.inbox ?? join(values.root, 'inbox')}; pilot window: ${server.url}  (Ctrl-C to stop)`)
@@ -84,7 +96,7 @@ if (command === 'fixtures') {
 } else if ((command === 'run' || command === 'recover') && target) {
   const server = values['no-pilot'] ? null : await pilot()
   if (server) console.error(`[eitri] pilot window: ${server.url}`)
-  const r = await (command === 'run' ? runJob : recoverJob)(target, runOptions())
+  const r = command === 'run' ? await runJob(target, { ...runOptions(), profile: values.profile }) : await recoverJob(target, runOptions())
   await server?.close()
   console.log(JSON.stringify(r, null, 2))
   process.exit(r.status === 'failed' ? 1 : 0)

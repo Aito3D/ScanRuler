@@ -8,9 +8,16 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
-import { runAgent, type AuthMode } from './agent.ts'
+import { runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
+import { loadConfig, profileOf, type Config } from './config.ts'
+import { buildFeatureGraph } from './core/feature-graph.ts'
+import { parsePlan, planFromGraph } from './core/plan.ts'
+import { numericCorrection } from './correct.ts'
+import { writeReport } from './report.ts'
+import { validate } from './validate.ts'
+import type { BudgetHit } from './proxy.ts'
 import { Journal, applyEvent, jobState, type JournalEvent } from './journal.ts'
-import type { RunMode } from '../../shared/src/journal.ts'
+import type { Criteria, Plan, RunMode } from '../../shared/src/journal.ts'
 import { watchInbox } from './inbox.ts'
 import { startProxy } from './proxy.ts'
 import {
@@ -23,6 +30,10 @@ import {
   openScanForModelling,
   recoveryTask,
   correctionTask,
+  structuralTask,
+  PLANNER_SYSTEM_PROMPT,
+  plannerInput,
+  readScan,
   saveProject,
   startUpstream,
 } from './upstream-adapter/index.ts'
@@ -31,13 +42,16 @@ export interface RunOptions {
   agent: 'claude' | 'mock'
   auth: AuthMode
   model?: string
-  maxTurns: number
-  timeoutMin: number
+  /** Override the config's budgets for this run. */
+  maxTurns?: number
+  timeoutMin?: number
   /** Where jobs/ and outbox/ are; the repository by default. */
   root?: string
   log?: (line: string) => void
   /** Extra environment for the agent process (tests). */
   agentEnv?: Record<string, string>
+  /** Profiles, budgets, models; orchestrator/config.json by default. */
+  config?: Config
 }
 
 export interface RunResult {
@@ -48,12 +62,14 @@ export interface RunResult {
   step?: string
   project?: string
   error?: string
+  /** The API key ran out of credit: the queue decides what next. */
+  creditExhausted?: boolean
 }
 
 const dirs = (root: string, jobId: string) => ({ jobDir: join(root, 'jobs', jobId), outDir: join(root, 'outbox', jobId) })
 
 /** Creates a job for a scan, queued; returns its id. */
-export function createJob(scanPath: string, root: string, source?: string): string {
+export function createJob(scanPath: string, root: string, source?: string, profile?: string): string {
   const scan = resolve(scanPath)
   if (!existsSync(scan)) throw new Error(`No such scan: ${scan}`)
   // A scan taken from the inbox folder is named after the file the person dropped.
@@ -62,13 +78,13 @@ export function createJob(scanPath: string, root: string, source?: string): stri
   let jobId = `${stamp}-${stem}`
   // Two scans of the same name in the same second.
   for (let n = 2; existsSync(join(root, 'jobs', jobId)); n++) jobId = `${stamp}-${stem}-${n}`
-  new Journal(join(root, 'jobs', jobId, 'journal.jsonl')).append('job.created', { jobId, scan, units: 'mm', ...(source ? { source } : {}) })
+  new Journal(join(root, 'jobs', jobId, 'journal.jsonl')).append('job.created', { jobId, scan, units: 'mm', ...(source ? { source } : {}), ...(profile ? { profile } : {}) })
   return jobId
 }
 
 /** Creates the job and runs it. */
-export async function runJob(scanPath: string, o: RunOptions): Promise<RunResult> {
-  return execute(createJob(scanPath, o.root ?? REPO), o, 'fresh')
+export async function runJob(scanPath: string, o: RunOptions & { profile?: string }): Promise<RunResult> {
+  return execute(createJob(scanPath, o.root ?? REPO, undefined, o.profile), o, 'fresh')
 }
 
 /** Runs a queued job, in the mode it was queued for (from the scan, or a correction pass). */
@@ -128,6 +144,43 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   })
   writeFileSync(join(jobDir, 'runtime.json'), JSON.stringify({ pid: process.pid, pids: up.pids() }))
   let proxy: Awaited<ReturnType<typeof startProxy>> | undefined
+  const cfg = o.config ?? loadConfig()
+  const criteria = (): Criteria => {
+    const { label: _label, ...c } = profileOf(cfg, live.profile).profile
+    return c
+  }
+  const profileName = () => profileOf(cfg, live.profile).name
+  const budgets = { ...cfg.budgets, ...(o.maxTurns ? { maxAgentTurns: o.maxTurns } : {}), ...(o.timeoutMin ? { maxWallClockMin: o.timeoutMin } : {}) }
+
+  // What this run has spent, for the budgets the proxy enforces at each tool call.
+  const used = { turns: 0, tokens: 0 }
+  const overBudget = (): BudgetHit | null => {
+    if (used.turns >= budgets.maxAgentTurns) return { what: 'turns', used: used.turns, limit: budgets.maxAgentTurns }
+    if (used.tokens >= budgets.maxTokens) return { what: 'tokens', used: Math.round(used.tokens), limit: budgets.maxTokens }
+    const minutes = (Date.now() - started - pausedMs()) / 60_000
+    if (minutes >= budgets.maxWallClockMin) return { what: 'wall_clock', used: Math.round(minutes), limit: budgets.maxWallClockMin }
+    return null
+  }
+  let pausedSince: number | null = null
+  let pausedTotal = 0
+  journal.onEvent((e) => {
+    if (e.type === 'job.paused') pausedSince = Date.now()
+    if (e.type === 'job.resumed' && pausedSince !== null) {
+      pausedTotal += Date.now() - pausedSince
+      pausedSince = null
+    }
+  })
+  const pausedMs = () => pausedTotal + (pausedSince === null ? 0 : Date.now() - pausedSince)
+  let creditExhausted = false
+  let handedOverOk = true
+
+  const check = async (phase: 'checkpoint' | 'final', iteration: number, label: string) => {
+    // Results are cached by folder, and every run of the job validates: the run's start keeps them apart.
+    const v = await validate(up, { jobDir, scanPath: scan, criteria: criteria(), label: `${started}-${label}` })
+    journal.append('validation.result', { metrics: v.metrics, met: v.met, failed: v.failed, profile: profileName(), criteria: criteria(), phase, iteration })
+    return v
+  }
+
   try {
     let task: string
     if (recovering) {
@@ -148,52 +201,135 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       log(`reloaded the last result for a correction pass`)
     } else {
       const info = await openScanForModelling(up, scan)
-      task = agentTask(info, scan)
       log(`scan open: ${info.triangles} triangles, size ${info.size} mm`)
+      journal.append('stage.finished', { stage: 'ingest', ok: true, info: { triangles: info.triangles, vertices: info.vertices, size: info.size } })
+
+      // Analyze: the feature graph, no LLM.
+      journal.append('stage.started', { stage: 'analyze' })
+      const t0 = Date.now()
+      const graph = buildFeatureGraph(await readScan(up, info))
+      journal.append('analysis.created', { graph, ms: Date.now() - t0 })
+      journal.append('stage.finished', { stage: 'analyze', ok: true, info: { planes: graph.planes.length, cylinders: graph.cylinders.length } })
+
+      // Plan: one LLM call, from the graph, the tolerances and the notes left before the start.
+      journal.append('stage.started', { stage: 'plan' })
+      const t1 = Date.now()
+      let plan: Plan | null = null
+      try {
+        if (o.agent === 'mock') {
+          plan = planFromGraph(graph)
+          journal.append('plan.created', { plan, by: 'mock', ms: Date.now() - t1 })
+        } else {
+          const notes = live.notes.filter((n) => n.status === 'pending').map((n) => ({ text: n.text, priority: n.priority }))
+          const answer = await runPlanner({
+            systemPrompt: PLANNER_SYSTEM_PROMPT,
+            input: plannerInput(graph, criteria(), notes),
+            cwd: mkdtempSync(join(tmpdir(), 'eitri-plan-')),
+            auth: o.auth,
+            model: cfg.agent.planModel ?? o.model ?? cfg.agent.model ?? undefined,
+            timeoutMs: 5 * 60_000,
+          })
+          used.tokens += weightedTokens(answer.usage)
+          plan = parsePlan(answer.text)
+          journal.append('plan.created', { plan, by: answer.model ?? 'claude', usage: answer.usage, ms: Date.now() - t1 })
+          journal.append('usage.recorded', { usage: answer.usage, model: answer.model, turn: 0 })
+        }
+        journal.append('stage.finished', { stage: 'plan', ok: true })
+      } catch (e) {
+        // Without a plan the build agent plans for itself, as upstream's guides teach it.
+        journal.append('stage.finished', { stage: 'plan', ok: false, info: { error: e instanceof Error ? e.message : String(e) } })
+      }
+      task = agentTask(info, scan, { graph, plan, criteria: criteria() })
     }
-    journal.append('stage.finished', { stage: 'ingest', ok: true })
+    if (mode !== 'fresh') journal.append('stage.finished', { stage: 'ingest', ok: true })
 
     const stop = new AbortController()
     // The agent was told to end; it gets a moment to say so, then it is ended.
-    proxy = await startProxy({ up, journal, jobDir, live, instructions: up.instructions(), onStop: () => setTimeout(() => stop.abort(), 3000) })
-    const mcpConfigPath = join(jobDir, 'agent-mcp.json')
-    writeFileSync(mcpConfigPath, JSON.stringify(proxy.mcpConfig(), null, 2), { mode: 0o600 })
-    journal.append('stage.started', { stage: 'build' })
-    log(`agent (${o.agent}) modelling…`)
-    const seen = new Set<string>()
-    let turn = 0
-    const agent = await runAgent({
-      kind: o.agent,
-      mcpConfigPath,
-      systemPrompt: AGENT_SYSTEM_PROMPT,
-      task,
-      cwd: mkdtempSync(join(tmpdir(), 'eitri-agent-')),
-      transcriptPath: join(jobDir, `agent-${Date.now()}.jsonl`),
-      auth: o.auth,
-      model: o.model,
-      maxTurns: o.maxTurns,
-      timeoutMs: o.timeoutMin * 60_000,
-      env: o.agentEnv,
-      signal: stop.signal,
-      isPaused: () => live.status === 'paused',
-      onEvent: (event) => {
-        if (event.type !== 'assistant' || !event.message) return
-        for (const c of event.message.content ?? []) if (c.type === 'text' && c.text?.trim()) journal.append('agent.message', { text: c.text })
-        // One API message arrives as several events, one per content block, with the same id and usage.
-        if (event.message.usage && event.message.id && !seen.has(event.message.id)) {
-          seen.add(event.message.id)
-          journal.append('usage.recorded', { usage: event.message.usage, model: event.message.model, turn: ++turn })
-        }
+    proxy = await startProxy({
+      up,
+      journal,
+      jobDir,
+      live,
+      instructions: up.instructions(),
+      onStop: () => setTimeout(() => stop.abort(), 3000),
+      tolerance: () => criteria().tolerance,
+      overBudget,
+      onBudget: (hit) => journal.append('budget.exceeded', hit),
+      onCheckpoint: async (n) => {
+        const v = await check('checkpoint', 0, `checkpoint-${n}`)
+        return { met: v.met, metrics: v.metrics, failed: v.failed }
       },
     })
-    journal.append('agent.ended', { ok: agent.ok, exitCode: agent.exitCode, timedOut: agent.timedOut, summary: agent.summary, turns: agent.turns })
-    journal.append('usage.recorded', { usage: agent.usage, model: agent.model, turn: agent.turns, total: true, costUsd: agent.costUsd })
+    const mcpConfigPath = join(jobDir, 'agent-mcp.json')
+    writeFileSync(mcpConfigPath, JSON.stringify(proxy.mcpConfig(), null, 2), { mode: 0o600 })
+
+    /** One agent session through the proxy; returns how it ended. */
+    const session = async (sessionTask: string) => {
+      const seen = new Set<string>()
+      const agent = await runAgent({
+        kind: o.agent,
+        mcpConfigPath,
+        systemPrompt: AGENT_SYSTEM_PROMPT,
+        task: sessionTask,
+        cwd: mkdtempSync(join(tmpdir(), 'eitri-agent-')),
+        transcriptPath: join(jobDir, `agent-${Date.now()}.jsonl`),
+        auth: o.auth,
+        model: o.model ?? cfg.agent.model ?? undefined,
+        // The CLI's own limit backs up the proxy's budget, a few turns later so the agent can hand over.
+        maxTurns: Math.max(1, budgets.maxAgentTurns - used.turns + 5),
+        timeoutMs: Math.max(60_000, (budgets.maxWallClockMin + 2) * 60_000 - (Date.now() - started - pausedMs())),
+        env: o.agentEnv,
+        signal: stop.signal,
+        isPaused: () => live.status === 'paused',
+        onEvent: (event) => {
+          if (event.type !== 'assistant' || !event.message) return
+          for (const c of event.message.content ?? []) if (c.type === 'text' && c.text?.trim()) journal.append('agent.message', { text: c.text })
+          // One API message arrives as several events, one per content block, with the same id and usage.
+          if (event.message.usage && event.message.id && !seen.has(event.message.id)) {
+            seen.add(event.message.id)
+            used.turns++
+            used.tokens += weightedTokens(event.message.usage)
+            journal.append('usage.recorded', { usage: event.message.usage, model: event.message.model, turn: used.turns })
+          }
+        },
+      })
+      journal.append('agent.ended', { ok: agent.ok, exitCode: agent.exitCode, timedOut: agent.timedOut, summary: agent.summary, turns: agent.turns })
+      journal.append('usage.recorded', { usage: agent.usage, model: agent.model, turn: agent.turns, total: true, costUsd: agent.costUsd })
+      if (agent.creditExhausted) creditExhausted = true
+      return agent
+    }
+
+    journal.append('stage.started', { stage: 'build' })
+    log(`agent (${o.agent}) modelling…`)
+    const agent = await session(task)
+    handedOverOk = agent.ok && live.finished !== null
     journal.append('stage.finished', { stage: 'build', ok: agent.ok })
     log(`agent finished: ${agent.ok ? 'ok' : 'not ok'}, ${agent.turns} turns`)
+
+    // Validate, then correct: numbers first (no LLM), the LLM only for what numbers cannot fix.
+    journal.append('stage.started', { stage: 'validate' })
+    let v = await check('final', 0, 'final-0')
+    journal.append('stage.finished', { stage: 'validate', ok: v.met })
+    let iteration = 0
+    const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted
+    while (mayGoOn() && iteration < budgets.maxCorrectionIterations) {
+      iteration++
+      journal.append('stage.started', { stage: 'correct' })
+      const kept = await numericCorrection(up, journal, v.review, criteria().tolerance)
+      if (kept) v = await check('final', iteration, `final-${iteration}-numeric`)
+      if (mayGoOn() && !overBudget()) {
+        log(`criteria not met after numeric correction: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
+        const fix = await session(structuralTask(v.failed, v.review, criteria()))
+        handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
+        v = await check('final', iteration, `final-${iteration}`)
+      }
+      journal.append('stage.finished', { stage: 'correct', ok: v.met, info: { iteration, kept } })
+    }
+    if (mayGoOn() && iteration >= budgets.maxCorrectionIterations) journal.append('budget.exceeded', { what: 'corrections', used: iteration, limit: budgets.maxCorrectionIterations })
     await proxy.close()
     proxy = undefined
 
-    // Export whatever was built, even after an agent error: a partial model is still worth reviewing.
+    // Export whatever was built, even when it falls short: a partial model is still worth reviewing.
     journal.append('stage.started', { stage: 'export' })
     if ((await bodyCount(up)) === 0) throw new Error('The agent built no solid body.')
     mkdirSync(outDir, { recursive: true })
@@ -201,11 +337,21 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     result.step = step.path
     result.project = await saveProject(up, join(outDir, `${stem}.scanruler`))
     journal.append('stage.finished', { stage: 'export', ok: true, info: { step: step.path, bytes: step.bytes, verify: step.verify } })
-    const handedOver = live.finished !== null
-    result.status = agent.ok && handedOver && !live.stopRequested ? 'done' : 'needs_review'
-    const reason = live.stopRequested ? 'stopped by the person' : !handedOver ? 'the agent did not hand the model over' : !agent.ok ? 'the agent ended with an error' : undefined
-    journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started, ...(reason ? { reason } : {}) })
-    log(`STEP written: ${step.path} (${step.bytes} bytes), status ${result.status}`)
+    const hit = journal.events().find((e): e is JournalEvent<'budget.exceeded'> => e.type === 'budget.exceeded' && e.seq > (before.at(-1)?.seq ?? 0))
+    const reason = live.stopRequested
+      ? 'stopped by the person'
+      : creditExhausted
+        ? 'credit exhausted'
+        : !v.met
+          ? `criteria not met: ${v.failed.map((f) => f.criterion).join(', ')}`
+          : !handedOverOk
+            ? 'the agent did not hand the model over'
+            : undefined
+    result.status = reason ? 'needs_review' : 'done'
+    result.creditExhausted = creditExhausted
+    journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started, ...(reason ? { reason: hit && !live.stopRequested ? `${reason} (budget: ${hit.data.what})` : reason } : {}) })
+    writeReport(journal.events(), outDir, stem, cfg)
+    log(`STEP written: ${step.path} (${step.bytes} bytes), status ${result.status}${reason ? ` (${reason})` : ''}`)
   } catch (e) {
     result.error = e instanceof Error ? e.message : String(e)
     journal.append('job.failed', { error: result.error, durationMs: Date.now() - started })

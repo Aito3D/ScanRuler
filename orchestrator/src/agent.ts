@@ -43,7 +43,16 @@ export interface AgentResult {
   model?: string
   usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
   costUsd?: number
+  /** The API key's credit ran out (api_key mode): the queue pauses or falls back. */
+  creditExhausted: boolean
 }
+
+/** Tokens as they are billed: cache reads at a tenth. */
+export const weightedTokens = (u: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }) =>
+  (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) / 10
+
+/** How the API says an account has no credit left. */
+export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|balance)|billing/i
 
 const ENV_FILE = fileURLToPath(new URL('../.env', import.meta.url))
 
@@ -77,6 +86,50 @@ export function claudeArgs(o: AgentOptions): string[] {
   ]
 }
 
+export interface PlannerOptions {
+  systemPrompt: string
+  input: string
+  cwd: string
+  auth: AuthMode
+  model?: string
+  timeoutMs: number
+}
+
+/** One call with no tools and no MCP server: the planner. Returns its text and usage. */
+export function runPlanner(o: PlannerOptions): Promise<{ text: string; usage: AgentResult['usage']; model?: string }> {
+  const args = [
+    '-p', o.input,
+    '--output-format', 'json',
+    '--system-prompt', o.systemPrompt,
+    '--tools', '',
+    '--strict-mcp-config',
+    '--max-turns', '1',
+    '--no-session-persistence',
+    ...(o.auth === 'api_key' ? ['--bare'] : ['--setting-sources', 'local']),
+    ...(o.model ? ['--model', o.model] : []),
+  ]
+  return new Promise((done, fail) => {
+    const child = spawn('claude', args, { cwd: o.cwd, env: agentEnv(o.auth), stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    child.stdout.on('data', (c: Buffer) => (out += c.toString('utf8')))
+    const timer = setTimeout(() => child.kill('SIGTERM'), o.timeoutMs)
+    child.once('error', (e) => {
+      clearTimeout(timer)
+      fail(e)
+    })
+    child.once('close', (code) => {
+      clearTimeout(timer)
+      try {
+        const r = JSON.parse(out)
+        if (r.is_error) throw new Error(String(r.result ?? 'planner error'))
+        done({ text: String(r.result ?? ''), usage: r.usage ?? { input_tokens: 0, output_tokens: 0 }, model: r.modelUsage ? Object.keys(r.modelUsage)[0] : undefined })
+      } catch (e) {
+        fail(new Error(`planner ended ${code}: ${e instanceof Error ? e.message : e}`))
+      }
+    })
+  })
+}
+
 export function runAgent(o: AgentOptions): Promise<AgentResult> {
   const [command, args] =
     o.kind === 'mock'
@@ -104,7 +157,11 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
     pending = lines.pop() ?? ''
     lines.forEach(onLine)
   })
-  child.stderr.on('data', (chunk: Buffer) => transcript.write(JSON.stringify({ type: 'stderr', text: chunk.toString('utf8') }) + '\n'))
+  let stderrTail = ''
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4000)
+    transcript.write(JSON.stringify({ type: 'stderr', text: chunk.toString('utf8') }) + '\n')
+  })
   let active = 0
   const timer = setInterval(() => {
     if (!o.isPaused?.()) active += 1000
@@ -135,6 +192,7 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
         model: last?.model ?? (last?.modelUsage ? Object.keys(last.modelUsage)[0] : undefined),
         usage: last?.usage ?? { input_tokens: 0, output_tokens: 0 },
         costUsd: last?.total_cost_usd,
+        creditExhausted: o.auth === 'api_key' && (CREDIT_EXHAUSTED.test(String(last?.result ?? '')) || CREDIT_EXHAUSTED.test(stderrTail)),
       })
     })
   })
