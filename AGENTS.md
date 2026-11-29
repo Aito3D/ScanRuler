@@ -43,6 +43,19 @@ skips as failures, and do not loosen a tolerance to make a test pass.
 `npm run dev` plus `node scripts/e2e-<name>.mjs` runs a single browser check
 against the dev server; see docs/development.md for which ones need no scan.
 
+Pilot and the orchestrator have their own `node --test` suites:
+
+```bash
+(cd pilot && npm test && npx tsc --noEmit -p .)      # tests beside the source
+(cd orchestrator && npm test && npm run typecheck)   # ~50 s
+```
+
+- Pilot `.tsx` components are tested through `pilot/src/testRender.ts`
+  (import it first, then `await import('./X.tsx')`; static render only, no clicks).
+- `orchestrator/test/e2e-mock.test.ts` fails while any file outside the Eitri
+  folders is uncommitted, new tests in `tests/` included; commit, then rerun.
+- Check that `tests/<module>.test.ts` does not exist before creating it; many do.
+
 ## Rules the checks enforce
 
 - **Plugin boundary.** Workspaces such as Reverse engineer and Mesh Tools live
