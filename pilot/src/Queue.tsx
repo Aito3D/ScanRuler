@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The queue tab: the jobs in run order, then the rest, with their actions.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BillingChip } from './Billing.tsx'
 import { t } from './locale.ts'
 import { useServerInfo } from './server.ts'
@@ -27,6 +27,33 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
   const [deleting, setDeleting] = useState<string | null>(null)
   // Queued jobs first in run order, then the rest newest first (the server lists newest first).
   const rows = [...jobs.filter((j) => j.position !== null).sort((a, b) => a.position! - b.position!), ...jobs.filter((j) => j.position === null)]
+  // A row that changes place glides there from where it was (measured before and after, then eased back to none).
+  const body = useRef<HTMLTableSectionElement>(null)
+  const tops = useRef(new Map<string, number>())
+  const order = rows.map((j) => j.jobId).join(' ')
+  useLayoutEffect(() => {
+    const el = body.current
+    if (!el) return
+    const top0 = el.getBoundingClientRect().top
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+    const next = new Map<string, number>()
+    // The table's rows are `rows`, in order.
+    for (const [i, r] of Array.from(el.rows).entries()) {
+      const id = rows[i]?.jobId
+      if (!id) continue
+      const top = r.getBoundingClientRect().top - top0
+      next.set(id, top)
+      const before = tops.current.get(id)
+      if (still || before === undefined || Math.abs(before - top) < 1) continue
+      r.style.transition = 'none'
+      r.style.transform = `translateY(${before - top}px)`
+      requestAnimationFrame(() => {
+        r.style.transition = 'transform 220ms var(--ease-out)'
+        r.style.transform = ''
+      })
+    }
+    tops.current = next
+  }, [order])
   const queued = rows.filter((j) => j.position !== null).length
   const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)} k` : String(n))
   const now = useNow(jobs.some((j) => j.status === 'running' || j.status === 'paused'))
@@ -59,7 +86,7 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
               <th>{t.queue.actionsCol}</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref={body}>
             {rows.map((j) => {
               const live = j.status === 'running' || j.status === 'paused'
               // A scan still being sent (shown before the server has it) has no job yet to open or act on.

@@ -88,7 +88,7 @@ export function VerdictCard({ snaps, index, state }: { snaps: Snap[]; index: num
         </div>
       </div>
       <div className="gauge" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? 0} aria-label={t.verdict.title}>
-        <div className="gauge-fill" style={{ width: `${Math.max(0, Math.min(100, pct ?? 0))}%` }} />
+        <div className="gauge-fill" style={{ ['--fill' as string]: `${Math.max(0, Math.min(100, pct ?? 0))}%` }} />
         {target !== null && <div className="gauge-target" style={{ left: `${target}%` }} title={t.verdict.target(target)} />}
         {best > 0 && best !== pct && <div className="gauge-best" style={{ left: `${best}%` }} title={t.verdict.best(best.toFixed(1))} />}
       </div>

@@ -76,6 +76,15 @@ export function App() {
     }
   }, [jobId, target, lastPct, connected, running, notify.on])
   const queueInfo = useQueueInfo()
+  // The status lands once when the job on show ends under the person's eyes; not on opening a job that has ended.
+  const [landed, setLanded] = useState(0)
+  const seen = useRef<{ jobId: string | null; status: string; events: number }>({ jobId: null, status: '', events: 0 })
+  useEffect(() => {
+    const was = seen.current
+    const ended = state.status === 'done' || state.status === 'needs_review' || state.status === 'failed'
+    if (was.jobId === jobId && was.events > 0 && ended && was.status !== state.status) setLanded((n) => n + 1)
+    seen.current = { jobId, status: state.status, events: events.length }
+  }, [jobId, state.status, events.length])
 
   // The timeline follows the head until the person scrubs back.
   const [chosen, setChosen] = useState<number | null>(null)
@@ -203,7 +212,9 @@ export function App() {
             ))}
           </select>
         </label>
-        <span className={`chip chip-${state.status}`}>{state.endReason === 'approved' ? t.review.approved : t.status[state.status]}</span>
+        <span key={landed} className={`chip chip-${state.status}${landed ? ' landed' : ''}`}>
+          {state.endReason === 'approved' ? t.review.approved : t.status[state.status]}
+        </span>
         <Elapsed state={state} now={now} />
         <RunUsage events={events} />
         {jobId && <AgentPicker key={`agent:${jobId}`} jobId={jobId} state={state} events={events} />}

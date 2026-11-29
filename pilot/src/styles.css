@@ -221,7 +221,7 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 .tl-cmp { stroke: #8fd4ff; stroke-width: 1.2; stroke-dasharray: 3 2; }
 .tl-chosen { stroke: var(--ok); stroke-width: 2.5; }
 .tl-final { margin-left: 6px; font-size: 10px; padding: 1px 6px; }
-.tl-menu { position: fixed; z-index: 30; transform: translateY(-100%); min-width: 220px; max-width: 320px; padding: 8px; display: grid; gap: 6px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5); }
+.tl-menu { position: fixed; z-index: 30; transform: translateY(-100%); transform-origin: bottom left; transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out); min-width: 220px; max-width: 320px; padding: 8px; display: grid; gap: 6px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5); }
 .tl-menu > button { text-align: left; }
 .tl-menu p { margin: 0; }
 .tl-menu .row { display: flex; gap: 6px; }
@@ -255,7 +255,8 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 .verdict-far .verdict-pct { color: #ffb4ab; }
 .verdict-side { display: flex; flex-direction: column; color: var(--muted); font-variant-numeric: tabular-nums; padding-bottom: 2px; }
 .gauge { position: relative; height: 6px; margin: 10px 0 4px; border-radius: 3px; background: var(--raise); }
-.gauge-fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: linear-gradient(90deg, #146b77, var(--accent)); transition: width 300ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* The fill is cut, not resized: --fill is the share shown, and clip-path animates without a layout. */
+.gauge-fill { position: absolute; inset: 0; border-radius: 3px; background: linear-gradient(90deg, #146b77, var(--accent)); clip-path: inset(0 calc(100% - var(--fill, 0%)) 0 0 round 3px); transition: clip-path 300ms var(--ease-out); }
 .verdict-good .gauge-fill { background: linear-gradient(90deg, #1f7a4b, var(--ok)); }
 .gauge-target { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #fff; border-radius: 1px; }
 .gauge-best { position: absolute; top: -2px; bottom: -2px; width: 0; margin-left: -1px; border-left: 2px dotted #ffffff80; }
@@ -348,7 +349,14 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 /* The busy pill waits a moment before showing: quick work never flashes it. */
 .viewer-busy { transition: opacity 200ms ease-out 300ms; }
 .badge.new { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
+/* The agent's reply arrives; a warning (a send that failed) fades in rather than jumps in. */
+.msg.agent { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
+:is(p, span).warn { transition: opacity 150ms ease-out; }
 @starting-style {
+  .msg.agent { opacity: 0; transform: translateY(4px); }
+  :is(p, span).warn { opacity: 0; }
+  /* The menu grows from the point right-clicked, above it. */
+  .tl-menu { opacity: 0; transform: translateY(-100%) scale(0.97); }
   .modal-veil, .drop-veil, .viewer-busy { opacity: 0; }
   .modal, .billing-pop, .look-pop { opacity: 0; transform: scale(0.97); }
   .quick-note { opacity: 0; transform: scale(0.96); }
@@ -357,9 +365,15 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 /* A stage that has just finished: its dot lands once. */
 .stg-done .stg-dot { animation: stg-done 300ms var(--ease-out); }
 @keyframes stg-done { from { transform: scale(1.4); } }
+/* A job that has just ended, while watched: its status lands once. */
+.chip.landed { animation: landed 300ms var(--ease-out); }
+@keyframes landed { from { transform: scale(1.15); } }
 
+/* Reduced motion: fades and colour changes stay, movement goes; what says work is under way slows rather than stops. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
+  *, *::before, *::after { transition-property: opacity, color, background-color, border-color, clip-path !important; }
+  .stg-done .stg-dot, .chip.landed { animation: none; }
+  .pulse, .stg-active .stg-dot { animation-duration: 3.2s; }
 }
 @media (max-width: 1100px) {
   .main { grid-template-columns: minmax(0, 1fr) 320px; }
