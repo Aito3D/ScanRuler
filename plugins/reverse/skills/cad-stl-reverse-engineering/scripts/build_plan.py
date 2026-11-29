@@ -462,7 +462,7 @@ def build(spec):
     out = spec.get('out', os.path.join(data, 'plan.json'))
     json.dump(dict(entities=ents), open(out, 'w'))
     print(f'wrote {len(ents)} entities (ids {spec.get("firstId", 1)}..{nid - 1}) to {out}'
-          f'  -> sketch: {{ plane: {{kind: "world", axis: "{axis}", offset: {off}}}, sketch: {{ entities: <file> }} }}')
+          f'  -> sketch: {{ plane: {{kind: "world", axis: "{axis}", offset: {off}}}, sketch: {{ "$file": "{out}" }} }}')
     return ents
 
 

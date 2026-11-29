@@ -903,6 +903,9 @@ def loop_key(loop):
     for pc in loop:
         if pc['kind'] == 'circle':
             out.append(('O', round(float(pc['c'][0]), 4), round(float(pc['c'][1]), 4), round(float(pc['r']), 4)))
+        elif pc['kind'] == 'arc':
+            # start alone would take two arcs of another radius or bulge for one
+            out.append(('A', round(float(pc['a'][0]), 4), round(float(pc['a'][1]), 4), round(float(pc.get('r', 0)), 4), bool(pc.get('ccw', True))))
         else:
             out.append((pc['kind'][0].upper(), round(float(pc['a'][0]), 4), round(float(pc['a'][1]), 4)))
     k = min(range(len(out)), key=lambda i: out[i])
@@ -1054,7 +1057,7 @@ def main():
     fid = 1
     for gi, g in enumerate(groups):
         print(f'\n[{gi}] {fmt_num(g["lo"])} .. {fmt_num(g["hi"])}  (thickness {fmt_num(g["hi"] - g["lo"])}), '
-              f'{len(g["loops"])} loops, sliced at {", ".join(f"{s["h"]:.4f}" for s in g["parts"])}')
+              f'{len(g["loops"])} loops, sliced at {", ".join("%.4f" % s["h"] for s in g["parts"])}')
         for s in g['parts']:
             for d in s['dropped']:
                 print(f'    left out a loop of other-axis faces (a feature of its own) in box {np.round(d[1], 3).tolist()}..{np.round(d[2], 3).tolist()}')

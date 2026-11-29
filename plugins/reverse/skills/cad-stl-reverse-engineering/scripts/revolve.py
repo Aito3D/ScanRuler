@@ -43,6 +43,10 @@ def main():
     ap.add_argument('--box', help='r0,t0,r1,t1: radius from the axis and place along it (world coordinate)')
     ap.add_argument('--out')
     a = ap.parse_args()
+    if a.axis and not a.at:
+        ap.error('--axis needs --at')
+    if a.trim and not a.box:
+        ap.error('--trim needs --box')
     fs = pickle.load(open(os.path.join(a.data, 'faces.pkl'), 'rb'))
     if a.axis:
         w = a.axis
@@ -309,6 +313,8 @@ def main():
     sk = f'{a.name} section'
     plane = dict(kind='world', axis=sec, offset=round(float(o[si]), 6))
     add = lambda f: steps.append(dict(name='reverse.feature.add', input=dict(feature=f)))
+    if not regs:
+        raise SystemExit('no closed profile with area to revolve: check --axis/--at and the slice')
     steps = []
     add(dict(kind='sketch', name=sk, plane=plane, sketch=dict(entities=ents)))
     if not a.trim:

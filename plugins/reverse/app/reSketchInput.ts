@@ -1167,14 +1167,21 @@ export function fitDraftShared(p: PreparedFit): FitDraftOut {
   if (asked === 'all') {
     re().autoFit(chains, 'all', p.options, share)
     keep()
-  } else
+  }
+  // One chain at a time, each fit's error is the draft's until the next:
+  // the first is kept, or a later chain's success hides it.
+  let firstError: string | null = null
+  if (asked !== 'all')
     chains.forEach((_, i) => {
       re().autoFit(chains, i, p.options, share)
       keep()
+      firstError ??= re().sketchDraft!.error ?? null
     })
   const d = re().sketchDraft!
   const missing = work.filter((_, i) => !d.fitted[i]).length
-  if (d.error && (asked !== 'all' || missing === work.length)) throw new CommandError('failed', `The outline could not be fitted: ${d.error}`)
+  // A chain asked for by name and not fitted fails the fit, as fitDraft says.
+  if (asked !== 'all' && missing > 0) throw new CommandError('failed', `The outline could not be fitted: ${firstError ?? d.error ?? `${missing} of the chains asked for gave no pieces`}`)
+  if (d.error && missing === work.length) throw new CommandError('failed', `The outline could not be fitted: ${d.error}`)
   // Each chain's place in the answer, and each of its runs' where it was
   // fitted onto the pieces there: what junctions name.
   const fitted: FittedOut[] = []

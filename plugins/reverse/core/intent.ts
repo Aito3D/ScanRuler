@@ -494,7 +494,8 @@ export function candidatesOf(entities: readonly SketchEntity[], datums: readonly
         // A round angle between neighbours — the directed angle, as the
         // sketch's angle dimension reads it.
         if (adjacent(a, b)) {
-          const phi = toDeg(Math.acos(Math.max(-1, Math.min(1, a.u[0] * b.u[0] + a.u[1] * b.u[1]))))
+          const signed = Math.atan2(a.u[0] * b.u[1] - a.u[1] * b.u[0], a.u[0] * b.u[0] + a.u[1] * b.u[1])
+          const phi = toDeg(((signed % Math.PI) + Math.PI) % Math.PI)
           let best: number | null = null
           for (const n of ROUND_ANGLES) if (best === null || Math.abs(phi - n) < Math.abs(phi - best)) best = n
           if (best !== null && Math.abs(phi - best) <= net.angleDeg) {
@@ -613,9 +614,10 @@ export function candidatesOf(entities: readonly SketchEntity[], datums: readonly
 
   const have = heldKeys(held)
   const kept = out.filter((c) => !c.constraints.every((k) => have.has(relationKey(k.kind, constraintEntities(k as Constraint), 'on' in k && typeof k.on === 'object' && 'datum' in k.on ? k.on.datum : k.kind === 'symmetric' && typeof k.about === 'object' && 'datum' in k.about ? k.about.datum : undefined))))
-  // Nearest the mark first, by sigmas where known, by the plain offset
-  // where not — then capped.
-  kept.sort((x, y) => (x.sigmas ?? Infinity) - (y.sigmas ?? Infinity) || x.off - y.off)
+  // Nearest the mark first, by sigmas where known, by the offset as a share
+  // of its net where not (degrees and millimetres do not compare) — then capped.
+  const share = (c: Candidate) => c.off / ((c.unit === 'deg' ? net.angleDeg : net.mm) || 1)
+  kept.sort((x, y) => (x.sigmas ?? Infinity) - (y.sigmas ?? Infinity) || share(x) - share(y))
   const seen = new Set<string>()
   const unique: Candidate[] = []
   for (const c of kept) {

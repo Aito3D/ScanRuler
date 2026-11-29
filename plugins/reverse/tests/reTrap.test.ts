@@ -6,7 +6,7 @@
 // again until it is changed. Here a kernel whose round traps once stands
 // in for the real thing.
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { OcctError } from 'occt-wasm'
 import { ReKernel } from '../core/kernel'
 import { KernelTrap } from '../core/kernelOps'
@@ -89,6 +89,40 @@ describe('a kernel that traps', () => {
     expect(loads).toBe(2)
     expect(changed.results.find((x) => x.id === 3)?.status).toBe('ok')
     expect(changed.bodies[0].volume).toBeLessThan(30 * 20 * 5)
+  })
+})
+
+describe('the STEP files across a restart', () => {
+  it('hands the fresh kernel every STEP file the page sent: the page sends each only once', async () => {
+    let loads = 0
+    const load = async () => {
+      loads++
+      const k = await ReKernel.load()
+      if (loads === 1) {
+        const raw = (k as unknown as { occt: Record<string, (...a: unknown[]) => unknown> }).occt
+        raw.filletWithHistory = () => {
+          throw new WebAssembly.RuntimeError('unreachable')
+        }
+      }
+      return k
+    }
+    const handed = new Map<Builder, Set<string>>()
+    const spy = vi.spyOn(Builder.prototype, 'addStepFiles').mockImplementation(function (this: Builder, files) {
+      const keys = handed.get(this) ?? new Set<string>()
+      for (const [key] of files) keys.add(key)
+      handed.set(this, keys)
+    })
+    try {
+      const service = createReService(load, loadManifold)
+      const r = request(await plate(2))
+      await service.handle({ type: 'build', requestId: 1, steps: r.steps, sketches: r.sketches, stepFiles: [['part.step', 'ISO-10303-21;']] })
+      expect(loads).toBe(2)
+      const builders = [...handed.keys()]
+      expect(builders).toHaveLength(2)
+      expect(handed.get(builders[1])?.has('part.step')).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 

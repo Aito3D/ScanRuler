@@ -823,7 +823,7 @@ function relationsSettled(out: Sketch, moved: readonly number[], datums: readonl
           ? measureDimension(out, c.kind, at(c.entity))
           : c.kind === 'angle'
             ? measureDimension(out, 'angle', at(c.a), at(c.b))
-            : measureDimension(out, 'distance', c.p, c.q, datums)
+            : measureDimension(out, 'distance', c.p, c.q, datums, c.axis)
       if (value === null) {
         dropped.push({ id: c.id, kind: c.kind })
         return false

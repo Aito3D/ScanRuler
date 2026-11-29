@@ -38,13 +38,16 @@ def load_stl(path):
     """Binary or ASCII STL -> welded vertices V (n,3 float64), triangles F (m,3 int)."""
     b = open(path, 'rb').read()
     n = struct.unpack('<I', b[80:84])[0] if len(b) >= 84 else -1
-    if len(b) == 84 + 50 * n:
+    # A binary file may carry bytes past its triangles; ASCII starts 'solid' and has 'facet'.
+    if n >= 0 and len(b) >= 84 + 50 * n and not (b[:5] == b'solid' and b'facet' in b[:1024]):
         a = np.frombuffer(b[84:84 + n * 50], dtype=np.dtype([('n', '<f4', 3), ('v', '<f4', (3, 3)), ('a', '<u2')]))
         tri = a['v'].astype(np.float64)
     else:
         txt = b.decode('ascii', 'replace').split()
         xyz = [(float(txt[i + 1]), float(txt[i + 2]), float(txt[i + 3])) for i in range(len(txt)) if txt[i] == 'vertex']
         tri = np.array(xyz, dtype=np.float64).reshape(-1, 3, 3)
+    if not len(tri):
+        raise SystemExit(f'{path}: no triangles read')
     flat = tri.reshape(-1, 3)
     u, inv = np.unique(np.round(flat, 6), axis=0, return_inverse=True)
     F = inv.reshape(-1, 3)

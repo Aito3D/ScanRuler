@@ -73,6 +73,9 @@ export interface SketchChains {
 const SKETCH_COLOR = '#3d8fd6'
 /** The colour of a cut's ghost — what it is about to take away. */
 const CUT_COLOR = '#e0564f'
+/** The features whose build reads the scan (build.ts: surfaceOf, trimOf,
+ *  a network's paths, a split keeping what lies on the scan). */
+const SCAN_READERS = new Set<Feature['kind']>(['surface', 'trim', 'network', 'split'])
 /** The feature id a preview borrows: never a real one. */
 const PREVIEW_ID = -1
 /** How long after the last ghost the live map is asked for. A drag asks for
@@ -1195,7 +1198,12 @@ export function useReverseWorkspace({
     session
       .syncScan()
       .then((sent) => {
-        if (!stale && sent === 'sent') setScanTick((t) => t + 1)
+        if (stale || sent !== 'sent') return
+        setScanTick((t) => t + 1)
+        // The scan reaches the kernel after a build the same change asked
+        // for (an alignment), and the kernel lets its tree go on a new scan:
+        // the steps that read the scan are built again on it.
+        if (useReverse.getState().features.some((f) => SCAN_READERS.has(f.kind))) useReverse.setState((s) => ({ buildVersion: s.buildVersion + 1 }))
       })
       .catch(() => {})
     return () => {

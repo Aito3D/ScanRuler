@@ -383,6 +383,10 @@ interface PathFit {
   start: Vec2
   heading: number
   pieces: PathPiece[]
+  /** How far the cut turns, which the fit is kept to: set once from the
+   *  cut's pieces, so a start whose curvatures were scaled is not kept to
+   *  its own turn (bestPath). */
+  turnRef?: number
   corner: boolean[]
   closed: boolean
   head: PathEnd
@@ -437,12 +441,16 @@ function pathParams(f: PathFit): { x: number[]; read: (x: ArrayLike<number>) => 
  * fitted path, laid down, the numbers it was laid from, and what it
  * misses by (the sum of the squares).
  */
+/** How far a path's pieces turn all along: the turns at the joints and
+ *  round each arc. */
+const pathTurn = (pieces: readonly PathPiece[]) => pieces.reduce((a, q) => a + q.turn + (q.kind === 'arc' ? q.k * q.s : 0), 0)
+
 function fitPath(f: PathFit, points: readonly Vec2[], ids: readonly number[]): { walked: Walked[]; start: Vec2; heading: number; pieces: PathPiece[]; cost: number } {
   const { x: x0, read } = pathParams(f)
   const total = f.pieces.reduce((a, q) => a + q.s, 0)
   const scale = Math.max(total / Math.max(1, f.pieces.length), 1e-3)
   const shortest = Math.max(1e-3, total * 1e-4)
-  const turning = f.pieces.reduce((a, q) => a + q.turn + (q.kind === 'arc' ? q.k * q.s : 0), 0)
+  const turning = f.turnRef ?? pathTurn(f.pieces)
   const residuals = (xs: ArrayLike<number>, hold: number): number[] => {
     const { start, heading, pieces } = read(xs)
     const path = walk(start, heading, pieces, ids)
@@ -471,7 +479,7 @@ function fitPath(f: PathFit, points: readonly Vec2[], ids: readonly number[]): {
     }
     // The way the path turns all along, kept to what the cut turned: the
     // points do not tell a path from one that loops round between them.
-    const turned = pieces.reduce((a, q) => a + q.turn + (q.kind === 'arc' ? q.k * q.s : 0), 0)
+    const turned = pathTurn(pieces)
     out.push(hold * scale * Math.max(0, Math.abs(turned - turning) - TURN_SLACK))
     for (const q of pieces) out.push(q.s < shortest ? hold * (shortest - q.s) : 0)
     for (const q of pieces) {
@@ -556,7 +564,8 @@ const PATH_WORK = 40_000
  * about half, at random (seeded, so a fit comes out the same every time) —
  * the one that misses the points least kept.
  */
-function bestPath(f: PathFit, points: readonly Vec2[], ids: readonly number[]): ReturnType<typeof fitPath> {
+function bestPath(given: PathFit, points: readonly Vec2[], ids: readonly number[]): ReturnType<typeof fitPath> {
+  const f = { ...given, turnRef: given.turnRef ?? pathTurn(given.pieces) }
   let best = fitPath(f, points, ids)
   const total = f.pieces.reduce((a, q) => a + q.s, 0)
   const arcs = f.pieces.filter((q) => q.kind === 'arc')

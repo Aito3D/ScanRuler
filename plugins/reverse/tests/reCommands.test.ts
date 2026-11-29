@@ -127,7 +127,7 @@ describe('an M3 pin modelled through the commands', () => {
     expect(set.failed).toBeUndefined()
     expect(set.bodies.changed![0].bounds.size[2]).toBeCloseTo(20, 3)
     expect(set.bodies.changed![0].bounds.size[2] - threaded.bounds.size[2]).toBeCloseTo(8, 3)
-    const built = await run<{ features: { name: string; status: string }[] }>('reverse.build')
+    const built = await run<{ features: { name: string; status: string }[] }>('reverse.build', { features: true })
     expect(built.features.map((f) => [f.name, f.status])).toEqual([
       ['Pin profile', 'ok'],
       ['Revolve 1', 'ok'],

@@ -999,7 +999,7 @@ describe('where the scan lies off, picks by a query, and a feature inserted', ()
     expect(ins.failed).toBeUndefined()
     expect(useReverse.getState().features.map((f) => f.name)).toEqual(['Plate 20', 'Extrude 1', 'Chamfer 1', 'Fillet 1'])
     expect(useReverse.getState().rolledBack).toEqual([])
-    const built = await run<{ features: { name: string; result: { status: string } | null }[] }>('reverse.build')
+    const built = await run<{ features: { name: string; result: { status: string } | null }[] }>('reverse.build', { features: true })
     expect(built.features.map((f) => f.result?.status ?? 'ok')).toEqual(['ok', 'ok', 'ok', 'ok'])
     expect(ins.bodies.changed).toHaveLength(1)
     // One undo step for the whole insertion.

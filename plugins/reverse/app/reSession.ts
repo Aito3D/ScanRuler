@@ -365,6 +365,9 @@ export function createReverseSession({
         if (overtaken(ask)) return
         landed = version
         landedAsk = ask
+        // The store holds no bodies now: picks must not find the last build's.
+        meshes.clear()
+        topologies.clear()
         useReverse.getState().failBuild(message(e))
       })
   }

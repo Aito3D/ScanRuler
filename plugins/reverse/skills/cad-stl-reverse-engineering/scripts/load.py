@@ -25,7 +25,8 @@ def load_stl(path):
     """Binary or ASCII STL -> welded vertices V (n,3 float64) and triangles F (m,3 int)."""
     b = open(path, 'rb').read()
     n = struct.unpack('<I', b[80:84])[0] if len(b) >= 84 else -1
-    if len(b) == 84 + 50 * n:
+    # A binary file may carry bytes past its triangles; ASCII starts 'solid' and has 'facet'.
+    if n >= 0 and len(b) >= 84 + 50 * n and not (b[:5] == b'solid' and b'facet' in b[:1024]):
         a = np.frombuffer(b[84:84 + n * 50], dtype=np.dtype([('n', '<f4', 3), ('v', '<f4', (3, 3)), ('a', '<u2')]))
         tri = a['v'].astype(np.float64)
     else:                                   # ASCII
@@ -35,6 +36,8 @@ def load_stl(path):
             if txt[i] == 'vertex':
                 xyz.append((float(txt[i + 1]), float(txt[i + 2]), float(txt[i + 3])))
         tri = np.array(xyz, dtype=np.float64).reshape(-1, 3, 3)
+    if not len(tri):
+        raise SystemExit(f'{path}: no triangles read')
     flat = tri.reshape(-1, 3)
     # weld: the export repeats every vertex per triangle; float32 copies are bit-identical
     u, inv = np.unique(np.round(flat, 6), axis=0, return_inverse=True)
@@ -233,7 +236,7 @@ def symmetry(V, F, piece, mirror=None):
         planes = [(i, (lo[i] + hi[i]) / 2) for i in range(3)]
     tree = cKDTree(V)
     print('mirror check (vertex = tessellation symmetric too; surface = geometry symmetric; '
-          'surface <= chord sag with vertex > 0 means: model half, mirror in Python):')
+          'surface <= chord sag with vertex > 0 means: model half, then a mirror feature (join)):')
     for i, c in planes:
         M = V.copy(); M[:, i] = 2 * c - M[:, i]
         dv, j = tree.query(M)

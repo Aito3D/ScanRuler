@@ -255,7 +255,10 @@ export const review: Command<ReviewIn> = {
     if (within) for (let k = 0; k < 3; k++) if (!(within.min[k] < within.max[k])) invalid('within: min must lie below max on every axis.')
     const s = await ready()
     const picked = bodies ? bodies.map(bodyNamed) : re().bodies.filter((b) => b.visible && !b.surface)
-    if (picked.length === 0) throw new CommandError('invalid_state', 'There is no solid body to review — build one first.')
+    if (picked.length === 0) {
+      const sheets = re().bodies.some((b) => b.visible && b.surface)
+      throw new CommandError('invalid_state', sheets ? 'There is no solid body to review, only sheets: a review reads the volume error, which needs solids — read a sheet with reverse.body.compare_in_deviation { bodies }.' : 'There is no solid body to review — build one first.')
+    }
     const sheet = picked.find((b) => b.surface)
     if (sheet) invalid(`bodies: ${sheet.name} is a sheet — a review reads the volume error, which needs solids.`)
     const T = tolerance ?? usePlan.getState().plan?.target.tolerance ?? useRePrefs.getState().liveMapRange
@@ -282,7 +285,10 @@ export const review: Command<ReviewIn> = {
     const last = re().features.at(-1)
     const inferredMissing = inferred.reduce((sum, r) => sum + r.mm3, 0)
     const mark: ReviewMark = { at: Date.now(), features: re().features.length, feature: last?.name ?? null, tolerance: T, withinT, excess: volume.totals.excess.volume, missing: Math.max(0, volume.totals.missing.volume - inferredMissing) }
-    const marks = keepReview(s, mark)
+    // A review of a box or of some bodies reads another part than the
+    // whole: kept, it would read as the part getting better or worse.
+    const scoped = within !== undefined || bodies !== undefined
+    const marks = scoped ? null : keepReview(s, mark)
 
     // The feature patches over T on the scan, far ones too, held against
     // the plan: a share within T with a blade 0.5 mm off is not met.
@@ -321,7 +327,7 @@ export const review: Command<ReviewIn> = {
       ...(compared.byFeature ? { byFeature: compared.byFeature.map((f) => ({ name: f.name, withinT: f.read ? round1((100 * f.within) / f.read) : null, rms: round2(f.rms) })) } : {}),
       places: places.map((p) => placeOut(s, p, several)),
       placesFound: all.length,
-      trend: trendOf(marks),
+      trend: marks ? trendOf(marks) : { scoped: 'within or bodies: this review is not kept in the trend, which compares reviews of the whole part' },
       target: verdict ?? null,
       ...(verdict ? {} : { targetWhy: 'no plan set — reverse.plan.set gives the archetype, the regions and the target the loop runs to' }),
       ...idleParametersOut(),

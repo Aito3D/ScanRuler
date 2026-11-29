@@ -586,7 +586,7 @@ export const sectionStack: Command<{ plane: Json | string; offsets: number[]; wi
   name: 'stack',
   title: 'Slice the scan at several heights',
   description:
-    'The scan cut at several offsets of one plane in one call, each cut summed up and the cuts set side by side — how a pocket, a boss, a slot or a round is read: the same outline at every height, shifting (a tilted axis), growing (a draft) or rounding off. plane is a coordinate plane, a section’s, a measured plane or a flat face of a body (as a sketch takes it); offsets are the coordinate on a coordinate plane, else mm along its normal. Per offset: each chain’s closed, centre ([u, v] and world), area, box and size, circle (centre, radius, rms) and, with pieces: true, its lines and arcs as reverse.section.fit gives them; tracks follows each chain across the offsets by its centre and gives the trend — tiltDeg with the axis’s direction, draftDeg per side, taperDeg and, from four offsets, round (its rms against linearRms). within (with clip), skin, facing, closeGaps, minLength, maxLength, closedOnly and maxChains choose the chains (bridged and leftOut per offset); axis gives each chain and each track level fromAxis { mm, towardDeg }. [u, v] are the plane’s sheet, as section.get and a sketch on the plane use them. No section is kept and nothing changes.',
+    'The scan cut at several offsets of one plane in one call, each cut summed up and the cuts set side by side — how a pocket, a boss, a slot or a round is read: the same outline at every height, shifting (a tilted axis), growing (a draft) or rounding off. plane is a coordinate plane, a section’s, a measured plane or a flat face of a body (as a sketch takes it); offsets are the coordinate on a coordinate plane, else mm along its normal. Per offset: each chain’s closed, centre ([u, v] and world), area, box and size, circle (centre, radius, rms) and, with pieces: true, its lines and arcs as reverse.section.fit gives them; tracks follows each chain across the offsets by its centre and gives the trend — tiltDeg with the axis’s direction, draftDeg per side, taperDeg and, from four offsets, round (its rms against linearRms). within (with clip), skin, facing, closeGaps, minLength, maxLength, closedOnly and maxChains (the longest 12 per offset by default) choose the chains (bridged and leftOut per offset); axis gives each chain and each track level fromAxis { mm, towardDeg }. [u, v] are the plane’s sheet, as section.get and a sketch on the plane use them. No section is kept and nothing changes.',
   input: obj(
     {
       plane: planeField('The plane as a sketch takes it ({ kind: "world" | "section" | "plane" | "bodyFace", … }); on a coordinate plane the offsets are the coordinate, else mm along its normal.'),
@@ -603,7 +603,7 @@ export const sectionStack: Command<{ plane: Json | string; offsets: number[]; wi
     ['plane', 'offsets'],
   ),
   readOnly: true,
-  run: async ({ plane, offsets, within, skin, facing, detail, tolerance, pieces = false, axis, closeGaps, minLength, maxLength, closedOnly, maxChains }) => {
+  run: async ({ plane, offsets, within, skin, facing, detail, tolerance, pieces = false, axis, closeGaps, minLength, maxLength, closedOnly, maxChains = FIT_MAX_CHAINS }) => {
     const rule = sideRuleOf(skin, facing)
     // The box is the world's, as min and max or as world.
     const worldBox = within ? stackBox(within) : undefined

@@ -97,6 +97,21 @@ describe('a part checked against its drawing, with no scan', () => {
     expect(atTop.levels[0].chains[0].area).toBeCloseTo(chain.area!, 4)
   })
 
+  it('reads a point inside one solid and near another as inside, and counts overlapping material once', async () => {
+    await plate()
+    // A 10 × 10 block standing from 5 to 20, its foot inside the plate.
+    await run('reverse.feature.add', { feature: { kind: 'sketch', name: 'Pin', plane: { kind: 'world', axis: 'z' }, sketch: { shapes: [{ kind: 'rectangle', center: [0, 0], size: [10, 10] }] } } })
+    await run('reverse.feature.add', { feature: { kind: 'extrude', sketchId: 'Pin', extent: { kind: 'distance', from: 5, to: 20 }, op: 'new' } })
+    const out = await run<Probe>('reverse.body.probe', { points: [[20, 20, 4.5]], rays: [{ from: [0, 0, -5], dir: [0, 0, 1] }] })
+    // Nearer the block's foot (0.5) than the plate's floor (4.5), but in the plate.
+    const [p] = await run<Probe>('reverse.body.probe', { points: [[0, 0, 4.5]] }).then((x) => x.points!)
+    expect(p.side).toBe('inside')
+    expect(p.distance).toBeCloseTo(-4.5, 4)
+    expect(out.points![0].side).toBe('inside')
+    // The plate 0 → T and the block 5 → 20 along z: 20 of material, not T + 15.
+    expect(out.rays![0].material).toBeCloseTo(20, 4)
+  })
+
   it('reads a width along a ray, a thickness, and points either side of the skin', async () => {
     expect(useStore.getState().fileName).toBeFalsy()
     await plate()

@@ -204,7 +204,7 @@ def main():
         w, g = turned[1], turned[2]
         pt = [round(float(g['o'][k]), 5) for k in range(3) if AXES[k] != w]
         print(f'recommend: revolve.py --axis {w} --at {pt[0]},{pt[1]}  ({100 * turned[0] / total:.0f} % of the area turned about it), '
-              f'then holes.py --main {w}')
+              f'then holes.py --main {w} --body "Turned body"')
     elif best:
         print(f'recommend: slabs.py --axis {best}  ({100 * share[best]:.0f} % of the area 2.5D along it), then holes.py --main {best}')
 

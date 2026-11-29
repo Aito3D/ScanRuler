@@ -5,6 +5,64 @@ bar and the imprint is the entry it belongs to; the `.scanruler` projects it
 saves carry the same number as `appVersion`. How a release is cut is in
 `docs/development.md` under "Releases".
 
+## Unreleased
+
+- **Imported STEP parts survive a kernel restart, in Reverse engineer**
+  (2026-11-28). When the CAD kernel crashed on a step and was started
+  again, it lost the STEP files of every Import, and each build after that
+  failed the Import with "The STEP file of this import is not here" until
+  the page was reloaded. The fresh kernel now gets them back.
+- **Surfaces, trims and splits rebuild on the new scan, in Reverse
+  engineer** (2026-11-28). After an alignment, the part could be built
+  against the scan as it stood before the change and stay that way. It is
+  now built again once the moved scan reaches the kernel.
+- **Body probe reads overlapping bodies right** (2026-11-28). A point
+  inside one solid but nearer another body's skin read as outside, and the
+  material along a ray through two overlapping solids counted the overlap
+  twice.
+- **Shorter, more useful answers for the agent, in Reverse engineer**
+  (2026-11-28). `reverse.body.describe` lists at most 100 faces and edges
+  per body unless asked with `where` or `limit`, and says when it stopped.
+  `reverse.section.stack` keeps the 12 longest chains per offset by default,
+  as `reverse.section.fit` does. A batch added with `detail: "none"` keeps
+  the fitted piece ids and the spline warning it used to drop. Sketch
+  relation candidates are ranked by how far off they are as a share of
+  their own net, no longer degrees against millimetres. A score
+  comparison says how many features it found. An answer too long for the
+  agent still says in its summary what failed. A sketch relation whose
+  residual is not a number is reported as unmet, no longer as held.
+- **Agent guides** (2026-11-28). The scan-to-CAD guide checks the scan's
+  size and units before the first feature. The model guide names the
+  clearance check between bodies and states the remote answer limit as
+  the server reports it. The CAD-to-STL skill says what to do about the
+  plan warning on the first feature, and its scripts read binary STL files
+  with trailing bytes, answer tersely for blends, and honour `--step` in
+  the two-way comparison.
+- Arc chains fitted from a section no longer settle on a path that loops
+  round between the points.
+- **Sketch angles turning clockwise offered right** (2026-11-28). A
+  suggested angle between two lines turning clockwise gave the angle the
+  other way round (45° where the sketch reads 135°), and accepting it
+  swung the line round. An inset profile no longer rewrites an X- or
+  Y-only distance to the slanted one.
+  A sketch fit of chains named by index fails when one of them cannot be
+  fitted, as it says it does, instead of passing it over as skipped.
+- **Comparisons read at the plan's tolerance, in Reverse engineer**
+  (2026-11-28). `reverse.body.compare_in_deviation` reads at the plan's
+  target tolerance when none is given, so the final comparison can say
+  the target is met the first time. A review of one box or of some bodies
+  is no longer counted in the better/worse trend of whole-part reviews.
+  With only sheets built, both commands say how to read them.
+- **Leaner answers for the agent** (2026-11-28). `reverse.build` answers
+  the bodies and what failed; `features: true` adds every feature's row.
+  `reverse.body.check` lists the first 12 tiny and narrow faces, rounded,
+  and counts the rest. Pattern counts are capped at 1000. The model
+  reference now covers clearance, fillet tries, tube tracing, plan and
+  parameter edits, and states which frame each `within` box is in. The
+  CAD-to-STL scripts run on Python before 3.12, tell profiles with arcs of
+  different radii apart, and point the hole step at the turned body.
+
+
 ## 0.11.3 — 2026-11-27
 
 - **Best fit no longer stops short on flat parts out of CAD** (2026-11-27).

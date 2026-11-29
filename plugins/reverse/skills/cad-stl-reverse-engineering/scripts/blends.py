@@ -157,6 +157,8 @@ def main():
     for i, why in unread:
         b0, b1 = fs.prims[i]['bbox']
         print(f'unread: face {i} {why}, box {np.round(b0, 3).tolist()}..{np.round(b1, 3).tolist()}')
+    for st in steps:
+        st['input'].setdefault('detail', 'none')     # answers kept to id and status: a run read at the end
     out = a.out or os.path.join(a.data, 'blends.json')
     json.dump(dict(steps=steps), open(out, 'w'))
     print(f'wrote {out}: {len(steps)} features, {len(found)} edges')

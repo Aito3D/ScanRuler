@@ -924,7 +924,7 @@ function finish(
       continue
     }
     const worst = Math.max(...r.map(Math.abs))
-    if (worst > UNMET_TOLERANCE) {
+    if (!(worst <= UNMET_TOLERANCE)) { // a NaN residual is unmet, not met
       const had = unmet.find((u) => u.id === b.constraintId)
       if (had) had.residual = Math.max(had.residual, worst)
       else unmet.push({ id: b.constraintId, residual: worst })
@@ -1137,7 +1137,9 @@ export function measureDimension(
     const db = normalize2(sub2(b.b, b.a))
     if (!da || !db) return null
     const angle = Math.atan2(da[0] * db[1] - da[1] * db[0], dot2(da, db))
-    return ((((angle % Math.PI) + Math.PI) % Math.PI) * 180) / Math.PI
+    const folded = ((angle % Math.PI) + Math.PI) % Math.PI
+    // Parallel within rounding reads 0, not a hair under 180.
+    return ((folded > Math.PI - 1e-9 ? 0 : folded) * 180) / Math.PI
   }
   const p = pointOf(a)
   if (!p || !b) return null

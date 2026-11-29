@@ -223,6 +223,13 @@ describe('a sketch fitted with a chain too short to fit', () => {
     expect(wall[0].pieces!.map((p) => p.kind)).toEqual(['line'])
   })
 
+  it('fails a fit of chains named when one of them cannot be fitted, though a later one can', () => {
+    // Two points are no outline; the rectangle after it fits.
+    const chains: Vec2[][] = [[[0, 0], [0.001, 0]], rectangle([10, 0], [30, 10])]
+    s().startSketch({ kind: 'world', axis: 'z', offset: 0 }, XY)
+    expect(() => fitDraft({ chains, fit: { chains: [0, 1] }, options: DEFAULT_FIT_OPTIONS })).toThrow(/could not be fitted/)
+  })
+
   it('says where an open chain’s ends are, the gap, and the closeGaps that closes it', () => {
     // A 20 × 10 outline with a hole of 3 mm in the scan along its top.
     const holey: Vec2[] = [...run([8.5, 10], [0, 10]), ...run([0, 10], [0, 0]), ...run([0, 0], [20, 0]), ...run([20, 0], [20, 10]), ...run([20, 10], [11.5, 10]), [11.5, 10]]

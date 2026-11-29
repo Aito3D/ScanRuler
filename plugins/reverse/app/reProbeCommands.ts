@@ -304,12 +304,19 @@ export const bodyProbe: Command<{ points?: Vec3[]; rays?: RayIn[]; bodies?: Ref[
     })
     const { bodyName, faceOf } = faceLookup(s)
     const pointsOut = points.map((at, i) => {
-      // The body whose skin lies nearest.
+      // Inside a solid, the one it lies deepest in — a point in a plate and
+      // nearer a pin's skin is still inside; else the body whose skin lies
+      // nearest.
       let best: { body: BodyProbe; r: NonNullable<BodyProbe['points'][number]> } | null = null
       for (const body of read) {
         const r = body.points[i]
-        if (r && (!best || r.distance < best.r.distance)) best = { body, r }
+        if (r && body.solid && r.inside && (!best || !best.r.inside || r.distance > best.r.distance)) best = { body, r }
       }
+      if (!best)
+        for (const body of read) {
+          const r = body.points[i]
+          if (r && (!best || r.distance < best.r.distance)) best = { body, r }
+        }
       if (!best) return { at, nearest: null }
       const { body, r } = best
       const side = r.distance <= ON_MM ? 'on' : !body.solid ? 'off' : r.inside ? 'inside' : 'outside'
@@ -320,18 +327,26 @@ export const bodyProbe: Command<{ points?: Vec3[]; rays?: RayIn[]; bodies?: Ref[
       const hits = read.flatMap((body) => body.rays[i].hits.map((h) => ({ h, body })))
       hits.sort((x, y) => x.h.t - y.h.t)
       const startsInside = read.some((body) => body.solid && body.rays[i].startsInside)
-      // The length inside each solid, walked along its own crossings.
-      let material = 0
+      // The stretches inside each solid, walked along its own crossings,
+      // then merged: where solids overlap the length counts once.
+      const inside: [number, number][] = []
       for (const body of read) {
         if (!body.solid) continue
         let from: number | null = body.rays[i].startsInside ? 0 : null
         for (const h of body.rays[i].hits) {
           if (h.way === 'enter' && from === null) from = h.t
           else if (h.way === 'leave' && from !== null) {
-            material += h.t - from
+            inside.push([from, h.t])
             from = null
           }
         }
+      }
+      inside.sort((x, y) => x[0] - y[0])
+      let material = 0
+      let reach = -Infinity
+      for (const [a, b] of inside) {
+        if (b > reach) material += b - Math.max(a, reach)
+        reach = Math.max(reach, b)
       }
       const enters = hits.filter((x) => x.h.way === 'enter')
       const leaves = hits.filter((x) => x.h.way === 'leave')

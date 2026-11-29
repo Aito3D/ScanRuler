@@ -126,11 +126,14 @@ export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; 
     // keeps, and the bar and what failed once for them all — read as the
     // list stands at the end.
     const none = (out: Json): Json => {
-      if (feature) return noneAnswer((out as { id: number }).id, out)
+      // Each answer is already detail none; it is read again for the status
+      // as the list stands now, over what it said (fittedPieces, one-shot
+      // warnings) that a second read would drop.
+      if (feature) return { ...out, ...noneAnswer((out as { id: number }).id, out) }
       const failed = failures()
       return {
         added: (out.added as Json[]).map((a) => {
-          const { rollback: _bar, failed: _failed, ...own } = noneAnswer(a.id as number, a)
+          const { rollback: _bar, failed: _failed, ...own } = { ...a, ...noneAnswer(a.id as number, a) }
           void _bar
           void _failed
           return own
@@ -955,21 +958,22 @@ export const rollback: Command<{ to?: number | null; after?: Ref; detail?: Detai
   },
 }
 
-export const build: Command = {
+export const build: Command<{ features?: boolean }> = {
   name: 'build',
   title: 'Build the bodies',
   description:
-    'The bodies built for the features as they stand — the CAD kernel brought up first if it is not, as opening the workspace does, and any build under way waited for. Returns every feature with what the build said (status ok or failed, the message saying why, where on the part a round, a chamfer or a shell failed), and the bodies with their volume, faces and bounding box. Changes nothing.',
-  input: obj({}),
+    'The bodies built for the features as they stand — the CAD kernel brought up first if it is not, as opening the workspace does, and any build under way waited for. Returns the bodies with their volume, faces and bounding box, failed (every feature that did not build, with why and where on the part) and buildError; features: true adds every feature with what the build said. Changes nothing.',
+  input: obj({ features: bool('Every feature with its result too (off by default: failed names those that did not build).') }),
   readOnly: true,
-  run: async () => {
+  run: async ({ features = false }) => {
     const s = await ready()
     const r = re()
+    const failed = failures()
     return {
       kernel: r.kernelVersion,
-      features: [...r.features.map((f) => ({ ...featureBrief(f, false), result: resultOut(r.results[f.id]) })), ...r.rolledBack.map((f) => featureBrief(f, true))],
+      ...(features ? { features: [...r.features.map((f) => ({ ...featureBrief(f, false), result: resultOut(r.results[f.id]) })), ...r.rolledBack.map((f) => featureBrief(f, true))] } : {}),
       bodies: bodiesOut(s),
-      ...(failures().length > 0 ? { failed: failures() } : {}),
+      ...(failed.length > 0 ? { failed } : {}),
       ...(r.buildError ? { buildError: r.buildError } : {}),
     }
   },

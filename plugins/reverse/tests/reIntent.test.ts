@@ -8,7 +8,7 @@ import { datumTraces } from '../core/datums'
 import { candidatesOf, lineStats, readPieces, roundStats, sketchResidual, type Candidate } from '../core/intent'
 import { acceptCandidates } from '../core/accept'
 import { addConstraint, addEntity, emptySketch, type Sketch } from '../core/sketch'
-import { solveSketch } from '../core/solver'
+import { measureDimension, solveSketch } from '../core/solver'
 import { XY } from './reKit'
 
 type Vec2 = [number, number]
@@ -186,6 +186,13 @@ describe('the relations the pieces nearly have', () => {
     expect(chamfer.nominal).toBe(45)
     expect(chamfer.off).toBeCloseTo(0.4, 3)
     expect(chamfer.constraints).toEqual([{ kind: 'angle', a: e, b: f, value: 45 }])
+    // Turning the other way, the sketch reads 180 − 45: that is what is offered.
+    const sk2b = emptySketch()
+    const eb = line(sk2b, [0, 0], [10, 0])
+    const fb = line(sk2b, [10, 0], [10 + 5 * Math.cos(t(-45.4)), 5 * Math.sin(t(-45.4))], 20, 0.01, 8)
+    const clockwise = find(candidatesOf(sk2b.entities, []), 'angle', eb, fb)!
+    expect(clockwise.nominal).toBe(135)
+    expect(measureDimension(sk2b, 'angle', sk2b.entities.find((x) => x.id === eb)!, sk2b.entities.find((x) => x.id === fb)!)).toBeCloseTo(134.6, 3)
     // Two lines in line, 0.05 apart.
     const sk3 = emptySketch()
     const g = line(sk3, [0, 0], [10, 0])

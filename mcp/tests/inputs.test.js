@@ -146,7 +146,7 @@ test('a long answer’s spill says what the command itself says to ask for', asy
   assert.equal(batched.json.results[0].result.truncated, true)
   assert.match(batched.json.results[0].result.note, /one part at a time/)
   const plain = await call('demo_points', { n: 'x'.repeat(6_000) })
-  assert.match(plain.json.note, /ask for less next time \(fields, limit\)/)
+  assert.match(plain.json.note, /ask for less next time \(the command’s own filters/)
 })
 
 test('a page that came back empty is told on the next answer — when it reloaded, and the project last opened or saved here — once', async () => {

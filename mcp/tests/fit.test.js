@@ -214,7 +214,7 @@ test('a guide answers up to 70 k characters before it spills, and its spill says
   // Anything else spills past the cap, and says fields and limit.
   const points = await call('demo_points', { n: 1600 })
   assert.equal(points.json.truncated, true)
-  assert.match(points.json.note, /past the 40 k.*\(fields, limit\)/)
+  assert.match(points.json.note, /past the 40 k.*\(the command’s own filters/)
   // A batch with a guide in it answers as long.
   const batch = await call('scanruler_batch', { calls: [{ tool: 'guide_read', arguments: { topic: 'model', chars: 60_000 } }] })
   assert.equal(batch.json.truncated, undefined)

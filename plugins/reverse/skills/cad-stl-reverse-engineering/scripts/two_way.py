@@ -105,7 +105,7 @@ def two_way(ref, model, step=0.3, suspect=0.01, cap=20000, tol=0.02):
     res = {}
     for name, (A, B) in {'mesh -> model': ((Vs, Fs), (Vm, Fm)), 'model -> mesh': ((Vm, Fm), (Vs, Fs))}.items():
         Q, _ = tri_sample(A[0], A[1], step)
-        d = exact_dist(Q, B[0], B[1], suspect=suspect, cap=cap)
+        d = exact_dist(Q, B[0], B[1], suspect=suspect, cap=cap, step=step)
         report(name, Q, d, tol); res[name] = (Q, d)
     return res
 

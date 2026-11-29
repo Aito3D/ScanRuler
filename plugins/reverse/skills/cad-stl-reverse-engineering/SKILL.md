@@ -31,6 +31,7 @@ cavities, several build directions) need the trims of §4.
   them from here). Python 3 with numpy, scipy, matplotlib. Keep paths short on Windows (260 chars).
 - ScanRuler: `scanruler_status` (or `scanruler_open`), `session_state`. Open the STL with
   `scan_open` so the person sees it; the scripts read the STL file itself.
+- The first `reverse.feature.add` answers a one-time `warning` asking for a plan and the model guide's §2: read `guide_read { topic: "model", section: "2. Building" }` once and set a one-region plan (`reverse_plan_set { archetype: "machined" | "turned", regions: [...], target: { withinT: 99, tolerance: 0.02 } }`). `compare.py`'s figure still decides done.
 - Never modify the original STL. Deliver `<part>_CAD.step`, `<part>_CAD.scanruler`, a short report.
 
 ## 1. Analyze — is it a CAD export, and how is it built?

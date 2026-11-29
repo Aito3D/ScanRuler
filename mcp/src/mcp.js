@@ -391,6 +391,10 @@ const ASK_FOR_LESS = {
   'guide.read': 'one section at a time (section, by its heading — a ### part of a long one too; guide_read with no topic lists them with what each costs)',
 }
 
+/** What a spilled command's brief keeps whatever its size: what failed or
+ *  stopped, so a long answer to a change still says what went wrong. */
+const SPILL_KEEP = ['failed', 'stopped', 'rollback', 'buildError', 'error']
+
 /** What a command's spilled answer says to ask for next time. */
 const lessOf = (command) => (typeof command?.askForLess === 'string' && command.askForLess ? command.askForLess : ASK_FOR_LESS[command?.name])
 
@@ -939,7 +943,7 @@ export function createMcpServer({
    *  past one there (writeNew), so answers spilled at once never share it;
    *  `less` says what to ask for next time. A file that cannot be written
    *  leaves the answer whole. */
-  const fitted = async (value, tool, exact = false, keep = [], { cap = answerCap, less = 'fields, limit' } = {}) => {
+  const fitted = async (value, tool, exact = false, keep = [], { cap = answerCap, less = 'the command’s own filters — fields, limit, where or detail, whichever its input takes' } = {}) => {
     const body = agentJson(value, exact)
     if (body.length <= cap) return value
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -1521,7 +1525,7 @@ export function createMcpServer({
       }
       // An answer bound for a file (a batch call's to) goes whole.
       if (whole) return text(saved, Boolean(command.exact))
-      return text(await fitted(saved, name, Boolean(command.exact), [], { cap: capOf(command), ...(lessOf(command) ? { less: lessOf(command) } : {}) }), Boolean(command.exact))
+      return text(await fitted(saved, name, Boolean(command.exact), SPILL_KEEP, { cap: capOf(command), ...(lessOf(command) ? { less: lessOf(command) } : {}) }), Boolean(command.exact))
     } catch (e) {
       // A page older than its app, said once so: the status keeps it.
       if (e?.code === 'stale_page' && pageSeen) pageSeen.stale ??= typeof e.message === 'string' ? e.message : 'stale_page'

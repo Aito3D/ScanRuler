@@ -164,6 +164,10 @@ export function createReService(loadKernel: () => Promise<ReKernel>, loadManifol
    *  said: built as failed — not played — until the step is changed, so a
    *  step that crashes the kernel crashes it once. */
   const crashed = new Map<string, string>()
+  /** Every STEP file the page has handed over: the page sends each once
+   *  (ReClient.sentFiles), so a kernel restarted after a trap gets them again
+   *  from here. */
+  const stepFiles = new Map<string, string>()
   /** The last preview's tessellation, kept for the map: its buffers went
    *  to the viewport, so this is a copy, and the surface over it is built
    *  the first time a map asks for it. */
@@ -197,6 +201,7 @@ export function createReService(loadKernel: () => Promise<ReKernel>, loadManifol
     parallel = null
     lastPreview = null
     const b = await load()
+    b.addStepFiles(stepFiles)
     b.setScan(scan && scan.indices && !scan.transform ? surfaceOfMeshes([{ positions: scan.positions, normals: new Float32Array(0), indices: scan.indices }]) : null, scan && !scan.transform ? scan.positions : null)
     return b
   }
@@ -224,7 +229,10 @@ export function createReService(loadKernel: () => Promise<ReKernel>, loadManifol
       // The kernel's calls told as this service's: under Node several
       // services share a thread.
       teller?.hook(b)
-      if (msg.type === 'build' || msg.type === 'preview') b.addStepFiles(msg.stepFiles ?? [])
+      if (msg.type === 'build' || msg.type === 'preview') {
+        for (const [key, text] of msg.stepFiles ?? []) stepFiles.set(key, text)
+        b.addStepFiles(msg.stepFiles ?? [])
+      }
       if (msg.type === 'build') {
         for (const [key, why] of msg.crashed ?? []) crashed.set(key, why)
         const sketches = new Map(msg.sketches)

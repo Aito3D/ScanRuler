@@ -38,6 +38,9 @@ import { compareFeature } from './reCompareFeature'
 import { volumeInView } from './reVolumeCompare'
 import { loopsOf, planOpenSaid, planVerdict, usePlan } from './rePlan'
 
+/** How many faces and edges describe lists a body with no where and no limit. */
+const DESCRIBE_UNASKED = 100
+
 export const describe: Command<{ body?: Ref; edges?: boolean; before?: Ref; where?: Where; exclude?: Where; limit?: number; fingerprints?: boolean; sort?: 'largest' | 'smallest' }> = {
   name: 'describe',
   title: 'Describe a body',
@@ -49,7 +52,7 @@ export const describe: Command<{ body?: Ref; edges?: boolean; before?: Ref; wher
     before: featureRef(),
     where: whereIn,
     exclude: { type: 'object', description: 'Leave out what answers this query (as where takes it) — { madeBy: "Thread 1" } drops a thread’s faces.' },
-    limit: int('How many faces, and how many edges, at most — with sort the largest or smallest.', { minimum: 1 }),
+    limit: int('How many faces, and how many edges, at most — with sort the largest or smallest. With no where and no limit, 100 each.', { minimum: 1 }),
     fingerprints: bool('Give each face’s and edge’s fingerprint too (off by default) — a pick by index needs none.'),
     sort: enumOf(['largest', 'smallest'], 'The faces by area and the edges by length, largest or smallest first.'),
   }),
@@ -68,6 +71,9 @@ export const describe: Command<{ body?: Ref; edges?: boolean; before?: Ref; wher
       void _fp
       return rest
     }
+    // Unasked, a fitted or lofted body's thousands of faces and edges would
+    // flood the answer: a query or a limit lists more.
+    const cap = limit ?? (where ? Infinity : DESCRIBE_UNASKED)
     const described = []
     for (const b of bodies) {
       let t: Topology
@@ -102,8 +108,9 @@ export const describe: Command<{ body?: Ref; edges?: boolean; before?: Ref; wher
         matched: { faces: faces.length, ...(edges ? { edges: edgeRows.length } : {}) },
         of: { faces: t.faces.length, ...(edges ? { edges: t.edges.length } : {}) },
         ...(edgeTerms.length > 0 ? { facesLeftOut: `${edgeTerms.join(' and ')} ${edgeTerms.length === 1 ? 'picks' : 'pick'} edges: no faces listed` } : {}),
-        faceList: faces.slice(0, limit ?? faces.length).map(({ f, i }) => strip(faceOut(f, i, mesh))),
-        ...(edges ? { edgeList: edgeRows.slice(0, limit ?? edgeRows.length).map(({ e, i }) => strip(edgeOut(e, i, faceIndex))) } : {}),
+        ...(cap < Math.max(faces.length, edgeRows.length) ? { listed: `the first ${cap} of each — narrow with where, or give limit` } : {}),
+        faceList: faces.slice(0, cap).map(({ f, i }) => strip(faceOut(f, i, mesh))),
+        ...(edges ? { edgeList: edgeRows.slice(0, cap).map(({ e, i }) => strip(edgeOut(e, i, faceIndex))) } : {}),
       })
     }
     return { bodies: described }
@@ -388,6 +395,7 @@ export function scoreOf(out: BodiesCompared) {
     patches: out.patches.map(slim),
     ...(out.far ? { far: { count: out.far.count, share: round3(out.far.share), inside: farSlim(out.far.inside), outside: farSlim(out.far.outside) } } : {}),
     ...(out.byFeature ? { byFeature: out.byFeature } : {}),
+    ...(out.featuresFound ? { featuresFound: out.featuresFound } : {}),
   }
 }
 
@@ -452,7 +460,7 @@ export const compareInDeviationCommand: Command<{ bodies?: Ref[]; ways?: 'both' 
   input: obj({
     bodies: arr(bodyRef, 'The bodies; the visible solid ones by default; a sheet when named.', { minItems: 1 }),
     ways: enumOf(['both', 'scan'], 'both (the default): scan against bodies and bodies against scan; scan: the scan against the bodies only, quicker.'),
-    tolerance: { ...readingInput.tolerance, description: 'Tolerance, ± mm, set as deviation.settings sets it before the comparison; the workspace’s own when left out.' },
+    tolerance: { ...readingInput.tolerance, description: 'Tolerance, ± mm, set as deviation.settings sets it before the comparison; the plan’s target tolerance when left out, else the workspace’s own.' },
     range: { ...readingInput.range, description: 'Colour scale, ± mm, as deviation.settings sets it.' },
     maxDistance: { ...readingInput.maxDistance, description: 'Search distance, mm, as deviation.settings sets it — then set by hand, no longer automatic.' },
   }),
@@ -460,16 +468,20 @@ export const compareInDeviationCommand: Command<{ bodies?: Ref[]; ways?: 'both' 
     if (!useStore.getState().fileName) throw new CommandError('no_scan', 'There is no scan to compare the bodies with.')
     await ready()
     const picked = bodies ? bodies.map(bodyNamed) : re().bodies.filter((b) => b.visible && !b.surface)
-    if (picked.length === 0) throw new CommandError('invalid_state', 'There is no solid body to compare — build one first.')
+    if (picked.length === 0) {
+      const sheets = re().bodies.filter((b) => b.visible && b.surface)
+      throw new CommandError('invalid_state', sheets.length > 0 ? `There is no solid body, only sheets: name them to compare them (bodies: [${sheets.map((b) => JSON.stringify(b.name)).join(', ')}]).` : 'There is no solid body to compare — build one first.')
+    }
+    const run = compareInDeviation()
+    if (!run) throw new CommandError('unavailable', 'The Reverse engineer workspace is not set up.')
     // A sheet has no inside: only the facing limit keeps the scan behind
     // it from reading against its front.
     const facingOn = picked.some((b) => b.surface) && useDeviation.getState().mapFacingDeg === null
     if (facingOn) useDeviation.getState().setMapFacing(DEFAULT_FACING_DEG)
-    const run = compareInDeviation()
-    if (!run) throw new CommandError('unavailable', 'The Reverse engineer workspace is not set up.')
     // The reading asked for, before the map is measured under it — the
-    // tolerance also says which meshes the bodies are read on.
-    setReading({ tolerance, range, maxDistance })
+    // tolerance also says which meshes the bodies are read on; unasked, the
+    // plan's, which its verdict is read at.
+    setReading({ tolerance: tolerance ?? usePlan.getState().plan?.target.tolerance, range, maxDistance })
     // One way only: the map painted on the scan, so neither the measure
     // nor the watcher reads the bodies against the scan behind it.
     if (ways === 'scan' && useDeviation.getState().mapOn === 'reference') useDeviation.getState().setMapOn('scan')
@@ -642,6 +654,10 @@ function notBuilt(): { failed: { id: number; name: string; message: string }[]; 
   }
 }
 
+/** How many tiny and narrow faces reverse.body.check lists (tinyFound,
+ *  narrowFound count them all). */
+const CHECK_FACES_LISTED = 12
+
 export const check: Command<{ body?: Ref; before?: Ref; tinyArea?: number; audit?: boolean | 'brief' | 'full'; kinkDeg?: number; stepMm?: number; parallelDeg?: number; shortEdge?: number; limit?: number; tolerance?: number; roundTrip?: boolean | 'find' }> = {
   name: 'check',
   title: 'Check a body',
@@ -687,7 +703,7 @@ export const check: Command<{ body?: Ref; before?: Ref; tinyArea?: number; audit
       const mesh = at ? st?.mesh : s.meshes.get(b.id)
       const namer = faceNamer(t, features)
       const face = (hash: number) => namer(hash)
-      const tiny = c.tiny.map((f) => ({ ...face(f.hash), area: f.area, centroid: f.centroid }))
+      const tiny = c.tiny.map((f) => ({ ...face(f.hash), area: Number(f.area.toPrecision(3)), centroid: round3s(f.centroid) }))
       const narrow = c.narrow.map((f) => ({ ...face(f.hash), width: Number(f.width.toPrecision(3)), area: Number(f.area.toPrecision(3)), centroid: round3s(f.centroid) }))
       const edgeCounts = { free: c.odd.counts.free, nonManifold: c.odd.counts.nonManifold, contacts: c.odd.counts.inside + c.odd.counts.knife, ...(c.short.count > 0 ? { hairs: c.short.count } : {}) }
       const hairEdges = c.short.edges.map((e) => ({ at: round3s(e.at), length: Number(e.length.toPrecision(2)), faces: makersOf(e.faces.map((hash) => ({ hash })), namer) }))
@@ -730,7 +746,7 @@ export const check: Command<{ body?: Ref; before?: Ref; tinyArea?: number; audit
       const problems: string[] = []
       if (!c.valid) problems.push('The kernel’s check fails on it.')
       if (!c.closed) problems.push(c.solids === 0 ? 'It is no solid.' : c.solids > 1 ? `It is ${c.solids} solids, not one.` : 'It is not closed.')
-      if (tiny.length > 0) problems.push(`${tiny.length} face${tiny.length === 1 ? '' : 's'} under ${tinyArea} mm²: ${tiny.map((f) => `${f.index ?? '?'} (${f.area.toPrecision(2)} mm² at ${f.centroid.map(round3).join(', ')})`).join(', ')}.`)
+      if (tiny.length > 0) problems.push(`${tiny.length} face${tiny.length === 1 ? '' : 's'} under ${tinyArea} mm²: ${tiny.slice(0, CHECK_FACES_LISTED).map((f) => `${f.index ?? '?'} (${f.area.toPrecision(2)} mm² at ${f.centroid.join(', ')})`).join(', ')}${tiny.length > CHECK_FACES_LISTED ? ` and ${tiny.length - CHECK_FACES_LISTED} more` : ''}.`)
       if (narrow.length > 0) problems.push(`${narrow.length} face${narrow.length === 1 ? '' : 's'} under ${NARROW_MM} mm wide — a sliver two faces a hair apart leave, which a round beside it stumbles on: ${narrow.slice(0, 6).map((f) => `${f.index ?? '?'} (${f.width} mm wide at ${f.centroid.join(', ')}${f.madeBy?.name ? `, made by ${f.madeBy.name}` : ''})`).join(', ')}${narrow.length > 6 ? ` and ${narrow.length - 6} more` : ''}.`)
       if (edgeCounts.free > 0) problems.push(`${edgeCounts.free} edge${edgeCounts.free === 1 ? '' : 's'} with one face — a hole in the skin${oddWhere(['free'])}.`)
       if (edgeCounts.nonManifold > 0) problems.push(`${edgeCounts.nonManifold} edge${edgeCounts.nonManifold === 1 ? '' : 's'} where three or more faces meet — the skin runs into itself, which a STEP reader takes for no closed solid${oddWhere(['nonManifold'])}.`)
@@ -770,8 +786,11 @@ export const check: Command<{ body?: Ref; before?: Ref; tinyArea?: number; audit
         volume: c.volume,
         area: c.area,
         faces: c.faces,
-        tiny,
-        narrow,
+        // A messy body has hundreds: the first few say where, the count how bad.
+        tiny: tiny.slice(0, CHECK_FACES_LISTED),
+        narrow: narrow.slice(0, CHECK_FACES_LISTED),
+        ...(tiny.length > CHECK_FACES_LISTED ? { tinyFound: tiny.length } : {}),
+        ...(narrow.length > CHECK_FACES_LISTED ? { narrowFound: narrow.length } : {}),
         untessellated,
         ...(meshFaults.length > 0 ? { meshFaults } : {}),
         edges: edgeCounts,
@@ -803,7 +822,7 @@ export const check: Command<{ body?: Ref; before?: Ref; tinyArea?: number; audit
  *  figures, and what the check found, but for where. */
 function checkAlike(r: Record<string, unknown>): string {
   const n = (k: string) => Number(r[k]).toPrecision(5)
-  const many = (k: string) => (r[k] as unknown[] | undefined)?.length ?? 0
+  const many = (k: string) => (r[`${k}Found`] as number | undefined) ?? (r[k] as unknown[] | undefined)?.length ?? 0
   const trip = r.roundTrip as { ok?: boolean } | undefined
   return JSON.stringify([n('volume'), n('area'), r.faces, r.ok, r.valid, r.closed, r.solids, r.edges, r.shells, r.voids, r.clean, r.counts, (r.readBack as { edges?: number } | undefined)?.edges, trip?.ok, many('tiny'), many('narrow'), many('untessellated'), many('problems'), many('meshFaults')])
 }
