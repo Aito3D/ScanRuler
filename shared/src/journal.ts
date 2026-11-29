@@ -53,6 +53,9 @@ export interface EventMap {
     project: string | null
     features: unknown
     metrics: Metrics | null
+    /** The alignment the app applied to the scan (p' = R p + t, R row-major):
+     *  the scan file's coordinates moved into the model's frame. */
+    scanPose: { r: number[]; t: number[] } | null
   }
   'validation.result': { metrics: Metrics; met: boolean }
   'progress.reported': { stage?: Stage; message: string }

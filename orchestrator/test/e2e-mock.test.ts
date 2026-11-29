@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { writeSyntheticFixtures } from '../src/fixtures.ts'
 import { jobState, readJournal } from '../src/journal.ts'
 import { recoverJob, runJob, type RunOptions } from '../src/run.ts'
+import { startPilotServer } from '../src/pilot-server.ts'
+import WebSocket from 'ws'
 import { REPO, checkUpstreamBuilt, findChrome } from '../src/upstream-adapter/index.ts'
 
 const ready = (() => {
@@ -58,7 +60,7 @@ test('a scan becomes a STEP through the proxy, every call journaled, snapshots t
   assert.ok(events.some((e) => e.type === 'question.opened'))
   assert.ok(events.some((e) => e.type === 'agent.finished'))
 
-  const changed = execFileSync('git', ['status', '--porcelain', '--', ':!orchestrator', ':!shared', ':!fixtures', ':!outbox', ':!jobs', ':!docs-pilot', ':!graphify-out'], { cwd: REPO, encoding: 'utf8' })
+  const changed = execFileSync('git', ['status', '--porcelain', '--', ':!orchestrator', ':!shared', ':!pilot', ':!fixtures', ':!outbox', ':!jobs', ':!docs-pilot', ':!graphify-out'], { cwd: REPO, encoding: 'utf8' })
   assert.equal(changed.trim(), '', 'no upstream file changed')
 })
 
@@ -96,4 +98,47 @@ test('a killed job recovers from its journal and carries on from its checkpoint'
   assert.equal(adds.length, 1)
   const ids = events.filter((e) => e.type === 'tool.called').map((e) => e.data.id)
   assert.equal(new Set(ids).size, ids.length, 'call ids keep counting across the recovery')
+})
+
+test('the pilot window follows a running job, scrubs and maps deviation, and the job is unaffected', { skip, timeout: 300_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-e2e-'))
+  const pilot = await startPilotServer({ root, port: 0 })
+  try {
+    const job = runJob(fixture(root), { ...opts(root), agentEnv: { EITRI_MOCK_DELAY_MS: '600' } })
+    // Wait for a snapshot with a model while the job still runs.
+    let jobId = ''
+    let snap = 0
+    for (let i = 0; i < 600 && !snap; i++) {
+      await new Promise((r) => setTimeout(r, 100))
+      const [id] = existsSync(join(root, 'jobs')) ? readdirSync(join(root, 'jobs')) : []
+      if (!id) continue
+      jobId = id
+      const s = readJournal(join(root, 'jobs', id, 'journal.jsonl')).find((e) => e.type === 'snapshot.created' && e.data.model)
+      if (s?.type === 'snapshot.created') snap = s.data.n
+    }
+    assert.ok(snap, 'a snapshot with a model appeared')
+    const received: number[] = []
+    const ws = new WebSocket(`${pilot.url.replace('http', 'ws')}ws?job=${jobId}`)
+    ws.on('message', (m) => received.push(...(JSON.parse(String(m)).events as { seq: number }[]).map((e) => e.seq)))
+    const jobs = (await (await fetch(`${pilot.url}api/jobs`)).json()) as { jobId: string; status: string }[]
+    assert.equal(jobs[0].status, 'running', 'still running while the window reads')
+    const scan = Buffer.from(await (await fetch(`${pilot.url}api/jobs/${jobId}/scan.bin`)).arrayBuffer())
+    const vertices = scan.readUInt32LE(0)
+    const dev = await fetch(`${pilot.url}api/jobs/${jobId}/snapshots/${snap}/deviation.bin`)
+    assert.equal(dev.status, 200)
+    const d = new Float32Array(await dev.arrayBuffer())
+    assert.equal(d.length, vertices, 'one reading per scan vertex')
+    assert.ok(d.filter((x) => Math.abs(x) < 0.1).length / d.length > 0.9, 'the block fits its scan')
+    assert.equal((await fetch(`${pilot.url}api/jobs/${jobId}/snapshots/1/model.stl`)).status, 404, 'a sketch-only snapshot has no model')
+    assert.equal((await fetch(`${pilot.url}api/jobs/..%2F..%2Fetc/scan.bin`)).status, 404, 'no path escapes the jobs folder')
+
+    const r = await job
+    assert.equal(r.status, 'done', r.error)
+    await new Promise((done) => setTimeout(done, 800))
+    ws.close()
+    const seqs = readJournal(join(r.jobDir, 'journal.jsonl')).map((e) => e.seq)
+    assert.deepEqual(received, seqs, 'the window saw every event, in order, once')
+  } finally {
+    await pilot.close()
+  }
 })

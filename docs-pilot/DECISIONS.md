@@ -83,3 +83,34 @@ and `upstream-main` branch (created from `upstream/main` at `58d6567`).
 - **`shared/` is imported by relative path** (types only, no package): no
   install step, no symlink, and Node strips its types like the orchestrator's.
 - `outbox/` now holds only deliverables; `run.json` is gone (the journal has it all).
+
+## 2026-11-28: Phase 3
+
+- **The pilot server tails the journal file** instead of hooking into the job's
+  process: it is a pure reader, works the same for a live job, a finished one
+  or one another process runs, and `eitri pilot` can serve it alone.
+- **WebSocket (`ws`, the version upstream's `mcp/` uses)** for the live journal:
+  the whole journal on connect, then new events. Files and lists over HTTP.
+  Same 127.0.0.1-only binding; read-only for now (nothing it receives is acted on).
+- **Deviation is computed by Eitri**, scan vertex → nearest model triangle
+  (`three-mesh-bvh`), signed by that face's normal, NaN beyond 5 mm. Upstream's
+  per-vertex route would be an undo step in the agent's session (DISCOVERY §8.1).
+  Known limit: near sharp edges the sign can flip (`shortcut:` comment in
+  `orchestrator/src/mesh.ts`).
+- **Heavy work in a worker thread, cached on disk**: `eitri run` serves the
+  window from the same process as the agent's proxy, so its event loop must
+  never wait on a mesh.
+- **The scan is served as one indexed mesh** (`scan-mesh.bin`) made by the
+  server, so the browser parses no scan format and the deviation array lines up
+  with its vertices by construction. STL, PLY and OBJ for now; 3MF needs a DOM
+  parser in Node.
+- **Snapshots record the scan's applied alignment** (`scanPose`), so after an
+  `align_*` call the scan is drawn and measured in the model's frame.
+- **The model is drawn as its edges over the scan**, as a solid only with the
+  scan hidden: a solid on the scan's own surface z-fights with it.
+- **`jobState` moved to `shared/`** so the window and the orchestrator read a
+  journal the same way.
+- **UI strings in `pilot/src/locale.ts`** (French); the agent's Markdown is shown
+  as plain text in the feed.
+- On shutdown the pilot server flushes every journal tail before closing, so a
+  window sees the job's last events (found in the live check: it missed them).

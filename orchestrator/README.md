@@ -12,6 +12,7 @@ Node 22.18 or newer (TypeScript runs directly, no build step) and Chrome.
 ```bash
 npm ci && npm --prefix mcp ci && npm run build   # the upstream app, once per upstream update
 npm --prefix orchestrator ci
+npm --prefix pilot ci && npm --prefix pilot run build   # the pilot window
 ```
 
 ## Use
@@ -44,6 +45,24 @@ and `finish_job`.
 Options: `--agent claude|mock` (mock models the bounding box, no LLM),
 `--auth subscription|api_key` (api_key reads `ANTHROPIC_API_KEY` from
 `orchestrator/.env`), `--model`, `--max-turns` (150), `--timeout-min` (60).
+
+## Pilot window
+
+`eitri run` serves it at <http://127.0.0.1:7420/> (another free port if 7420 is
+taken; the URL is printed) for as long as the job runs; `eitri pilot` serves it
+alone, over the jobs on disk. It follows the job live and changes nothing:
+
+- 3D view with its own camera: the scan, the snapshot's model (its edges over
+  the scan, a solid with the scan hidden) and the scan coloured by its signed
+  distance to the model (blue inside, red outside, ±3 × tolerance);
+- timeline: scrub to any snapshot, "Suivre en direct" goes back to the head;
+- measures, feature list, usage, open questions and the activity feed.
+
+The pilot server only reads the journal and the snapshot files, tailing the
+journal; the scan mesh and the deviation maps are computed in a worker thread
+and cached in the job folder (`scan-mesh.bin`, `snapshots/<n>/deviation.bin`).
+`npm --prefix pilot run dev` serves the window with hot reload, proxied to a
+running pilot server (`EITRI_PILOT` to point elsewhere).
 
 ## Tests
 

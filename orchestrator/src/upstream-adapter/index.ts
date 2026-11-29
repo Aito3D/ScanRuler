@@ -250,6 +250,7 @@ export interface Snapshot {
   project: string | null
   features: unknown
   metrics: { withinPct?: number; tolerance?: number; rms?: number; p95?: number; bodies?: number } | null
+  scanPose: { r: number[]; t: number[] } | null
 }
 
 /** What the model looks like now, from read-only calls only, so the agent's
@@ -270,7 +271,9 @@ export async function captureSnapshot(up: Upstream, dir: string, { saveProject: 
     if (c) metrics = { bodies: nBodies, withinPct: share === undefined ? undefined : share * 100, tolerance: num(c.tolerance), rms: num(c.rms), p95: num(c.p95) }
   }
   const project = save ? ((await quiet(up.call('project_save', { path: join(dir, 'project.scanruler') })))?.file?.path ?? null) : null
-  return { model, project, features: list?.features ?? list, metrics }
+  const aligned = (await quiet(up.call('session_state')))?.scan?.appliedAlignment
+  const scanPose = Array.isArray(aligned?.rotation) && Array.isArray(aligned?.translation) ? { r: aligned.rotation, t: aligned.translation } : null
+  return { model, project, features: list?.features ?? list, metrics, scanPose }
 }
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)

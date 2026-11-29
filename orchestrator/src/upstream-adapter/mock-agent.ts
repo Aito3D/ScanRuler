@@ -4,6 +4,7 @@
 // bounding box as a sketch and an extrude, checkpointing in between. What is
 // already built (a recovered job) is not built again.
 // EITRI_MOCK_STALL=1: hang after the checkpoint, for the kill-and-recover test.
+// EITRI_MOCK_DELAY_MS: pause after each call, so a test can watch a job that is still running.
 // Usage: node mock-agent.ts <mcp-config.json>
 import { readFileSync } from 'node:fs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -19,6 +20,7 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
   const r = (await client.callTool({ name, arguments: args }, undefined, { timeout: 600_000 })) as { isError?: boolean; content?: { text?: string }[] }
   const text = r.content?.[0]?.text ?? ''
   if (r.isError) throw new Error(`${name}: ${text}`)
+  await new Promise((done) => setTimeout(done, Number(process.env.EITRI_MOCK_DELAY_MS ?? 0)))
   try {
     return JSON.parse(text)
   } catch {
