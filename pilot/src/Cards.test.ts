@@ -86,6 +86,10 @@ test('the hotspots: none without a map, then each place with go and note buttons
   assert.match(html, /<span class="hot-d neg">/)
   assert.equal(html.match(/aria-label="Go there"/g)?.length, 2)
   assert.equal(html.match(/aria-label="Leave a note here"/g)?.length, 2)
+  // A map with no readings says nothing about the share out of tolerance.
+  const empty = text(render(h(HotspotsCard, { stats: { hist: { bins: [], range: 1, total: 0, within: 0 }, hotspots: [], tolerance: 0.1 }, onGo: noop, onNote: noop })))
+  assert.doesNotMatch(empty, /out of tolerance \(map\)/)
+  assert.match(empty, /Nothing out of tolerance\./)
 })
 
 test('the features: nothing without a list; sketches hidden, failures counted, corrections and fit shown', () => {

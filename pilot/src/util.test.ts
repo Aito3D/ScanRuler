@@ -23,6 +23,8 @@ test('the run clock reads m:ss under an hour, h:mm:ss over, never negative', () 
 test('numbers, token counts and money as the window shows them', () => {
   assert.deepEqual([fmt(undefined), fmt(1.23456), fmt(2, 1), fmt(0, 0)], ['—', '1.235', '2.0', '0'])
   assert.deepEqual([0, 999, 1000, 12_345, 99_949, 100_000, 456_789, 1_000_000, 2_340_000].map(tokens), ['0', '999', '1.0 k', '12.3 k', '99.9 k', '100 k', '457 k', '1.0 M', '2.3 M'])
+  // Rounding never carries a figure into a fourth digit of the smaller unit.
+  assert.deepEqual([99_950, 99_999, 999_499, 999_500, 999_999].map(tokens), ['100 k', '100 k', '999 k', '1.0 M', '1.0 M'])
   assert.equal(money({ amount: 1.5, currency: 'USD' }), '$1.50')
   assert.equal(money({ amount: 1234.567, currency: 'EUR' }), '€1,234.57')
 })
@@ -33,6 +35,10 @@ test('a model goes by its label in the config, a dated id by its family’s, els
   assert.equal(modelLabel('sonnet', a), 'Sonnet')
   assert.equal(modelLabel('claude-opus-4-5-20251101', a), 'Opus 4.5')
   assert.equal(modelLabel('haiku', a), 'haiku')
+  const both = { ...agent, models: [{ id: 'claude-opus-4', label: 'Opus 4' }, ...agent.models] }
+  assert.equal(modelLabel('claude-opus-4-5', both), 'Opus 4.5', 'the longest matching id wins over the first')
+  assert.equal(modelLabel('claude-opus-4-5-20251101', both), 'Opus 4.5')
+  assert.equal(modelLabel('claude-opus-4-20250514', both), 'Opus 4')
   assert.equal(modelLabel(null, a), `${t.agent.defaultModel} (Sonnet)`)
   assert.equal(modelLabel(undefined, { ...a, defaultModel: null }), t.agent.defaultModel)
   assert.equal(modelLabel('', { ...a, defaultModel: 'x-1' }), `${t.agent.defaultModel} (x-1)`)

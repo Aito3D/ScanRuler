@@ -160,7 +160,7 @@ export function HotspotsCard({ stats, onGo, onNote }: { stats: ViewStats | null;
     <div className="card">
       <div className="card-head">
         <h2>{t.hotspots.title}</h2>
-        <small className="muted">{t.hotspots.out((100 - (100 * stats.hist.within) / Math.max(1, stats.hist.total)).toFixed(1))}</small>
+        {stats.hist.total > 0 && <small className="muted">{t.hotspots.out((100 - (100 * stats.hist.within) / stats.hist.total).toFixed(1))}</small>}
       </div>
       {stats.hotspots.length === 0 ? (
         <p className="muted">{t.hotspots.none}</p>

@@ -106,13 +106,15 @@ export function usageOf(events: JournalEvent[], pricing: ServerInfo['pricing']) 
   }
 }
 
-export const tokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)} k` : String(n))
+// The thresholds sit where rounding would carry into the next unit (999 500 is "1.0 M", not "1000 k").
+export const tokens = (n: number) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)} M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 99_950 ? 0 : 1)} k` : String(n))
 export const money = (c: { amount: number; currency: string }) => c.amount.toLocaleString('en-US', { style: 'currency', currency: c.currency })
 
 /** The label a model id goes by in the config, else the id itself. */
 export function modelLabel(id: string | null | undefined, agent: AgentInfo): string {
   if (!id) return agent.defaultModel ? `${t.agent.defaultModel} (${modelLabel(agent.defaultModel, agent)})` : t.agent.defaultModel
-  return agent.models.find((m) => m.id === id || id.startsWith(m.id))?.label ?? id
+  // The longest matching id wins, so 'claude-opus-4-5' is not taken for a listed 'claude-opus-4'.
+  return agent.models.filter((m) => id.startsWith(m.id)).sort((a, b) => b.id.length - a.id.length)[0]?.label ?? id
 }
 
 /** The features a snapshot has that the one before had not, and those it lost, by name. */
