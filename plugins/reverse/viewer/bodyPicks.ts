@@ -89,6 +89,9 @@ const EDGE_REACH_PX = 8
 const VERTEX_REACH_PX = 10
 /** A lit corner's size on screen. */
 const VERTEX_LIT_PX = 11
+/** How often, at most, the round faces' outlines are made again while the
+ *  camera moves: each costs a walk of every round face's triangles. */
+const SILHOUETTE_MS = 100
 const HOVER_COLOR = '#ffffff'
 const PICKED_COLOR = '#3cb371'
 /** A body's edges at rest: near black, as CAD draws them. */
@@ -244,6 +247,11 @@ export class BodyPicks {
   private silhouetteStamp = 0
   /** The bodies changed since the silhouettes were looked at. */
   private silhouetteDirty = false
+  /** When the silhouettes were last made for a turned camera (SILHOUETTE_MS). */
+  private silhouetteAt = -Infinity
+  /** Scratch for updateView, which runs every frame. */
+  private readonly toPart = new THREE.Matrix4()
+  private readonly viewNow = new THREE.Vector3()
   private openLines: { line: Line2; geo: LineGeometry }[] = []
   private openMaterial: LineMaterial | null = null
   private edgeLights: { key: string; line: LineSegments2; geo: LineSegmentsGeometry; mat: LineMaterial }[] = []
@@ -794,14 +802,22 @@ export class BodyPicks {
     const camera = this.ctx.camera()
     const ortho = (camera as THREE.OrthographicCamera).isOrthographicCamera === true
     this.ctx.partGroup.updateWorldMatrix(true, false)
-    const toPart = new THREE.Matrix4().copy(this.ctx.partGroup.matrixWorld).invert()
-    const v = ortho ? camera.getWorldDirection(new THREE.Vector3()).transformDirection(toPart) : camera.getWorldPosition(new THREE.Vector3()).applyMatrix4(toPart)
+    const toPart = this.toPart.copy(this.ctx.partGroup.matrixWorld).invert()
+    const v = ortho ? camera.getWorldDirection(this.viewNow).transformDirection(toPart) : camera.getWorldPosition(this.viewNow).applyMatrix4(toPart)
     const last = this.silhouetteView
     // A fifth of a degree of turn, or a thousandth of the part of travel.
     const turned = !(last && last.ortho === ortho && (ortho ? last.v.dot(v) > 0.999994 : last.v.distanceTo(v) < this.ctx.modelRadius() * 1e-3))
     if (!turned && !this.silhouetteDirty) return
     if (turned) {
-      this.silhouetteView = { ortho, v }
+      // While the camera keeps moving, made again a few times a second, not
+      // every frame; a frame more asked for so the view it stops at is made.
+      const now = performance.now()
+      if (now - this.silhouetteAt < SILHOUETTE_MS && !this.silhouetteDirty) {
+        this.ctx.invalidate()
+        return
+      }
+      this.silhouetteAt = now
+      this.silhouetteView = { ortho, v: v.clone() }
       this.silhouetteStamp++
     }
     this.silhouetteDirty = false

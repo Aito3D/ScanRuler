@@ -50,9 +50,6 @@ export function markCopy(origins: Map<number, number>, hash: number, mark: CopyM
   origins.set(instanceKey(hash), mark.instance)
 }
 
-/** Whether a key of an origins map is a face's, not a mark's. */
-export const isFaceKey = (key: number): boolean => key >= 0
-
 /** A pattern as the builder plays it (buildSteps.ts). */
 export interface PatternMotion {
   mode: 'circular' | 'linear'

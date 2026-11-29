@@ -19,11 +19,11 @@ import { maskChains, THROUGH_MIN_CELLS } from '../core/seeThrough'
 
 /** mm either side of the plane (or of fit.level) the scan is seen in,
  *  unless told: a stamped sheet's beads and warp, not the wall behind. */
-export const THROUGH_DEPTH = 1.5
+const THROUGH_DEPTH = 1.5
 /** The outline's tolerance unless told, mm; the cells are half of it,
  *  widened to keep THROUGH_CELLS at most — as scan.outline reads one. */
-export const THROUGH_TOLERANCE = 0.2
-export const THROUGH_CELLS = 250_000
+const THROUGH_TOLERANCE = 0.2
+const THROUGH_CELLS = 250_000
 /** The scan's vertices sampled for where it lies on the sheet. */
 const THROUGH_SAMPLE = 20_000
 

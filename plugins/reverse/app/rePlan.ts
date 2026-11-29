@@ -392,7 +392,7 @@ export function planGate(s: ReverseSession | null): string | null {
 /** The model guide's building section, read before the first feature: the
  *  kernel's habits, the order of rounds and the pre-fillet gate are there. */
 const BUILDING_GUIDE = { topic: 'model', section: '2. Building' } as const
-export const GUIDE_GATE = `the model guide's §2 Building was not read: guide_read { topic: "${BUILDING_GUIDE.topic}", section: "${BUILDING_GUIDE.section}" } before building — the kernel's habits and the order of rounds are there`
+const GUIDE_GATE = `the model guide's §2 Building was not read: guide_read { topic: "${BUILDING_GUIDE.topic}", section: "${BUILDING_GUIDE.section}" } before building — the kernel's habits and the order of rounds are there`
 
 const guideWarned = new WeakSet<ReverseSession>()
 let guideWarnedBare = false

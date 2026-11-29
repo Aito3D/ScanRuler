@@ -362,7 +362,7 @@ export type BodiesCompared = Awaited<ReturnType<typeof compareBodies>>
  *  the patches without their scan vertex and side (the sign of mean says
  *  it), the body only when there are several, far by its counts and its
  *  largest patches a side, no worst spots and no face rows. */
-export function scoreOf(out: BodiesCompared) {
+function scoreOf(out: BodiesCompared) {
   const several = out.bodies.length > 1
   const r2 = (p: readonly number[]) => p.map((v) => Math.round(v * 100) / 100)
   const r1 = (v: number) => Math.round(v * 10) / 10

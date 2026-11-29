@@ -354,7 +354,9 @@ export function readThread(input: ThreadReadInput): ThreadReading | null {
   }
 }
 
-const median = (xs: readonly number[]): number => {
+/** The middle value; on an even count the mean of the two middle ones, so it
+ *  does not lean to either side (tubeTrace takes it too). */
+export const median = (xs: readonly number[]): number => {
   const s = [...xs].sort((a, b) => a - b)
   return s.length % 2 ? s[s.length >> 1] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2
 }

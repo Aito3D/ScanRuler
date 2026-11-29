@@ -96,6 +96,20 @@ describe('a Combine with several tools', () => {
     expect(useReverse.getState().bodies.map((x) => x.id)).toEqual([base.id])
   })
 
+  it('re-pointed above the bar, leaves the bar where it stood', async () => {
+    const base = await block('Base', [20, 20], [0, 0], 0, 10)
+    const a = await block('Peg A', [4, 4], [-5, -5], 8, 6)
+    const b = await block('Peg B', [4, 4], [5, 5], 8, 6)
+    await run('reverse.feature.add', { feature: { kind: 'boolean', name: 'Join pegs', op: 'join', body: base.id, tool: [a.id] } })
+    await run('reverse.feature.add', { feature: { kind: 'sketch', name: 'Later', plane: 'XY', sketch: { shapes: [{ kind: 'rectangle', center: [0, 0], size: [2, 2], fixed: true }] } } })
+    await run('reverse.feature.add', { feature: { kind: 'sketch', name: 'Last', plane: 'XY', sketch: { shapes: [{ kind: 'rectangle', center: [0, 0], size: [2, 2], fixed: true }] } } })
+    await run('reverse.feature.rollback', { to: 8, detail: 'none' })
+    const edited = await run<Brief>('reverse.feature.update', { feature: 'Join pegs', set: { tool: [b.id] } })
+    expect(edited.result?.status, edited.result?.message).toBe('ok')
+    expect(useReverse.getState().features.map((f) => f.name).at(-1)).toBe('Later')
+    expect(useReverse.getState().rolledBack.map((f) => f.name)).toEqual(['Last'])
+  })
+
   it('cuts with two tools, kept, and intersects with each in turn', async () => {
     const base = await block('Base', [20, 20], [0, 0], 0, 10)
     const a = await block('Hole A', [4, 4], [-5, -5], 6, 8)

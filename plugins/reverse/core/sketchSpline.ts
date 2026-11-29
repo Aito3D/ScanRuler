@@ -412,7 +412,7 @@ export function fitPointsAlong(chain: readonly Vec2[], count: number, closed: bo
 /** The slice points that lie along the curve: within `reach` of it, and
  *  beside it rather than past an open curve's tips — what a spline fitted
  *  to the slice is pulled to. */
-export function pointsAlong(fit: FlatSplineFit, points: readonly Vec2[], reach: number): Vec2[] {
+function pointsAlong(fit: FlatSplineFit, points: readonly Vec2[], reach: number): Vec2[] {
   const s = segmentsOfFit(fit)
   const xs = fit.points.map((p) => p[0])
   const ys = fit.points.map((p) => p[1])

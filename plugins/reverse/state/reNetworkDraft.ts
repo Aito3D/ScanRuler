@@ -272,7 +272,7 @@ export function splitCurve<D extends NetworkDraft>(d: D, curveId: number, run: n
 }
 
 /** A curve split at one of its grips, the grip made the node there. */
-export function splitAtGrip<D extends NetworkDraft>(d: D, curveId: number, index: number): { draft: D; node: number; second: number } | null {
+function splitAtGrip<D extends NetworkDraft>(d: D, curveId: number, index: number): { draft: D; node: number; second: number } | null {
   const c = d.curves.find((x) => x.id === curveId)
   if (!c || index < 0 || index >= c.via.length) return null
   return splitWith(d, c, [...c.via[index]] as Vec3, c.via.slice(0, index), c.via.slice(index + 1))

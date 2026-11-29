@@ -268,7 +268,8 @@ const plugin: ScanRulerPlugin = {
       remapped: (remap) => {
         const surface = <T extends { kind: string }>(f: T): T =>
           f.kind === 'surface' ? { ...f, region: remap((f as unknown as { region: Uint32Array }).region) } : f
-        useReverse.setState((s) => ({ features: s.features.map(surface), rolledBack: s.rolledBack.map(surface) }))
+        // An open Fit Surface box holds its region too.
+        useReverse.setState((s) => ({ features: s.features.map(surface), rolledBack: s.rolledBack.map(surface), featureDraft: s.featureDraft && surface(s.featureDraft) }))
       },
       remeasure: async () => {
         const re = useReverse.getState()

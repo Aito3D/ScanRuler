@@ -126,8 +126,9 @@ function surfaceNormals(positions: Float32Array, kernelNormals: Float32Array, in
 function watchTraps(occt: OcctLike, onTrap: (message: string) => void): OcctLike {
   const wrapped = new WeakMap<object, unknown>()
   return new Proxy(occt, {
-    get(target, name, receiver) {
-      const v = Reflect.get(target, name, receiver) as unknown
+    get(target, name) {
+      // The target as receiver: a getter reading a private field (shapeCount) throws on the proxy.
+      const v = Reflect.get(target, name) as unknown
       if (typeof v !== 'function') return v
       let w = wrapped.get(v)
       if (!w) {
@@ -370,7 +371,8 @@ export class ReKernel {
 
   private wire(loop: readonly LoopPiece[]): Shape {
     if (loop.length === 0) throw new KernelError('A profile loop has no edges.')
-    const edges = loop.map((piece) => {
+    const edges: number[] = []
+    const edgeOf = (piece: LoopPiece): number => {
       switch (piece.kind) {
         case 'line':
           return this.occt.makeLineEdge(xyz(piece.a), xyz(piece.b))
@@ -387,26 +389,35 @@ export class ReKernel {
             3,
           )
       }
-    })
-    const wire = this.occt.makeWire(edges)
-    for (const e of edges) this.occt.release(e)
-    return wire as Shape
+    }
+    // The edges made before one the kernel refuses would otherwise be left held.
+    try {
+      for (const piece of loop) edges.push(edgeOf(piece))
+      return this.occt.makeWire(edges) as Shape
+    } finally {
+      for (const e of edges) this.occt.release(e)
+    }
   }
 
   /** A planar face bounded by the profile's outer loop, with its holes cut. */
   face(profile: Profile): Shape {
     return run('Building the sketch face', () => {
       const outer = this.wire(profile.outer)
-      let face = this.occt.makeFace(outer)
-      this.occt.release(outer)
-      if (profile.holes.length > 0) {
-        const holes = profile.holes.map((h) => this.wire(h))
-        const withHoles = this.occt.addHolesInFace(face, holes)
+      let face: number
+      try {
+        face = this.occt.makeFace(outer)
+      } finally {
+        this.occt.release(outer)
+      }
+      if (profile.holes.length === 0) return face as Shape
+      const holes: number[] = []
+      try {
+        for (const h of profile.holes) holes.push(this.wire(h))
+        return this.occt.addHolesInFace(face, holes) as Shape
+      } finally {
         this.occt.release(face)
         for (const h of holes) this.occt.release(h)
-        face = withHoles
       }
-      return face as Shape
     })
   }
 
@@ -430,8 +441,12 @@ export class ReKernel {
       const start = scale(d, lo)
       const moved = this.occt.translate(face, start[0], start[1], start[2])
       const sweep = scale(d, hi - lo)
-      const solid = drafted ? this.occt.draftPrism(moved, sweep[0], sweep[1], sweep[2], draftDeg) : this.occt.extrude(moved, sweep[0], sweep[1], sweep[2])
-      this.occt.release(moved)
+      let solid: number
+      try {
+        solid = drafted ? this.occt.draftPrism(moved, sweep[0], sweep[1], sweep[2], draftDeg) : this.occt.extrude(moved, sweep[0], sweep[1], sweep[2])
+      } finally {
+        this.occt.release(moved)
+      }
       return asSolid(this.occt, solid)
     })
   }
@@ -495,12 +510,20 @@ export class ReKernel {
       }
       try {
         let solid = sweep(profile.outer)
-        for (const hole of profile.holes) {
-          const tool = sweep(hole)
-          const cut = this.occt.cut(solid, tool)
+        try {
+          for (const hole of profile.holes) {
+            const tool = sweep(hole)
+            try {
+              const cut = this.occt.cut(solid, tool)
+              this.occt.release(solid)
+              solid = cut
+            } finally {
+              this.occt.release(tool)
+            }
+          }
+        } catch (e) {
           this.occt.release(solid)
-          this.occt.release(tool)
-          solid = cut
+          throw e
         }
         return asSolid(this.occt, solid)
       } finally {
@@ -597,12 +620,20 @@ export class ReKernel {
       }
       try {
         let solid = along(profile.outer)
-        for (const hole of profile.holes) {
-          const tool = along(hole)
-          const cut = this.occt.cut(solid, tool)
+        try {
+          for (const hole of profile.holes) {
+            const tool = along(hole)
+            try {
+              const cut = this.occt.cut(solid, tool)
+              this.occt.release(solid)
+              solid = cut
+            } finally {
+              this.occt.release(tool)
+            }
+          }
+        } catch (e) {
           this.occt.release(solid)
-          this.occt.release(tool)
-          solid = cut
+          throw e
         }
         return asSolid(this.occt, solid)
       } finally {
@@ -679,10 +710,15 @@ export class ReKernel {
     if (all !== null && (solids.length === 2 || o.isValid(all))) return asSolid(o, all)
     if (all !== null) o.release(all)
     let acc = o.fuse(solids[0], solids[1])
-    for (let i = 2; i < solids.length; i++) {
-      const next = o.fuse(acc, solids[i])
+    try {
+      for (let i = 2; i < solids.length; i++) {
+        const next = o.fuse(acc, solids[i])
+        o.release(acc)
+        acc = next
+      }
+    } catch (e) {
       o.release(acc)
-      acc = next
+      throw e
     }
     return asSolid(o, acc)
   }
@@ -820,8 +856,10 @@ export class ReKernel {
       let solid = sewn
       try {
         const healed = this.occt.healSolid(sewn, tolerance) as Shape
-        this.occt.release(sewn)
-        solid = healed
+        if (!this.occt.isNull(healed) && this.occt.getShapeType(healed) === 'solid') {
+          this.occt.release(sewn)
+          solid = healed
+        } else this.occt.release(healed)
       } catch {
         // The sewn solid as it is.
       }

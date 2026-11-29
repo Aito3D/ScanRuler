@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkerRpc } from '../../../src/core/workerRpc'
 import { ReClient, type ReTransport } from '../core/reClient'
+import type { BuildStep } from '../core/buildSteps'
 
 class SilentWorker {
   onmessage: ((event: { data: unknown }) => void) | null = null
@@ -47,5 +48,27 @@ describe('the kernel client’s time limits', () => {
     await vi.advanceTimersByTimeAsync(60_001)
     await stage
     client.dispose()
+  })
+})
+
+describe('the kernel client’s STEP files', () => {
+  it('sends a file once, and again after a build that named none, as the worker let go of it', async () => {
+    const sent: string[][] = []
+    const transport: ReTransport = {
+      onFailure: null,
+      dispose() {},
+      request<T>(msg: { requestId: number }): Promise<T> {
+        sent.push(((msg as unknown as { stepFiles?: [string, string][] }).stepFiles ?? []).map(([k]) => k))
+        return Promise.resolve({ type: 'skipped', requestId: msg.requestId } as T)
+      },
+    }
+    const client = new ReClient(transport)
+    const imp = [{ kind: 'import', id: 1, name: 'Import 1', file: 'k1' }] as unknown as BuildStep[]
+    const files = new Map([['k1', 'ISO-10303-21;']])
+    await client.build(imp, new Map(), files)
+    await client.build(imp, new Map(), files)
+    await client.build([], new Map(), files)
+    await client.build(imp, new Map(), files)
+    expect(sent).toEqual([['k1'], [], [], ['k1']])
   })
 })

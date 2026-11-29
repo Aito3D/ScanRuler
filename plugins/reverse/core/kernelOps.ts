@@ -144,9 +144,11 @@ export function fuzzyBooleans<T>(fn: () => T, mm = FUZZY_MM): T {
 export function asSolid(occt: OcctLike, shape: number): Shape {
   const solid = loneSolid(occt, shape)
   if (solid === shape || !unifying) return solid
-  const unified = occt.unifySameDomain(solid)
-  occt.release(solid)
-  return unified as Shape
+  try {
+    return occt.unifySameDomain(solid) as Shape
+  } finally {
+    occt.release(solid)
+  }
 }
 
 /** A solid's faces on one surface made one face, as asSolid makes a

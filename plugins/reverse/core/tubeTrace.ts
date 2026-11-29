@@ -14,6 +14,7 @@ import type { SectionCut } from '../../../src/core/section/slice'
 import type { Vec3 } from '../../../src/core/types'
 import { addScaled, cross, dot, len, normalize, scale, sub } from '../../../src/core/vec'
 import { routePieces, type SweepRoute } from './sweepRoute'
+import { median } from './threadRead'
 
 export type TubeCutter = (origin: Vec3, normal: Vec3) => SectionCut | Promise<SectionCut>
 
@@ -186,8 +187,6 @@ function roundAt(cut: SectionCut, at: Vec3, normal: Vec3, near: number): Round |
     size: Math.sqrt((4 * Math.abs(a)) / Math.PI),
   }
 }
-
-const median = (xs: readonly number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
 
 /** Where the next plane stands, and which way: the last stations' centres as
  *  a parabola along s, read a step on. Before there are enough, straight on. */

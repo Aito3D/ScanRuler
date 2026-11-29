@@ -282,7 +282,7 @@ export interface LinearLaw {
 
 /** The line through the radii read along an edge, from three places that
  *  read at least; null with fewer. */
-export function linearLaw(stations: readonly EdgeStation[]): LinearLaw | null {
+function linearLaw(stations: readonly EdgeStation[]): LinearLaw | null {
   const read = stations.filter((s): s is EdgeStation & { radius: number } => s.radius !== null)
   const n = read.length
   if (n < LAW_PLACES) return null

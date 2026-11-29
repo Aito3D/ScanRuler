@@ -449,14 +449,14 @@ export function ReversePanel({ onOpenScan, onExportStep, onExportMesh, onCompare
           </div>
           <PlaybackBar />
           {marks(0)}
-          {features.map((f) => {
+          {features.map((f, at) => {
             // Suppressed: left out of the build — a row of its own, greyed,
             // its suppress key struck through.
             if (f.suppressed)
               return (
                 <Fragment key={f.id}>
                   <SuppressedRow feature={f} icon={FEATURE_ICONS[f.kind]} locked={editorOpen} />
-                  {marks(features.indexOf(f) + 1)}
+                  {marks(at + 1)}
                 </Fragment>
               )
             const r = results[f.id]
@@ -531,7 +531,7 @@ export function ReversePanel({ onOpenScan, onExportStep, onExportMesh, onCompare
                 reading={reading}
                 tone={r?.status === 'failed' ? 'error' : warned ? 'warn' : undefined}
                 selected={editingId === f.id || playedId === f.id || drivenLit.has(f.id)}
-                muted={editingAt >= 0 && features.indexOf(f) > editingAt}
+                muted={editingAt >= 0 && at > editingAt}
                 editorOpen={editorOpen || playback !== null}
                 onEdit={() => openFeatureEditor(f.id)}
                 onToggleVisible={() => re.getState().toggleFeatureVisible(f.id)}
@@ -556,7 +556,7 @@ export function ReversePanel({ onOpenScan, onExportStep, onExportMesh, onCompare
                   </p>
                 ) : null
               })()}
-              {marks(features.indexOf(f) + 1)}
+              {marks(at + 1)}
               </Fragment>
             )
           })}

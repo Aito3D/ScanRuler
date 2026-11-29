@@ -42,6 +42,7 @@ describe('a thickened sheet out of view', () => {
   it('stays hidden after a failed build', () => {
     s().failBuild('the kernel gave up')
     expect(s().bodies).toEqual([])
+    expect(s().results).toEqual({})
     expect(collectReversePart()!.hiddenBodies).toEqual([2])
     both()
     expect(eyes()).toEqual([[2, false], [3, true]])

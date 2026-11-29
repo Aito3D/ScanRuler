@@ -349,11 +349,11 @@ export function auditBody(faces: readonly FaceInfo[], edges: readonly EdgeInfo[]
 }
 
 /** How far a lean of `deg` moves a face across `span` mm. */
-export const leanMm = (deg: number, span: number) => span * Math.tan((deg * Math.PI) / 180)
+const leanMm = (deg: number, span: number) => span * Math.tan((deg * Math.PI) / 180)
 
 /** Each face's span, mm: the diagonal of the box round its edges — the
  *  points each edge is drawn by, its ends where it has none. */
-export function faceSpans(faces: readonly FaceInfo[], edges: readonly EdgeInfo[]): number[] {
+function faceSpans(faces: readonly FaceInfo[], edges: readonly EdgeInfo[]): number[] {
   const index = new Map<number, number>()
   faces.forEach((f, i) => index.set(f.hash, i))
   const lo = faces.map((): Vec3 => [Infinity, Infinity, Infinity])

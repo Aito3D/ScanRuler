@@ -243,7 +243,10 @@ export function useReverseWorkspace({
       // Those below the rollback bar are of the same part.
       rolledBack: s.rolledBack.map(moved),
       sketchDraft: s.sketchDraft ? movedFingerprints({ ...s.sketchDraft, frame: transformFrame(s.sketchDraft.frame, delta), plane: movePlane(s.sketchDraft.plane) }, delta) : null,
-      ...(s.featureDraft?.kind === 'network' ? { featureDraft: { ...movedNetwork(s.featureDraft), placing: null, history: [], future: [], suggested: null } } : {}),
+      // An open box's picks by fingerprint go with the part as the saved features' do.
+      extrudeDraft: s.extrudeDraft && movedFingerprints(s.extrudeDraft, delta),
+      revolveDraft: s.revolveDraft && movedFingerprints(s.revolveDraft, delta),
+      featureDraft: s.featureDraft?.kind === 'network' ? { ...movedNetwork(s.featureDraft), placing: null, history: [], future: [], suggested: null } : s.featureDraft && movedFingerprints(s.featureDraft, delta),
       buildVersion: s.buildVersion + 1,
     }))
     chainsRef.current = null

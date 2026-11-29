@@ -123,15 +123,6 @@ export interface Outline {
   v: Vec3
 }
 
-/** How far the outlines can run with the taper before one of them breaks
- *  — `length` when they hold all the way. */
-export function taperReachOf(outlines: readonly EdgeLoop[][], draftDeg: number, length: number): number {
-  const leanIn = Math.tan((draftDeg * Math.PI) / 180)
-  let reach = length
-  for (const loops of outlines) reach = Math.min(reach, taperLimit(loops, leanIn, reach).reach)
-  return reach
-}
-
 /** How far the outlines can run with the taper, and where the first to
  *  break broke, in the outlines' space. */
 export function taperLimitOf(outlines: readonly Outline[], draftDeg: number, length: number): { reach: number; broke?: { why: NonNullable<TaperReach['broke']>['why']; at: Vec3[] } } {

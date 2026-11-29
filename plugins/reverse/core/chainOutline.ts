@@ -176,12 +176,6 @@ export function bridgedOf(chains: readonly JoinedChain[]): { gaps: number; large
   return { gaps, largest }
 }
 
-/** A chain's runs that lie in a box on the sheet — each long enough to fit,
- *  in order along the chain. */
-export function runsWithin(chain: readonly Vec2[], box: { min: Vec2; max: Vec2 }): Vec2[][] {
-  return runsKept(chain, { box })
-}
-
 /** A cut's points on the side a rule asks for (src/core/section/skin.ts),
  *  each point's verdict kept by the point itself: joining chains across
  *  gaps keeps the points it joins, so the verdict outlives it. The chains

@@ -678,7 +678,8 @@ export const useReverse = create<ReState>()((set, get) => ({
         ...(moved.size + retaken.size > 0 ? { features: s.features.map(follow) } : {}),
       }
     }),
-  failBuild: (message) => set((s) => ({ building: false, buildError: message, bodies: [], bodiesVersion: s.bodiesVersion + 1 })),
+  // The results go with the bodies: kept, feature.list and failures() would call a feature built.
+  failBuild: (message) => set((s) => ({ building: false, buildError: message, bodies: [], results: {}, bodiesVersion: s.bodiesVersion + 1 })),
 
   toggleBodyVisible: (id) =>
     set((s) => {

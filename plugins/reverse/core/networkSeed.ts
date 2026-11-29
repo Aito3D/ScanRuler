@@ -29,6 +29,7 @@
 
 import type { ScanPaths } from '../../../src/core/geometry/scanPath'
 import type { Vec3 } from '../../../src/core/types'
+import { cross, dot, sub } from '../../../src/core/vec'
 
 /** The grid the flattened loop is searched on, a side, and once more round
  *  the best of it. */
@@ -220,9 +221,7 @@ function nearestOf(p: Vec3, pts: readonly Vec3[]): number {
   return best
 }
 
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+// Not vec.normalize: a zero vector falls back to +Z here rather than null.
 function unit(a: Vec3): Vec3 {
   const l = Math.hypot(a[0], a[1], a[2])
   return l > 0 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1]

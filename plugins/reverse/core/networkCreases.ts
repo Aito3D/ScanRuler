@@ -90,6 +90,7 @@
 
 import type { ScanPaths } from '../../../src/core/geometry/scanPath'
 import type { Vec3 } from '../../../src/core/types'
+import { cross } from '../../../src/core/vec'
 import { autoSpans, type CurvePoints, fitCurve, sampleCurve } from './networkCurve'
 
 /** The hysteresis thresholds, deg: an edge whose own angle is over
@@ -1399,10 +1400,6 @@ function normalNear(scan: ScanPaths, q: Vec3, radius: number): Vec3 | null {
   }
   const l = Math.hypot(...sum)
   return l > 0 ? [sum[0] / l, sum[1] / l, sum[2] / l] : c.normal
-}
-
-function cross(a: Vec3, b: Vec3): Vec3 {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /** A binary min-heap of (vertex, distance). */

@@ -210,4 +210,15 @@ describe('the CAD kernel', () => {
     expect((worst * 180) / Math.PI).toBeLessThan(0.05)
     k.release(box, pin, bored, body)
   })
+
+  it('holds no shape after a draft the kernel refuses', async () => {
+    const k = await kernelPromise
+    const live = () => (k as unknown as { occt: { shapeCount: number } }).occt.shapeCount
+    const face = k.face({ outer: rectangleLoop([0, 0, 0], [1, 0, 0], [0, 1, 0], 10, 10), holes: [] })
+    const before = live()
+    // 45° in over 50 mm closes a 10 mm square long before the top.
+    expect(() => k.extrude(face, [0, 0, 1], 0, 50, 45)).toThrow(/draft/)
+    expect(live()).toBe(before)
+    k.release(face)
+  })
 })

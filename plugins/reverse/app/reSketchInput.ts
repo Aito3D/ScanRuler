@@ -1043,7 +1043,7 @@ const NOT_WITH_POINTS = ['chains', 'within', 'skin', 'facing', 'level', 'draftDe
  *  — checked: refused beside what reads the scan's cut, a chain of too few
  *  points, a point twice in a row. A chain whose last point is its first
  *  (within SNAP_MM) is closed on it. Undefined for a fit of the scan. */
-export function givenOf(fit: FitIn): GivenChain[] | undefined {
+function givenOf(fit: FitIn): GivenChain[] | undefined {
   if (fit.points === undefined) {
     if (fit.closed !== undefined) invalid('fit.closed goes with fit.points: it closes the chains of typed points — a fit of the scan reads which chains close off the cut.')
     return undefined
@@ -1832,7 +1832,7 @@ export interface OffPiece {
  *  arc it is held on by more than SNAP_MM — a T-junction come apart: the
  *  end slid off the piece onto the line it runs on, and the regions lose
  *  the junction. */
-export function offPieceOf(sketch: Sketch): OffPiece[] {
+function offPieceOf(sketch: Sketch): OffPiece[] {
   const out: OffPiece[] = []
   for (const c of sketch.constraints) {
     if (c.kind !== 'pointOn' || 'datum' in c.on) continue

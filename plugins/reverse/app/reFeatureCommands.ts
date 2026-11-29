@@ -17,7 +17,7 @@ import { trimAt } from '../core/trim'
 import { withoutTarget } from '../state/reFeatureHelpers'
 import { useReverse } from '../state/reStore'
 import { barOut, bodiesChanged, bodyRows, type Detail, detailIn, elementAnswer, failures, featureAnswer, noneAnswer, openOut } from './reCommandAnswers'
-import { allFeatures, bodyAt, bodyNamed, change, changesSoFar, featureNamed, gathered, type Json, planeOf, re, ready, type Ref, session, sketchNamed, solidsNamed, startPickLog, takePickLog, topologyOf, unwrapped, type Where, whereIndices, withStaged } from './reCommandCore'
+import { allFeatures, bodyAt, bodyNamed, change, changesSoFar, featureNamed, gathered, type Json, planeOf, re, ready, type Ref, session, sketchNamed, solidsNamed, scoped, topologyOf, unwrapped, type Where, whereIndices, withStaged } from './reCommandCore'
 import { isWhere } from '../core/where'
 import { addFeature, addInsetTwin, updateFeature } from './reFeatureInput'
 import { asksFit, FIT, type FitReading, markFitted, refitInput, resolveFits, unmarkFitted } from './reFit'
@@ -191,28 +191,23 @@ async function addOne(asked: Json, detail: Detail) {
   const solids = PER_SOLID.includes(String(asked.kind)) ? await solidsAsked(asked) : null
   if (solids) return addOnSolids(asked, solids, detail)
   // What each pick by index or query landed on, told back (picked).
-  startPickLog()
-  let picked: Json[] = []
+  const picked: Json[] = []
   let feature: Json, fitted: Record<string, FitReading & { spec?: Json }>, id: number
   let extra: Json = {}
   const before = bodyRows(reverseSession())
-  try {
-    // "fit" in place of a number: fitted to the scan first, the number put
-    // where it was asked for.
-    ;({ input: feature, fitted } = asksFit(String(asked.kind), asked) ? await resolveFits(await ready(), String(asked.kind), asked) : { input: asked, fitted: {} })
-    // A sketch fitted to the scan has its outline cut first — the worker's
-    // job, outside the box.
-    const prepared = feature.kind === 'sketch' ? await prepareFit(await ready(), planeOf(session(), feature.plane as Json), (feature.sketch as Json | undefined)?.fit as FitIn | undefined) : undefined
-    const target = feature.target !== undefined ? targetOf(feature.target as Ref) : undefined
-    id = await change((s) => {
-      const { id, ...rest } = addFeature(s, feature, prepared)
-      if (target !== undefined) setTarget(id, target)
-      extra = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && !(typeof v === 'object' && v !== null && Object.keys(v).length === 0)))
-      return id
-    })
-  } finally {
-    picked = takePickLog()
-  }
+  // "fit" in place of a number: fitted to the scan first, the number put
+  // where it was asked for.
+  ;({ input: feature, fitted } = asksFit(String(asked.kind), asked) ? await resolveFits(scoped(await ready(), picked), String(asked.kind), asked) : { input: asked, fitted: {} })
+  // A sketch fitted to the scan has its outline cut first — the worker's
+  // job, outside the box.
+  const prepared = feature.kind === 'sketch' ? await prepareFit(await ready(), planeOf(session(), feature.plane as Json), (feature.sketch as Json | undefined)?.fit as FitIn | undefined) : undefined
+  const target = feature.target !== undefined ? targetOf(feature.target as Ref) : undefined
+  id = await change((s) => {
+    const { id, ...rest } = addFeature(scoped(s, picked), feature, prepared)
+    if (target !== undefined) setTarget(id, target)
+    extra = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && !(typeof v === 'object' && v !== null && Object.keys(v).length === 0)))
+    return id
+  })
   markFitted(id, fitted)
   // A sketch on a plane element: where the element lies on its sheet.
   const onElement = await elementAnswer(allFeatures().find((x) => x.id === id))
@@ -264,27 +259,21 @@ async function addOnSolids(asked: Json, of: NonNullable<ReturnType<typeof solids
   const names = hit.map((_, k) => `${base} ${k + 1}`)
   names.forEach((n, k) => requireFreeName(n, undefined, names.slice(0, k)))
   const before = bodyRows(reverseSession())
-  startPickLog()
-  let picked: Json[] = []
-  let ids: number[]
+  const picked: Json[] = []
   const fittedBy: Record<string, FitReading & { spec?: Json }>[] = []
-  try {
-    const inputs: Json[] = []
-    for (const [k, h] of hit.entries()) {
-      const one: Json = { ...asked, body: h.solid.id, edges: h.edges, name: names[k] }
-      try {
-        const read = asksFit(kind, one) ? await resolveFits(s, kind, one) : { input: one, fitted: {} }
-        inputs.push(read.input)
-        fittedBy.push(read.fitted)
-      } catch (e) {
-        if (e instanceof CommandError) throw new CommandError(e.code, `${h.solid.name} (${h.solid.id}): ${e.message} Nothing was added.`)
-        throw e
-      }
+  const inputs: Json[] = []
+  for (const [k, h] of hit.entries()) {
+    const one: Json = { ...asked, body: h.solid.id, edges: h.edges, name: names[k] }
+    try {
+      const read = asksFit(kind, one) ? await resolveFits(scoped(s, picked), kind, one) : { input: one, fitted: {} }
+      inputs.push(read.input)
+      fittedBy.push(read.fitted)
+    } catch (e) {
+      if (e instanceof CommandError) throw new CommandError(e.code, `${h.solid.name} (${h.solid.id}): ${e.message} Nothing was added.`)
+      throw e
     }
-    ids = await change((s) => inputs.map((input) => addFeature(s, input).id))
-  } finally {
-    picked = takePickLog()
   }
+  const ids = await change((s) => inputs.map((input) => addFeature(scoped(s, picked), input).id))
   const failing = ids.flatMap((id, k) => (re().results[id]?.status === 'failed' ? [`${names[k]} on ${hit[k].solid.name} (${hit[k].solid.id}): ${firstSentence(re().results[id]?.message ?? 'it did not build')}`] : []))
   if (failing.length > 0) {
     await change(() => [...ids].reverse().forEach((id) => re().removeFeature(id)))
@@ -690,8 +679,11 @@ async function editOne(ref: Ref, set: Json): Promise<Edited> {
   const rolled = below || (BODY_FIELDS.some((k) => rest[k] !== undefined && rest[k] !== null) && re().features.indexOf(f) < re().features.length - 1)
   if (rest.target !== undefined && !TARGETED.includes(f.kind)) invalid(`set.target: a ${f.kind} has none — an extrude, a revolve, a loft, a sweep or a thicken joins or cuts one body alone.`)
   let fitted: Record<string, FitReading & { spec?: Json }> = {}
-  let picked: Json[] = []
-  startPickLog()
+  const picked: Json[] = []
+  // Below the bar the edit ends with the bar at the end, as an insert does;
+  // above it, a re-pointing edit puts the bar back where it stood.
+  const bar = below ? null : re().features.length
+  let failed = false
   try {
     if (rolled) await change(() => re().rollTo(allFeatures().indexOf(f) + 1), { now: true })
     // The one body it joins or cuts: the one named (null lets it go), or
@@ -699,20 +691,26 @@ async function editOne(ref: Ref, set: Json): Promise<Edited> {
     const had = (f as { target?: number }).target
     const target = rest.target === null ? undefined : rest.target !== undefined ? targetOf(rest.target as Ref) : had
     if (target !== undefined && allFeatures().findIndex((x) => x.id === bodyMaker(target)) >= allFeatures().indexOf(f)) invalid(`set.target: ${bodyAt(target).name} is made by ${f.name} or after it — a feature joins or cuts a body made before it.`)
-    await withStaged(s, f, rest, async () => {
+    await withStaged(s, f, rest, async (staged) => {
+      const own = scoped(s, picked, staged)
       // "fit" in place of a number: fitted on the part as it stood before
       // the feature, what the set leaves out read off the feature.
       let fields = rest
-      if (asksFit(f.kind, rest)) ({ input: fields, fitted } = await resolveFits(s, f.kind, rest, featureNamed(f.id)))
-      return change((s) => {
-        const done = updateFeature(s, featureNamed(f.id), { ...fields, ...(visible !== undefined ? { visible } : {}), ...(suppressed !== undefined ? { suppressed } : {}) })
+      if (asksFit(f.kind, rest)) ({ input: fields, fitted } = await resolveFits(own, f.kind, rest, featureNamed(f.id)))
+      return change(() => {
+        const done = updateFeature(own, featureNamed(f.id), { ...fields, ...(visible !== undefined ? { visible } : {}), ...(suppressed !== undefined ? { suppressed } : {}) })
         if (TARGETED.includes(f.kind) && (featureNamed(f.id) as { target?: number }).target !== target) setTarget(f.id, target)
         extra = Object.fromEntries(Object.entries(done).filter(([, v]) => v !== undefined && !(typeof v === 'object' && v !== null && Object.keys(v).length === 0)))
       })
     })
+  } catch (e) {
+    failed = true
+    throw e
   } finally {
-    picked = takePickLog()
-    if (rolled) await change(() => re().rollTo(null))
+    // The bar put back; a refusal doing so does not hide why the edit failed.
+    if (rolled) await change(() => re().rollTo(bar)).catch((e) => {
+      if (!failed) throw e
+    })
   }
   // A number set by hand is no longer the scan's.
   unmarkFitted(

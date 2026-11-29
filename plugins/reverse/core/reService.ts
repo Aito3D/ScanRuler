@@ -247,6 +247,7 @@ export function createReService(loadKernel: () => Promise<ReKernel>, loadManifol
             // the helpers did not do, it plays.
           }
           const { results, bodies, all, steps } = b.buildDrawn(toBuild, sketchOf, new Map(msg.have ?? []))
+          for (const key of [...stepFiles.keys()]) if (b.stepFile(key) === undefined) stepFiles.delete(key)
           return answer({ type: 'build-ok', requestId: msg.requestId, results, bodies, all, steps, ...crashedOut() }, bodyBuffers(bodies))
         } catch (e) {
           if (!isTrap(e) && kernel?.trapped == null) throw e

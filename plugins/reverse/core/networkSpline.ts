@@ -16,7 +16,7 @@ export const DEGREE = 3
 const knotCache: (Float64Array | undefined)[] = []
 
 /** The clamped uniform knots of a cubic of `spans` spans over [0, 1]. */
-export function knotsOf(spans: number): Float64Array {
+function knotsOf(spans: number): Float64Array {
   let k = knotCache[spans]
   if (!k) {
     k = clampedKnots(spans + DEGREE, DEGREE, 0, 1)

@@ -8,9 +8,7 @@
 
 import { sketchFrameOn, type SectionFrame } from '../../../src/core/section/frame'
 import type { Vec3 } from '../../../src/core/types'
-import { addScaled, cross, dot, normalize, sub } from '../../../src/core/vec'
-
-const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2])
+import { addScaled, cross, dot, len, normalize, sub } from '../../../src/core/vec'
 
 /**
  * The plane through three points: its normal by the right hand from the

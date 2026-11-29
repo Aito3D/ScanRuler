@@ -215,6 +215,9 @@ export class ReClient {
   async build(steps: BuildStep[], sketches: Map<number, Sketch>, stepFiles?: ReadonlyMap<string, string>): Promise<BuildAnswer | null> {
     const requestId = this.nextId++
     this.latestBuild = requestId
+    // The worker lets go of a file no build names (Builder.forgetParts): sent again if it comes back.
+    const named = new Set(steps.flatMap((s) => (s.kind === 'import' ? [s.file] : [])))
+    for (const key of [...this.sentFiles]) if (!named.has(key)) this.sentFiles.delete(key)
     const files = this.filesFor(steps, stepFiles)
     this.asked.set(requestId, { steps, at: Date.now() })
     const res = await this.request<Extract<ReWorkerResponse, { type: 'build-ok' | 'skipped' }>>({

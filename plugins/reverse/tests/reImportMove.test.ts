@@ -151,6 +151,18 @@ describe('an Import', () => {
     builder.dispose()
   })
 
+  it('lets go of a file’s text once no Import names it', async () => {
+    const text = await twoPartFile()
+    const builder = new Builder(await kernelPromise)
+    const key = stepFileKey(text)
+    builder.addStepFiles([[key, text]])
+    build(builder, [{ id: 1, kind: 'import', name: 'Import 1', file: { key, name: 'x.step', size: text.length }, visible: true }])
+    expect(builder.stepFile(key)).toBe(text)
+    build(builder, [])
+    expect(builder.stepFile(key)).toBeUndefined()
+    builder.dispose()
+  })
+
   it('keys a file by its text: the same text one key, another text another', () => {
     expect(stepFileKey('ISO-10303-21; A')).toBe(stepFileKey('ISO-10303-21; A'))
     expect(stepFileKey('ISO-10303-21; A')).not.toBe(stepFileKey('ISO-10303-21; B'))

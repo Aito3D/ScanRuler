@@ -456,6 +456,8 @@ export class Builder {
     if (!this.scan) throw new Error('The scan is not here to trim against.')
     const tools: Shape[] = []
     const made: Shape[] = []
+    let faces: Shape[] = []
+    let sewn: Shape | null = null
     try {
       // A surface fitted as a plane or a cylinder cuts as the whole plane or
       // cylinder, like a measured element: its drawn patch ends where its
@@ -478,22 +480,22 @@ export class Builder {
       }
       const solidBox = k.box(box.min, box.max)
       made.push(solidBox)
-      const faces = k.splitFaces(solidBox, tools)
-      const kept: Shape[] = []
-      for (const f of faces) {
+      faces = k.splitFaces(solidBox, tools)
+      const kept = faces.filter((f) => {
         const share = this.onScanShare(f, step.tolerance)
-        if (share !== null && share >= step.overlap) kept.push(f)
-        else k.release(f)
-      }
+        return share !== null && share >= step.overlap
+      })
       // units-ok: build message, also the agent's answer
       if (kept.length === 0) throw new Error(`None of the ${faces.length} faces the tools cut lies on the scan within ${step.tolerance} mm — widen the tolerance, or add the surfaces the part still lacks.`)
-      const sewn = k.sewFaces(kept, step.tolerance)
-      k.release(...kept)
+      sewn = k.sewFaces(kept, step.tolerance)
       const closed = k.isClosedSolid(sewn)
       const openEdges = closed ? [] : k.edges(sewn, meshDeflection(diagonalOf(this.kernel, sewn))).filter((e) => e.faceHashes.length < 2).map((e) => e.polyline)
       return { shape: sewn, report: { faces: faces.length, kept: kept.length, closed, openEdges }, surface: !closed }
+    } catch (e) {
+      if (sewn !== null) k.release(sewn)
+      throw e
     } finally {
-      k.release(...made)
+      k.release(...made, ...faces)
     }
   }
 
@@ -805,6 +807,8 @@ export class Builder {
       this.kernel.release(...parts.map((p) => p.shape))
       this.stepParts.delete(key)
     }
+    // The text too: a large file kept for an Import gone is memory held for nothing (the page sends it again).
+    for (const key of this.stepFiles.keys()) if (!named.has(key) && key !== this.previewedFile) this.stepFiles.delete(key)
   }
 
   /** The shapes of the bodies from the last build, by id. */

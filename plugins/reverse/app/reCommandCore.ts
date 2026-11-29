@@ -395,20 +395,29 @@ export function bodyAt(id: number): BodyInfo {
 
 export type Topology = BuiltBody['topology']
 
-/** The bodies as they stood before a feature, by body id — set while that
- *  feature is edited or described, so picks by index name the faces and
- *  edges the feature saw, on a body a later feature may since have taken
- *  into another. */
-let stagedTopologies: Map<number, Topology> | null = null
+/** A session as one change's own reads see it (scoped): the picks it
+ *  makes noted for its answer, and — while a feature is edited — the bodies
+ *  as they stood before that feature, by body id, so picks by index name the
+ *  faces and edges the feature saw, on a body a later feature may since have
+ *  taken into another. Carried on the session handed down rather than in
+ *  the module: a read-only command runs while a change awaits, and must see
+ *  neither. */
+type Scoped = ReverseSession & { pickLog?: Json[]; stagedTopologies?: Map<number, Topology> | null }
 
-const topologyFor = (s: ReverseSession, bodyId: number): Topology | undefined => stagedTopologies?.get(bodyId) ?? s.topologies.get(bodyId)
+/** `s` with its picks noted in `picks` and, given, the staged bodies in
+ *  front of its own (withStaged). */
+export function scoped(s: ReverseSession, picks: Json[], staged?: Map<number, Topology> | null): ReverseSession {
+  return Object.create(s, { pickLog: { value: picks }, stagedTopologies: { value: staged ?? null } }) as ReverseSession
+}
 
-/** Run `job` with the bodies as they stood before feature `f`, for a
+const topologyFor = (s: ReverseSession, bodyId: number): Topology | undefined => (s as Scoped).stagedTopologies?.get(bodyId) ?? s.topologies.get(bodyId)
+
+/** Run `job` with the bodies as they stood before feature `f` (for scoped), for a
  *  feature that works on a body and is given picks by index (or by a
  *  query): the body as it was then, staged by the build. An edit that
  *  picks nothing — suppressed, a number, a name — needs no stage, whether
  *  the body is still there or a later feature took it in. */
-export async function withStaged<T>(s: ReverseSession, f: Feature, set: Json, job: () => Promise<T>): Promise<T> {
+export async function withStaged<T>(s: ReverseSession, f: Feature, set: Json, job: (staged: Map<number, Topology> | null) => Promise<T>): Promise<T> {
   const bodyId = 'body' in f && typeof f.body === 'number' ? f.body : null
   const gone = bodyId !== null && !re().bodies.some((b) => b.id === bodyId)
   let staged: Map<number, Topology> | null = null
@@ -436,12 +445,7 @@ export async function withStaged<T>(s: ReverseSession, f: Feature, set: Json, jo
       )
     }
   }
-  stagedTopologies = staged
-  try {
-    return await job()
-  } finally {
-    stagedTopologies = null
-  }
+  return job(staged)
 }
 
 /** Whether an input names a face or an edge by its index — or by a
@@ -471,16 +475,16 @@ const toleranceFor = (s: ReverseSession, body: number) => {
 
 /** What a query names among a body's faces or edges, by index — refused
  *  where it names nothing, or is empty. */
-function wherePicks(w: Where, t: Topology, what: 'face' | 'edge', body: BodyInfo): number[] {
+function wherePicks(s: ReverseSession, w: Where, t: Topology, what: 'face' | 'edge', body: BodyInfo): number[] {
   if (what === 'face' && w.loop) invalid('loop picks edges — the edges of a face’s outer boundary or round its holes ({ faces: [i], loop: "outer" }), not faces.')
   if (Object.keys(w).length === 0) invalid(`A query for ${what}s needs at least one term — box, near, through, kind, between, faces, loop, coaxial, madeBy, sides, exclude or a size.`)
   const hits = whereIndices(w, t, body, what)
   if (hits.length === 0 && w.optional) {
-    logPick({ where: true, optional: true, missed: w as unknown as Json })
+    logPick(s, { where: true, optional: true, missed: w as unknown as Json })
     return []
   }
   if (hits.length === 0) throw new CommandError('not_found', `No ${what} of ${body.name} answers ${JSON.stringify(w)} — ${makersSaid(w, t, what, body.name)}reverse.body.describe { body: ${JSON.stringify(body.name)}, where } shows what there is.`)
-  logPick({ where: true, [what === 'face' ? 'faces' : 'edges']: hits.slice(0, PICKED_CAP), ...(hits.length > PICKED_CAP ? { count: hits.length } : {}), ...(what === 'edge' ? chainsOut(w, t, hits) : {}) })
+  logPick(s, { where: true, [what === 'face' ? 'faces' : 'edges']: hits.slice(0, PICKED_CAP), ...(hits.length > PICKED_CAP ? { count: hits.length } : {}), ...(what === 'edge' ? chainsOut(w, t, hits) : {}) })
   return hits
 }
 
@@ -583,29 +587,17 @@ function joinsOf(t: Topology, tangentDeg?: number): Map<number, EdgeJoin> | null
   return joins
 }
 
-/** What each pick by index or by query landed on while a change is read
- *  — told back in its answer (picked), so an index gone stale shows. */
-let pickLog: Json[] | null = null
-
 /** How many indices a query's row in picked lists. */
 const PICKED_CAP = 40
 
-function logPick(row: Json): void {
-  if (!pickLog) return
+/** What a pick by index or by query landed on, noted where the session is
+ *  a change's own (scoped) — told back in its answer (picked), so an index
+ *  gone stale shows. */
+function logPick(s: ReverseSession, row: Json): void {
+  const log = (s as Scoped).pickLog
+  if (!log) return
   const key = JSON.stringify(row)
-  if (!pickLog.some((r) => JSON.stringify(r) === key)) pickLog.push(row)
-}
-
-/** Picks noted from here on, for a change's answer. */
-export function startPickLog(): void {
-  pickLog = []
-}
-
-/** The picks noted since startPickLog, and the log closed. */
-export function takePickLog(): Json[] {
-  const out = pickLog ?? []
-  pickLog = null
-  return out
+  if (!log.some((r) => JSON.stringify(r) === key)) log.push(row)
 }
 
 const faceRow = (f: FaceInfo, i: number): Json => {
@@ -625,7 +617,7 @@ export function facesPicked(s: ReverseSession, body: BodyInfo, picks: readonly F
   for (const given of picks) {
     const p = unwrapped(given, 'face')
     const t = topologyOf(s, body)
-    const found = isWhere(p) ? wherePicks(p, t, 'face', body).map((i) => t.faces[i]) : [facePicked(s, body, p)]
+    const found = isWhere(p) ? wherePicks(s, p, t, 'face', body).map((i) => t.faces[i]) : [facePicked(s, body, p)]
     for (const f of found) if (!out.some((x) => (x.hash >= 0 ? x.hash === f.hash : x === f))) out.push(f)
   }
   return out
@@ -639,11 +631,11 @@ export function edgesPicked(s: ReverseSession, body: BodyInfo, picks: readonly E
   for (const given of picks) {
     const p = unwrapped(given, 'edge')
     const t = topologyOf(s, body)
-    const found = isWhere(p) ? wherePicks(p, t, 'edge', body).map((i) => t.edges[i]) : [edgePicked(s, body, p)]
+    const found = isWhere(p) ? wherePicks(s, p, t, 'edge', body).map((i) => t.edges[i]) : [edgePicked(s, body, p)]
     for (const e of found) if (!out.some((x) => (x.hash >= 0 ? x.hash === e.hash : x === e))) out.push(e)
   }
-  const adds = chain && pickLog ? addsOut(topologyOf(s, body), out, chain) : null
-  if (adds) logPick(adds)
+  const adds = chain && (s as Scoped).pickLog ? addsOut(topologyOf(s, body), out, chain) : null
+  if (adds) logPick(s, adds)
   return out
 }
 
@@ -651,7 +643,7 @@ export function edgesPicked(s: ReverseSession, body: BodyInfo, picks: readonly E
  *  rounds a tangent chain whole, so an edge running on tangent from one
  *  picked — a visor's edge past the bezel's — is rounded too. By index
  *  and middle, so the agent sees them before the build. */
-export function chainAdds(t: Topology, picked: readonly EdgeInfo[]): EdgeInfo[] {
+function chainAdds(t: Topology, picked: readonly EdgeInfo[]): EdgeInfo[] {
   const hashes = picked.filter((e) => e.hash >= 0).map((e) => e.hash)
   if (hashes.length === 0) return []
   const mine = new Set(hashes)
@@ -680,14 +672,14 @@ export function facePicked(s: ReverseSession, body: BodyInfo, given: FacePickIn)
   const t = topologyFor(s, body.id)
   if (isWhere(pick)) {
     const t = topologyOf(s, body)
-    const hits = wherePicks(pick, t, 'face', body)
+    const hits = wherePicks(s, pick, t, 'face', body)
     if (hits.length > 1) invalid(`${hits.length} faces of ${body.name} answer ${JSON.stringify(pick)}, and one is needed here — narrow the query, or pick by index.`)
     return t.faces[hits[0]]
   }
   if (typeof pick === 'number') {
     const face = t?.faces[pick]
     if (!face) throw new CommandError('not_found', `${body.name} has no face ${pick} — it has ${t?.faces.length ?? 0}; reverse.body.describe lists them.`)
-    logPick(faceRow(face, pick))
+    logPick(s, faceRow(face, pick))
     return face
   }
   const i = t ? matchFace(pick, t.faces.map((f) => f.fingerprint), toleranceFor(s, body.id)) : null
@@ -699,14 +691,14 @@ export function edgePicked(s: ReverseSession, body: BodyInfo, given: EdgePickIn)
   const t = topologyFor(s, body.id)
   if (isWhere(pick)) {
     const t = topologyOf(s, body)
-    const hits = wherePicks(pick, t, 'edge', body)
+    const hits = wherePicks(s, pick, t, 'edge', body)
     if (hits.length > 1) invalid(`${hits.length} edges of ${body.name} answer ${JSON.stringify(pick)}, and one is needed here — narrow the query, or pick by index.`)
     return t.edges[hits[0]]
   }
   if (typeof pick === 'number') {
     const edge = t?.edges[pick]
     if (!edge) throw new CommandError('not_found', `${body.name} has no edge ${pick} — it has ${t?.edges.length ?? 0}; reverse.body.describe lists them.`)
-    logPick(edgeRow(edge, pick))
+    logPick(s, edgeRow(edge, pick))
     return edge
   }
   const i = t ? matchEdge(pick, t.edges.map((e) => e.fingerprint), toleranceFor(s, body.id)) : null

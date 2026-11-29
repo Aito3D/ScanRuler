@@ -483,7 +483,8 @@ export function SketchEditor({ chainsOf }: { chainsOf: () => SketchChains | null
   const unmetTitle = unmet
     .map((u) => {
       const c = sketch.constraints.find((x) => x.id === u.id)
-      return c ? `${constraintLabel(c, sketch)} — off by ${u.residual.toFixed(3)}` : `#${u.id}`
+      // The solver scales every residual to millimetres, an angle's by the sketch's size too.
+      return c ? `${constraintLabel(c, sketch)} — off by ${len.fmt(u.residual, 3)}` : `#${u.id}`
     })
     .join('\n')
   const solvedTitle =
