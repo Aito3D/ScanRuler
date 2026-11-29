@@ -31,7 +31,7 @@ export const t = {
   show: { scan: 'Scan', model: 'Modèle', deviation: 'Carte d’écarts' },
   fitView: 'Recadrer',
   cube: { px: 'DROITE', nx: 'GAUCHE', py: 'ARRIÈRE', ny: 'FACE', pz: 'DESSUS', nz: 'DESSOUS' },
-  cubeHint: 'Cliquer une face, une arête ou un coin pour regarder de là',
+  cubeHint: 'Cliquer une face, une arête ou un coin pour regarder de là ; glisser pour tourner',
   tools: {
     perspective: 'Perspective',
     ortho: 'Orthographique',

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The view cube in the 3D view's corner: it turns with the camera, shows the
-// X, Y and Z axes, and a click on it turns the camera to look from there — a
-// face straight on, an edge between two faces, a corner from three. Its own
-// small renderer and scene; it only reads the main camera.
+// X, Y and Z axes, lights up the face, edge or corner under the mouse, and a
+// click there turns the camera to look from it — a face straight on, an edge
+// between two faces, a corner from three. Dragging it orbits the camera. Its
+// own small renderer and scene; it only reads the main camera.
 import * as THREE from 'three'
 
 export interface FaceLabels {
@@ -53,7 +54,24 @@ export function directionAt(p: THREE.Vector3): THREE.Vector3 {
   return new THREE.Vector3(snap(p.x), snap(p.y), snap(p.z))
 }
 
-export function createViewCube(host: HTMLElement, labels: FaceLabels, onLook: (dir: THREE.Vector3) => void) {
+/** The part of the cube's surface a direction names, as a box to light up: a face's
+ *  middle, an edge's strip or a corner's block, a hair outside the surface. */
+export function regionBox(d: THREE.Vector3): { center: THREE.Vector3; size: THREE.Vector3 } {
+  const axis = (v: number) => (v === 0 ? { c: 0, s: 0.6 } : { c: v * 0.405, s: 0.21 })
+  const [x, y, z] = [axis(d.x), axis(d.y), axis(d.z)]
+  return { center: new THREE.Vector3(x.c, y.c, z.c), size: new THREE.Vector3(x.s, y.s, z.s) }
+}
+
+/** A drag of this many pixels is a turn, not a click. */
+const DRAG_PX = 4
+
+export function createViewCube(
+  host: HTMLElement,
+  labels: FaceLabels,
+  onLook: (dir: THREE.Vector3) => void,
+  onOrbit: (dx: number, dy: number) => void,
+  requestRender: () => void,
+) {
   const size = host.clientWidth || 140
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
   renderer.setPixelRatio(window.devicePixelRatio)
@@ -98,19 +116,76 @@ export function createViewCube(host: HTMLElement, labels: FaceLabels, onLook: (d
     renderer.render(scene, camera)
   }
 
-  const onClick = (e: MouseEvent) => {
+  // The region under the mouse, lit; drawn over the cube (only the faces in front can be under the mouse).
+  const glow = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: '#d9a441', transparent: true, opacity: 0.6, depthTest: false, depthWrite: false }))
+  glow.visible = false
+  glow.renderOrder = 2
+  scene.add(glow)
+  let lit = ''
+  const under = (e: PointerEvent) => {
     const r = renderer.domElement.getBoundingClientRect()
     const ray = new THREE.Raycaster()
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera)
     const hit = ray.intersectObject(cube, false)[0]
-    if (hit) onLook(directionAt(hit.point))
+    return hit ? directionAt(hit.point) : null
   }
-  renderer.domElement.addEventListener('click', onClick)
+  const light = (d: THREE.Vector3 | null) => {
+    const key = d ? d.toArray().join(',') : ''
+    if (key === lit) return
+    lit = key
+    glow.visible = Boolean(d)
+    if (d) {
+      const { center, size } = regionBox(d)
+      glow.position.copy(center)
+      glow.scale.copy(size)
+    }
+    requestRender()
+  }
+
+  // A press then a release in place is a click; a press then a move turns the camera.
+  const el = renderer.domElement
+  let press: { x: number; y: number; last: { x: number; y: number }; dragging: boolean } | null = null
+  const onDown = (e: PointerEvent) => {
+    press = { x: e.clientX, y: e.clientY, last: { x: e.clientX, y: e.clientY }, dragging: false }
+    el.setPointerCapture(e.pointerId)
+  }
+  const onMove = (e: PointerEvent) => {
+    if (!press) return light(under(e))
+    if (!press.dragging && Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_PX) {
+      press.dragging = true
+      el.style.cursor = 'grabbing'
+      light(null)
+    }
+    if (press.dragging) {
+      onOrbit(e.clientX - press.last.x, e.clientY - press.last.y)
+      press.last = { x: e.clientX, y: e.clientY }
+    }
+  }
+  const onUp = (e: PointerEvent) => {
+    if (press && !press.dragging) {
+      const d = under(e)
+      if (d) onLook(d)
+    }
+    press = null
+    el.style.cursor = ''
+    el.releasePointerCapture(e.pointerId)
+    light(under(e))
+  }
+  const onLeave = () => {
+    if (!press) light(null)
+  }
+  el.addEventListener('pointerdown', onDown)
+  el.addEventListener('pointermove', onMove)
+  el.addEventListener('pointerup', onUp)
+  el.addEventListener('pointerleave', onLeave)
 
   return {
     render,
     dispose: () => {
-      renderer.domElement.removeEventListener('click', onClick)
+      el.removeEventListener('pointerdown', onDown)
+      el.removeEventListener('pointermove', onMove)
+      el.removeEventListener('pointerup', onUp)
+      el.removeEventListener('pointerleave', onLeave)
       renderer.dispose()
       host.removeChild(renderer.domElement)
     },

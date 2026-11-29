@@ -173,10 +173,12 @@ export function App() {
           <Timeline snaps={snaps} current={snap} live={live} onPick={setChosen} />
         </section>
         <aside className="side">
-          <CriteriaCard state={state} />
-          <MetricsCard metrics={snap?.data.metrics ?? null} features={snap?.data.features} events={events} />
-          {jobId && <NotesPanel jobId={jobId} state={state} draft={draft} setDraft={setDraft} picking={picking} setPicking={setPicking} features={latestFeatures} />}
-          <Questions events={events} />
+          <div className="side-top">
+            <CriteriaCard state={state} />
+            <MetricsCard metrics={snap?.data.metrics ?? null} features={snap?.data.features} events={events} />
+            {jobId && <NotesPanel jobId={jobId} state={state} draft={draft} setDraft={setDraft} picking={picking} setPicking={setPicking} features={latestFeatures} />}
+            <Questions events={events} />
+          </div>
           <Feed events={events} />
         </aside>
       </main>

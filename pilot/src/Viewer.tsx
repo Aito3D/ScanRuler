@@ -183,7 +183,21 @@ export function Viewer({
         el.style.visibility = p.z < 1 ? 'visible' : 'hidden'
       }
     }
-    const cube = createViewCube(cubeHost.current!, t.cube, (dir) => lookRef.current(dir))
+    /** Turns the camera about the point looked at: across, about the world's Z; up and down, about the screen's horizontal. */
+    const orbit = (dx: number, dy: number) => {
+      const target = controls.target
+      const offset = camera.position.clone().sub(target)
+      offset.applyAxisAngle(new THREE.Vector3(0, 0, 1), -dx * 0.012)
+      const right = new THREE.Vector3().crossVectors(offset, new THREE.Vector3(0, 0, 1)).normalize()
+      const tilted = offset.clone().applyAxisAngle(right, dy * 0.012)
+      // Stop short of the poles, where the orbit controls cannot turn.
+      const fromUp = tilted.angleTo(new THREE.Vector3(0, 0, 1))
+      if (fromUp > 0.01 && fromUp < Math.PI - 0.01) offset.copy(tilted)
+      camera.position.copy(target).add(offset)
+      controls.update()
+      render()
+    }
+    const cube = createViewCube(cubeHost.current!, t.cube, (dir) => lookRef.current(dir), orbit, () => render())
     let queued = false
     const render = () => {
       if (queued) return

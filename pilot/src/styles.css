@@ -137,3 +137,13 @@ a.button:hover { border-color: var(--accent); }
 .view-cube { position: absolute; left: 10px; bottom: 10px; width: 150px; height: 150px; z-index: 2; cursor: pointer; }
 .view-cube canvas { display: block; }
 .viewer-hint { left: 172px; }
+.view-cube { cursor: grab; }
+
+/* The feature list scrolls in its own box, so the activity feed keeps its room however long the model grows. */
+.features { max-height: 180px; overflow-y: auto; }
+.feed-card { min-height: 280px; }
+
+/* The side column: its cards scroll on top; the activity feed keeps the bottom, always in view. */
+.side { display: grid; grid-template-rows: minmax(0, 1fr) minmax(220px, 38%); overflow: hidden; }
+.side-top { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; }
+.feed-card { min-height: 0; }
