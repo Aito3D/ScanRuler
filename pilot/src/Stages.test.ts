@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// node --test pilot/src/Stages.test.ts
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createElement as h } from 'react'
+import type { JournalEvent } from '../../shared/src/journal.ts'
+import { emptyJobState, type JobState } from '../../shared/src/jobState.ts'
+import { render, text } from './testRender.ts'
+import { clock } from './util.ts'
+
+const { StageBar, stageRows } = await import('./Stages.tsx')
+
+const T0 = Date.UTC(2026, 0, 1, 10)
+let seq = 0
+const ev = (s: number, type: string, data: unknown = {}) => ({ seq: seq++, ts: new Date(T0 + s * 1000).toISOString(), type, data }) as JournalEvent
+const state = (status: JobState['status']): JobState => ({ ...emptyJobState(), status })
+const bar = (events: JournalEvent[], status: JobState['status'], nowS: number) => render(h(StageBar, { events, state: state(status), now: T0 + nowS * 1000, clock }))
+const items = (html: string) => [...html.matchAll(/<li class="([^"]+)" title="([^"]+)">([\s\S]*?)<\/li>/g)].map((m) => `${m[1]} | ${m[2]} | ${text(m[3])}`)
+
+const run = [
+  ev(0, 'job.started', { mode: 'fresh', attempt: 1 }),
+  ev(0, 'stage.started', { stage: 'ingest' }),
+  ev(10, 'stage.finished', { stage: 'ingest', ok: true }),
+  ev(10, 'stage.started', { stage: 'analyze' }),
+  ev(75, 'stage.finished', { stage: 'analyze', ok: true }),
+  ev(75, 'stage.started', { stage: 'build' }),
+]
+
+test('before any stage the bar is not drawn', () => {
+  assert.equal(bar([], 'queued', 0), '')
+  assert.equal(bar([ev(0, 'job.created')], 'queued', 0), '')
+})
+
+test('a running job: done stages with their time, the current one ticking, one passed over marked skipped', () => {
+  const html = bar(run, 'running', 80)
+  assert.match(html, /^<ol class="stagebar" aria-label="Stages">/)
+  assert.deepEqual(items(html), [
+    'stg stg-done | Done | Ingest0:10',
+    'stg stg-done | Done | Analyze1:05',
+    'stg stg-skipped | skipped | Planskipped',
+    'stg stg-active | Running | Build0:05',
+    'stg stg-todo | To come | Validate',
+    'stg stg-todo | To come | Correct',
+    'stg stg-todo | To come | Export',
+  ])
+})
+
+test('paused, the current stage shows paused; ended with a stage open, that stage failed', () => {
+  assert.match(bar(run, 'paused', 80), /class="stg stg-active stg-paused" title="Running">/)
+  const html = bar(run, 'failed', 999)
+  // A run that is over stops counting at the stage's start: no time shown for it.
+  assert.match(html, /class="stg stg-failed" title="Failed">[^]*?Build<\/span><\/li>/)
+})
+
+test('a stage finished not ok is failed; one entered twice adds up', () => {
+  const rows = stageRows(
+    [
+      ev(0, 'stage.started', { stage: 'validate' }),
+      ev(30, 'stage.finished', { stage: 'validate', ok: false }),
+      ev(30, 'stage.started', { stage: 'correct' }),
+      ev(40, 'stage.finished', { stage: 'correct', ok: true }),
+      ev(40, 'stage.started', { stage: 'validate' }),
+      ev(70, 'stage.finished', { stage: 'validate', ok: false }),
+      // A finish without its start counts for nothing.
+      ev(70, 'stage.finished', { stage: 'export', ok: true }),
+    ],
+    false,
+    0,
+  )
+  assert.deepEqual(rows.find((r) => r.stage === 'validate'), { stage: 'validate', status: 'failed', ms: 60_000 })
+  assert.equal(rows.find((r) => r.stage === 'export')?.status, 'todo')
+  assert.equal(rows.find((r) => r.stage === 'ingest')?.status, 'skipped')
+})
+
+test('only the last run counts: a restart forgets the stages before it', () => {
+  const html = bar([...run, ev(100, 'job.recovered', { fromSnapshot: 1, project: 'p' }), ev(100, 'stage.started', { stage: 'ingest' })], 'running', 102)
+  assert.deepEqual(items(html).slice(0, 2), ['stg stg-active | Running | Ingest0:02', 'stg stg-todo | To come | Analyze'])
+})
