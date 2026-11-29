@@ -15,7 +15,7 @@ import { EMPTY_DRAFT, isDone, NotesPanel, PLACES_MAX, QuickNote, type Draft } fr
 import { QueueView } from './Queue.tsx'
 import { StageBar } from './Stages.tsx'
 import { Timeline, type CompareSpec } from './Timeline.tsx'
-import { useQueueInfo } from './server.ts'
+import { useQueueInfo, useServerInfo } from './server.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
 import { clock, fmt, sendToJob, store, typing, useNow } from './util.ts'
 import { Viewer, type Marker, type ViewSnapshot, type ViewStats } from './Viewer.tsx'
@@ -160,9 +160,12 @@ export function App() {
     return Array.isArray(f) ? (f as { name?: string }[]).map((x) => x.name).filter((x): x is string => Boolean(x)) : []
   }, [snaps])
 
+  // The map follows the profile picked at the top, even before a snapshot is judged by it.
+  const { profiles, defaultProfile } = useServerInfo()
+  const profileTol = profiles.find((p) => p.name === (state.profile ?? defaultProfile))?.tolerance
   const view: ViewSnapshot | null = useMemo(
-    () => (snap ? { n: snap.data.n, hasModel: Boolean(snap.data.model), hasStep: Boolean(snap.data.step), scanPose: snap.data.scanPose ?? null, tolerance: snap.data.metrics?.tolerance ?? 0.1 } : null),
-    [snap],
+    () => (snap ? { n: snap.data.n, hasModel: Boolean(snap.data.model), hasStep: Boolean(snap.data.step), scanPose: snap.data.scanPose ?? null, tolerance: profileTol ?? snap.data.metrics?.tolerance ?? 0.1 } : null),
+    [snap, profileTol],
   )
 
   // ← → step through the snapshots, L follows the head again.

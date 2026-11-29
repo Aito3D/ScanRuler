@@ -82,3 +82,12 @@ test('the agent ending, cleanly or not, and the other system lines', () => {
     'Recovered from the scan',
   ])
 })
+
+test('newest first by time, even when an older event arrives last', () => {
+  const late = { ...ev(3, 'job.paused', {}), ts: new Date(Date.UTC(2026, 0, 1, 9, 0, 0)).toISOString() } as JournalEvent
+  const html = feed([ev(1, 'job.paused', {}), ev(2, 'stage.started', { stage: 'build' }), late])
+  assert.deepEqual(
+    lines(html).map((l) => l[1].slice(0, 8)),
+    ['10:00:02', '10:00:01', '09:00:00'],
+  )
+})

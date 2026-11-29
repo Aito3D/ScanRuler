@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The 3D view's panels that hold no 3D state: the display style menu, the
 // deviation legend and its histogram, the section bar and the shortcut list.
+import { useState } from 'react'
 import type { Histogram } from './deviation.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
@@ -68,6 +69,25 @@ export function LookMenu({ look, set, open, setOpen }: { look: Look; set: (l: Lo
   )
 }
 
+/** Keeps what is typed ("0.", "") while it is not yet a number, instead of snapping back to the current range. */
+function RangeInput({ range, setRange }: { range: number; setRange: (r: number) => void }) {
+  const [text, setText] = useState<string | null>(null)
+  return (
+    <input
+      type="number"
+      min={0.01}
+      step={0.05}
+      value={text ?? Number(range.toFixed(3))}
+      onChange={(e) => {
+        setText(e.target.value)
+        const v = Number(e.target.value)
+        if (e.target.value !== '' && v > 0) setRange(Math.max(0.01, v))
+      }}
+      onBlur={() => setText(null)}
+    />
+  )
+}
+
 export function Legend({
   hist,
   comparing,
@@ -113,7 +133,7 @@ export function Legend({
       <div className="legend-controls">
         <label title={t.display.rangeHint}>
           ±
-          <input type="number" min={0.01} step={0.05} value={Number(range.toFixed(3))} onChange={(e) => setRange(Number(e.target.value) ? Math.max(0.01, Number(e.target.value)) : null)} />
+          <RangeInput range={range} setRange={setRange} />
           mm
         </label>
         {rangeSet && (

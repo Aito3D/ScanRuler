@@ -639,7 +639,7 @@ export function Viewer({
 
   // Colours: the deviation map, or its change since the compared snapshot.
   const tol = snapshot?.tolerance ?? 0.1
-  const autoRange = Math.max(0.05, 3 * tol)
+  const autoRange = Math.max(0.01, tol)
   const range = rangeSet ?? autoRange
   const comparing = compareTo !== null && compareTo !== snapshot?.n
   useEffect(() => {

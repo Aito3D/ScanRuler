@@ -75,7 +75,7 @@ export function Feed({ events, onSnap }: { events: JournalEvent[]; onSnap: (n: n
   const [on, setOn] = useState<Record<Kind, boolean>>({ agent: true, tools: true, snaps: true, errors: true, system: true })
   const [open, setOpen] = useState<Set<number>>(new Set())
   const items = useMemo(() => {
-    // Oldest first, so a run of calls folds onto its first; then newest first.
+    // Oldest first, so a run of calls folds onto its first; then newest first by time, not by arrival.
     const out: Item[] = []
     for (const e of events) {
       const line = feedLine(e)
@@ -85,7 +85,7 @@ export function Feed({ events, onSnap }: { events: JournalEvent[]; onSnap: (n: n
       else if (line.cls === 'tool') out.push({ key: e.seq, ts: e.ts, tools: [line.text] })
       else out.push({ key: e.seq, ts: e.ts, ...line })
     }
-    return out.reverse().slice(0, 400)
+    return out.reverse().sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 400)
   }, [events, on])
   return (
     <div className="feed-pane">
