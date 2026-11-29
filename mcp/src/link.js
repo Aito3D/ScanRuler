@@ -55,6 +55,10 @@ export const MAX_PAYLOAD = 1024 ** 3
  *  may send is a hello — the page's command list, a few hundred KB — and
  *  only a few may be waiting to say it at once. */
 export const HELLO_PAYLOAD = 16 * 1024 ** 2
+/** How long a run is waited for when its caller sets no time: the page
+ *  gives a command 10 minutes, and a change may first wait in its queue
+ *  behind one more of those — past this the tab is taken as gone. */
+export const RUN_TIMEOUT_MS = 25 * 60_000
 const WAITING_MOST = 8
 const HEARTBEAT_MS = 15_000
 const HELLO_MS = 10_000
@@ -144,7 +148,7 @@ export class Asker extends EventEmitter {
    *  page keeps its outcome under (session.recent); `deferred`, that more
    *  changes follow straight after it, which build once after the last;
    *  `timeoutMs`, how long its answer is waited for, as request takes it. */
-  run(name, input, binaryKey, onProgress, job, deferred = false, timeoutMs) {
+  run(name, input, binaryKey, onProgress, job, deferred = false, timeoutMs = RUN_TIMEOUT_MS) {
     return this.request({ method: 'run', name, input, ...(job ? { job } : {}), ...(deferred ? { deferred: true } : {}) }, binaryKey ? `input.${binaryKey}` : undefined, onProgress, timeoutMs)
   }
 
@@ -337,7 +341,7 @@ export class PageLink extends Asker {
       return
     }
     const key = Object.keys(message.input ?? {}).find((k) => message.input[k] instanceof Uint8Array)
-    this.request(message, key ? `input.${key}` : undefined, (text) => send({ event: 'progress', text }))
+    this.request(message, key ? `input.${key}` : undefined, (text) => send({ event: 'progress', text }), RUN_TIMEOUT_MS)
       .then((result) => send({ result }, resultBinary(result)))
       .catch((e) => send({ error: { code: e?.code ?? 'failed', message: e?.message ?? String(e) } }))
   }

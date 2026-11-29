@@ -152,8 +152,13 @@ export function startBridge({ port, token, socket = (url) => new WebSocket(url),
     }
   }
 
+  /** Connections the server has welcomed: one that sends work before its
+   *  welcome is not known to be our server, so its runs are not taken. */
+  const welcomed = new WeakSet<WebSocket>()
+
   const receive = (message: Message, from: WebSocket) => {
     if (message.welcome) {
+      welcomed.add(from)
       attempt = 0
       refusal = null
       // The server's version, for the page to tell an out of date one: a
@@ -163,6 +168,8 @@ export function startBridge({ port, token, socket = (url) => new WebSocket(url),
       useAgentLink.setState({ status: 'connected', detail: null, server })
     } else if (typeof message.refused === 'string') {
       refusal = message.refused
+    } else if (!welcomed.has(from)) {
+      return
     } else if (message.method === 'run') {
       void run(message, from)
     } else if (message.method === 'list') {

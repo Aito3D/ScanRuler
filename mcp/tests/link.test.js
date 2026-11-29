@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test'
 import { get } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import WebSocket from 'ws'
-import { CLOSE, HELLO_PAYLOAD, originAllowed, PageLink } from '../src/link.js'
+import { CLOSE, HELLO_PAYLOAD, MAX_PAYLOAD, originAllowed, PageLink } from '../src/link.js'
 import { PeerLink } from '../src/relay.js'
 import { HELLO_PATH, httpServer } from '../src/serve.js'
 import { fakePage } from './fakePage.js'
@@ -185,6 +185,22 @@ test('before its hello a connection may send only so much; once taken in, a scan
   peer.send(JSON.stringify({ id: 7, method: 'nothing', pad: 'x'.repeat(HELLO_PAYLOAD + 1) }))
   assert.match((await reply).error.message, /No such request/)
   peer.close()
+})
+
+test('the limit is raised on the field ws reads it from, which is private: an update of ws that moves it fails here', async () => {
+  const peer = new WebSocket(`ws://127.0.0.1:${port}/`)
+  await new Promise((resolve, reject) => {
+    peer.once('open', resolve)
+    peer.once('error', reject)
+  })
+  const welcomed = new Promise((resolve) => peer.once('message', resolve))
+  peer.send(JSON.stringify({ peer: { token: TOKEN } }))
+  await welcomed
+  const [taken] = link.peers
+  assert.ok(taken._receiver && '_maxPayload' in taken._receiver, 'ws keeps its limit on _receiver._maxPayload')
+  assert.equal(taken._receiver._maxPayload, MAX_PAYLOAD)
+  peer.close()
+  await new Promise((resolve) => setTimeout(resolve, 50))
 })
 
 test('waiting for a page ends when one connects, or when the time is up', async () => {

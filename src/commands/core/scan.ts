@@ -909,12 +909,19 @@ const outline: Command<{ axis?: AxisName; plane?: PlaneIn; flip?: boolean; box?:
       ...(g.widened ? { note: `cell widened to ${g.cell} mm to keep ${OUTLINE_CELLS} cells at most; the outline is read to ${roundTo(tol, 3)} mm — give a box round the part looked for to read it finer` } : {}),
       loops: found.slice(0, most).map((l) => {
         const shape = loopShape(l.points, tol, g.cell)
-        const us = l.points.map((p) => p[0])
-        const vs = l.points.map((p) => p[1])
+        // A loop, not Math.min(...): a long loop's points overflow a spread's arguments.
+        const lo = [Infinity, Infinity]
+        const hi = [-Infinity, -Infinity]
+        for (const p of l.points) {
+          for (let k = 0; k < 2; k++) {
+            if (p[k] < lo[k]) lo[k] = p[k]
+            if (p[k] > hi[k]) hi[k] = p[k]
+          }
+        }
         return {
           hole: l.hole,
           area: roundTo(l.area, 1),
-          box: { min: pt([Math.min(...us), Math.min(...vs)]), max: pt([Math.max(...us), Math.max(...vs)]) },
+          box: { min: pt(lo), max: pt(hi) },
           ...(shape.circle
             ? { circle: { center: pt(shape.circle.center), radius: r3(shape.circle.radius), rms: roundTo(shape.circle.rms, 4) } }
             : {
@@ -1259,8 +1266,9 @@ const qa: Command<{ axis?: 'x' | 'y' | 'z' | Vec3 }> = {
       const dir: Vec3 = slope > 0 ? ([0, 1, 2].map((i) => (trend.b * u[i] + trend.c * v[i]) / slope) as Vec3) : [0, 0, 0]
       // The run of the trend across the main cells, along the way it rises.
       const along = main.map((i) => (slope > 0 ? (us[i] * trend.b + vs[i] * trend.c) / slope : 0))
-      const lo = Math.min(...along)
-      const hi = Math.max(...along)
+      // reduce, not Math.min(...): the main cells may be more than a spread passes.
+      const lo = along.reduce((m, x) => Math.min(m, x), Infinity)
+      const hi = along.reduce((m, x) => Math.max(m, x), -Infinity)
       const mean = trend.a + (trend.b * pick(us).reduce((s, x) => s + x, 0) + trend.c * pick(vs).reduce((s, x) => s + x, 0)) / main.length
       const midAlong = along.reduce((s, x) => s + x, 0) / along.length
       const from = mean - slope * (midAlong - lo)

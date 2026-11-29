@@ -2,7 +2,7 @@
 // scanruler_read, _write and _files stay in the folders a scan or project
 // came from with links followed: a link in the scan's folder that points
 // elsewhere is refused. A name that merely starts with two dots is a name
-// in the folder, not a climb out of it.
+// in the folder, not a climb out of it (and, hidden, is not read).
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,7 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { PageLink } from '../src/link.js'
 import { createMcpServer } from '../src/mcp.js'
 
-test('a link out of the scan folder is refused; "..notes.md" is read', async () => {
+test('a link out of the scan folder is refused; "..notes.md" is in it, but hidden', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'scanruler-boundary-'))
   const scans = join(dir, 'scans')
   const outside = join(dir, 'outside')
@@ -52,9 +52,11 @@ test('a link out of the scan folder is refused; "..notes.md" is read', async () 
       assert.equal(refused.error, true, name)
       assert.match(refused.text, /outside/, name)
     }
+    // In the folder, not a climb out of it — but a hidden file, which is not read.
     const read = await call('scanruler_read', { path: '..notes.md' })
-    assert.equal(read.error, false, read.text)
-    assert.match(read.text, /mine/)
+    assert.equal(read.error, true, read.text)
+    assert.match(read.text, /hidden files/)
+    assert.doesNotMatch(read.text, /outside|"\.\."/)
   } finally {
     await client.close()
     link.close()

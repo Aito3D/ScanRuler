@@ -21,11 +21,11 @@ export function bytesProperty(command) {
 }
 
 /** Where a relative path is taken from, as every path field says it: the
- *  folder a scan or a project was last opened from or saved into — as
+ *  folder a scan or a project was last opened from — as
  *  scanruler_write and scanruler_files take it — else the folder the
  *  server started in (mcp.js, pathBase). */
 export const relativeFrom = (cwd) =>
-  `A relative path is taken from the folder of the scan or project last opened or saved (scanruler_status: server.relativeTo) — before any, from ${cwd ?? 'the folder this server started in'}.`
+  `A relative path is taken from the folder of the scan or project last opened (scanruler_status: server.relativeTo) — before any, from ${cwd ?? 'the folder this server started in'}.`
 
 const inPath = (cwd) => ({
   type: 'string',
@@ -36,13 +36,13 @@ const inPath = (cwd) => ({
 const outPath = (outDir, cwd) => ({
   type: 'string',
   minLength: 1,
-  description: `Where to write the file: a file path — one there already is replaced — or a folder (one there, or a path ending in /) to write it into under the name ScanRuler gives it, numbered past a file of that name there (-2, -3 …). Without it, it goes into ${outDir} the same way. ${relativeFrom(cwd)}`,
+  description: `Where to write the file: a file path — one there already is replaced, but a mesh or a project only with overwrite: true — or a folder (one there, or a path ending in /) to write it into under the name ScanRuler gives it, numbered past a file of that name there (-2, -3 …). Without it, it goes into ${outDir} the same way. Hidden files, and the files and folders agents and tools take instructions or settings from (.claude, CLAUDE.md, settings.json and the like), are refused. ${relativeFrom(cwd)}`,
 })
 
 const imagePath = (outDir, cwd) => ({
   type: 'string',
   minLength: 1,
-  description: `Also write the picture to a file: a file path — one there already is replaced — or a folder (one there, or a path ending in /) to write it into under the name ScanRuler gives it, numbered past a picture of that name there (-2, -3 …). Without it, it is only shown — but in scanruler_batch, which shows no picture, it is written under a new name into the folder of the scan or project last opened or saved (the latest of scanruler_status folders), before any into ${outDir}. ${relativeFrom(cwd)}`,
+  description: `Also write the picture to a file: a file path — one there already is replaced — or a folder (one there, or a path ending in /) to write it into under the name ScanRuler gives it, numbered past a picture of that name there (-2, -3 …). Without it, it is only shown — but in scanruler_batch, which shows no picture, it is written under a new name into the folder of the scan or project last opened (the latest of scanruler_status folders), before any into ${outDir}. ${relativeFrom(cwd)}`,
 })
 
 /** The `saveTo` a command that replaces the session takes — one with
@@ -56,6 +56,11 @@ const saveToIn = (cwd) => ({
 /** Whether a command replaces the session, refusing to over work unless
  *  told `discard` — what `saveTo` is offered on. */
 export const replacesSession = (command) => command.input?.properties?.discard?.type === 'boolean'
+
+const overwriteIn = {
+  type: 'boolean',
+  description: 'true: a mesh or a project file already at path is written over. Without it such a file is left as it was and the call refused — the work in it may be the only copy.',
+}
 
 const inlineIn = {
   type: 'boolean',
@@ -130,6 +135,7 @@ export function toolFor(command, { outDir, cwd }) {
     description += ' The picture comes back as an image; with `path` it is written to a file too, and with `inline: false` only there.'
   } else if (command.returnsFile) {
     input.properties.path = outPath(outDir, cwd)
+    input.properties.overwrite = overwriteIn
     description += ' The file is written to `path`; the result says where and how large it is, not its bytes.'
   }
   if (replacesSession(command)) {
@@ -139,8 +145,9 @@ export function toolFor(command, { outDir, cwd }) {
   if (!command.readOnly) {
     input.properties.wait = waitIn
     input.properties.timings = timingsIn
-  } else if (command.long) {
-    // A long read runs as a job too (mcp.js), so it takes wait.
+  } else if (command.long || handsFile(command)) {
+    // A long read, and one that hands a file back, runs as a job too
+    // (mcp.js), so it takes wait.
     input.properties.wait = waitIn
   }
   if (required.length) input.required = required
@@ -153,6 +160,10 @@ export function toolFor(command, { outDir, cwd }) {
     annotations: { title: command.title, readOnlyHint: Boolean(command.readOnly) && (!command.returnsFile || Boolean(command.returnsImage)), openWorldHint: false },
   }
 }
+
+/** Whether a command hands a file back to write (an export, a project), not
+ *  a picture to show. */
+export const handsFile = (command) => Boolean(command.returnsFile) && !command.returnsImage
 
 /** A path as the agent gave it, made absolute against `base`. */
 export const absolute = (path, base) => (isAbsolute(path) ? path : resolve(base, path))
@@ -266,6 +277,7 @@ export async function inputFor(command, args, { cwd }) {
     return { input, binaryKey: bytesKey, file }
   }
   if (command.returnsFile || command.returnsImage) delete input.path
+  if (handsFile(command)) delete input.overwrite
   if (command.returnsImage) delete input.inline
   return { input, binaryKey: null, file: null }
 }
@@ -275,14 +287,20 @@ export async function inputFor(command, args, { cwd }) {
  *  stations a script wrote need not pass through the conversation. A
  *  relative path is taken from `cwd` — the folder the server takes
  *  relative paths from (mcp.js, pathBase). What a file holds is not looked
- *  into again. */
-export async function withFiles(value, cwd) {
-  if (Array.isArray(value)) return Promise.all(value.map((v) => withFiles(v, cwd)))
+ *  into again. `check(path)`, when given, refuses a file not to be read
+ *  (mcp.js, readableAt). */
+export async function withFiles(value, cwd, check) {
+  if (Array.isArray(value)) return Promise.all(value.map((v) => withFiles(v, cwd, check)))
   if (!value || typeof value !== 'object' || value instanceof Uint8Array) return value
   const keys = Object.keys(value)
   if (keys.includes('$file') && keys.every((k) => k === '$file' || k === '$at')) {
     if (typeof value.$file !== 'string' || !value.$file) throw { code: 'invalid_input', message: '$file: give the path of a JSON file.' }
     const path = absolute(value.$file, cwd)
+    try {
+      await check?.(path)
+    } catch (e) {
+      throw { code: e?.code ?? 'invalid_input', message: `$file: ${e?.message ?? String(e)}` }
+    }
     let data
     try {
       data = JSON.parse(await readFile(path, 'utf8'))
@@ -292,7 +310,7 @@ export async function withFiles(value, cwd) {
     return value.$at === undefined ? data : pickAt(data, value.$at, path)
   }
   const out = {}
-  for (const key of keys) out[key] = await withFiles(value[key], cwd)
+  for (const key of keys) out[key] = await withFiles(value[key], cwd, check)
   return out
 }
 
@@ -350,10 +368,10 @@ export function wholeUtf8(bytes, most = bytes.length) {
  *  of the result as text — where the picture was written, if the call gave
  *  a path, in place of its bytes; written and not shown with `inline:
  *  false`. Null for a result with no picture in it. */
-export async function imageContent(result, args, { cwd, outDir }) {
+export async function imageContent(result, args, options) {
   const file = result?.file
   if (!file || !(file.bytes instanceof Uint8Array) || !String(file.mimeType ?? '').startsWith('image/')) return null
-  const saved = args?.path ? await saveFileResult(result, args, { cwd, outDir }) : { ...result, file: { name: file.name, mimeType: file.mimeType, size: file.bytes.byteLength } }
+  const saved = args?.path ? await saveFileResult(result, args, options) : { ...result, file: { name: file.name, mimeType: file.mimeType, size: file.bytes.byteLength } }
   if (args?.path && args?.inline === false) return [{ type: 'text', text: agentJson(saved) }]
   return [
     { type: 'text', text: agentJson(saved) },
@@ -393,13 +411,13 @@ export async function writeNew(folder, name, data) {
  *  already there, so a batch of renders, or a render from an earlier
  *  batch, is not written over. The result says where, in place of the
  *  bytes — written into `folder`, that folder too (file.folder). */
-export async function batchedPicture(result, args, { cwd, outDir, folder }) {
-  if (args?.path || !folder) return saveFileResult(result, args, { cwd, outDir })
+export async function batchedPicture(result, args, { folder, ...options }) {
+  if (args?.path || !folder) return saveFileResult(result, args, options)
   try {
-    const saved = await saveFileResult(result, args, { cwd, outDir: folder })
+    const saved = await saveFileResult(result, args, { ...options, outDir: folder })
     return saved?.file?.path ? { ...saved, file: { ...saved.file, folder } } : saved
   } catch {
-    return saveFileResult(result, args, { cwd, outDir })
+    return saveFileResult(result, args, options)
   }
 }
 
@@ -415,27 +433,37 @@ export const safeFileName = (name) => {
 
 /** Write a returned file where the call asked, or into `outDir`; the result
  *  then says where, in place of the bytes. A file path given is written,
- *  over one there; a folder — one there, or a path ending in a separator —
+ *  over one there — but not over a picture, a mesh or a project unless
+ *  args.overwrite; a folder — one there, or a path ending in a separator —
  *  or `outDir` takes the name ScanRuler gave the file, numbered past one
- *  already there (writeNew). */
-export async function saveFileResult(result, args, { cwd, outDir }) {
+ *  already there (writeNew). `check(target)`, when given, refuses a
+ *  path the agent gave before anything is written there (mcp.js,
+ *  writableAt). */
+export async function saveFileResult(result, args, { cwd, outDir, check }) {
   const file = result?.file
   if (!file || !(file.bytes instanceof Uint8Array)) return result
   const name = safeFileName(String(file.name ?? 'file').split(/[\\/]/).pop())
   const given = args?.path ? absolute(String(args.path), cwd) : null
   const folder = given === null ? outDir : /[\\/]$/.test(String(args.path)) || (await stat(given).catch(() => null))?.isDirectory() ? given : null
   let target
-  if (folder !== null) target = await writeNew(folder, name, file.bytes)
-  else {
+  if (folder !== null) {
+    // Checked as a file in it: writeNew only adds a number to the name.
+    if (given !== null) await check?.(join(folder, name))
+    target = await writeNew(folder, name, file.bytes)
+  } else {
     target = given
+    await check?.(target)
     await mkdir(dirname(target), { recursive: true })
     // A picture comes from a tool marked read-only, which a client may run
-    // without asking, so it never replaces a file that is there.
+    // without asking, so it never replaces a file that is there; a mesh or
+    // a project may be the only copy of the work, so not without overwrite.
     const picture = String(file.mimeType ?? '').startsWith('image/')
+    const kept = !picture && (fileKind(target) === 'mesh' || fileKind(target) === 'project') && args?.overwrite !== true
     try {
-      await writeFile(target, file.bytes, picture ? { flag: 'wx' } : undefined)
+      await writeFile(target, file.bytes, picture || kept ? { flag: 'wx' } : undefined)
     } catch (e) {
       if (picture && e?.code === 'EEXIST') throw { code: 'invalid_input', message: `${target} is already there and a picture is not written over a file: give a new path, or a folder.` }
+      if (kept && e?.code === 'EEXIST') throw { code: 'invalid_input', message: `${target} is already there and was left as it was: give overwrite: true to write over it, a new path, or a folder.` }
       throw e
     }
   }

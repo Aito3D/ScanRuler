@@ -390,11 +390,11 @@ test('a spilled answer goes to the folder of the scan open now — never to the 
   const batch = await call('scanruler_batch', { calls: [{ tool: 'view_render', arguments: { view: 'top' } }] })
   assert.equal(dirname(batch.json.results[0].result.file.path), dir)
   // That session saved into the previous part's folder, and the scan that
-  // was to replace it refused: the latest of the folders is the saved one's,
-  // and still not where a spill goes.
+  // was to replace it refused: a saveTo does not make its folder one of the
+  // folders, and it is not where a spill goes.
   const failed = await call('scan_open', { path: join(part, 'broken.stl'), saveTo: join(before, 'before.scanruler') })
   assert.equal(failed.error, true, failed.text)
-  assert.equal((await call('scanruler_status')).json.folders[0], before)
+  assert.ok(!((await call('scanruler_status')).json.folders ?? []).includes(before))
   const big = await call('demo_points', { n: 5000 })
   assert.equal(dirname(big.json.file), dir)
   assert.match(big.json.note, /the scan open now was not opened from a folder through this server\.$/)

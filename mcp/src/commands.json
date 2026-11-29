@@ -1,6 +1,6 @@
 {
   "app": "0.11.3",
-  "saved": "2026-11-27T15:10:58.362Z",
+  "saved": "2026-11-29T12:41:40.917Z",
   "commands": [
     {
       "name": "align.auto",
@@ -2857,7 +2857,7 @@
         "properties": {},
         "additionalProperties": false
       },
-      "readOnly": true,
+      "readOnly": false,
       "returnsFile": false,
       "returnsImage": false
     },

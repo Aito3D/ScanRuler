@@ -184,7 +184,10 @@ const checkpointCommand: Command = {
   description:
     'Mark where the undo history stands, before a run of changes that should stand or fall together: history.restore { checkpoint } later undoes every step made since, back to this mark. Changes nothing. Returns the checkpoint, the step on top and how many there are.',
   input: obj({}),
-  readOnly: true,
+  // Not read-only: queued behind the changes asked before it, so the mark
+  // is taken after they land — read at once, a rollback to it would undo
+  // a change that was still running. No step of its own.
+  history: false,
   headless: true,
   run: async () => {
     const past = useHistory.getState().past

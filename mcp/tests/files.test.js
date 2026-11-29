@@ -288,7 +288,7 @@ test('relative paths from one folder: the scan’s once one is opened, else wher
   const { tools } = await c.client.listTools()
   const field = (tool, key) => tools.find((t) => t.name === tool).inputSchema.properties[key].description
   for (const [tool, key] of [['scan_open', 'path'], ['scan_open', 'saveTo'], ['export_step', 'path'], ['view_render', 'path'], ['scanruler_batch', 'file']]) {
-    assert.match(field(tool, key), /relative path is taken from the folder of the scan or project last opened or saved \(scanruler_status: server\.relativeTo\)/, `${tool}.${key}`)
+    assert.match(field(tool, key), /relative path is taken from the folder of the scan or project last opened \(scanruler_status: server\.relativeTo\)/, `${tool}.${key}`)
     assert.ok(field(tool, key).includes(dir), `${tool}.${key} names where the server started`)
   }
   assert.match(tools.find((t) => t.name === 'scanruler_batch').description, /\$file.*relative path is taken from the folder of the scan/)
@@ -296,7 +296,8 @@ test('relative paths from one folder: the scan’s once one is opened, else wher
 })
 
 test('a batch file of more calls than a spread can pass still answers', async () => {
-  const c = await copy()
+  // No folders of its own, so the file is read where the server started.
+  const c = await copy(join(dir, 'config-many'))
   await writeFile(join(dir, 'many.json'), JSON.stringify(Array.from({ length: 130_000 }, () => ({ tool: 'demo_echo' }))))
   const r = await c.call('scanruler_batch', { file: join(dir, 'many.json'), wait: false })
   // A wait answers "running" at the answer limit (45 s), which this batch

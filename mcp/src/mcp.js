@@ -28,7 +28,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { absolute, agentJson, batchedPicture, fileKind, imageContent, inputFor, relativeFrom, replacesSession, saveFileResult, TEXT_FILES, toolFor, toolName, waitIn, withFiles, wholeUtf8, writeNew } from './tools.js'
+import { absolute, agentJson, batchedPicture, fileKind, handsFile, imageContent, inputFor, relativeFrom, replacesSession, saveFileResult, TEXT_FILES, toolFor, toolName, waitIn, withFiles, wholeUtf8, writeNew } from './tools.js'
 import { jsonBytes, replyHead, replyMeasure } from './trace.js'
 
 /** The app's own commands as of this release, so the tools are there before
@@ -344,6 +344,16 @@ async function pathOnDisk(path) {
   }
 }
 
+/** Why `target` is refused, as given and as the disk has it — a link in
+ *  the folder, or a Windows short name, must not lead where the name given
+ *  may not go — or null. What scanruler_write, a file a call writes and a
+ *  file a call reads all go through. */
+async function refusalOf(target, folders) {
+  const onDisk = await pathOnDisk(target)
+  const foldersOnDisk = (await Promise.all(folders.map(pathOnDisk))).filter(Boolean)
+  return writeRefusal(target, folders) ?? (onDisk ? writeRefusal(onDisk, foldersOnDisk) : 'it is a link to nothing')
+}
+
 /** A change answered directly that took longer than this has likely
  *  outlived its client's wait (Claude Desktop's is a minute): its answer
  *  counts as not yet seen, for scanruler_wait { for: "idle" } to give. */
@@ -442,30 +452,18 @@ function liesIn(folder, target, orSame = false) {
   return r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)
 }
 
-/** `path` with every link in it followed: the real path of the deepest
- *  part that is there, the rest as given — a file about to be written is
- *  not there yet, but the folder it goes into may be a link. */
-async function realOf(path) {
-  const tail = []
-  for (let at = path; ; ) {
-    try {
-      return join(await realpath(at), ...tail)
-    } catch {
-      const up = dirname(at)
-      if (up === at) return path
-      tail.unshift(basename(at))
-      at = up
-    }
-  }
-}
-
 /** The folders of `folders` that `target` lies in both as written and with
- *  links followed: a link in the scan's folder that points elsewhere does
- *  not carry scanruler_read, _write or _files out of it. */
+ *  links followed (pathOnDisk): a link in the scan's folder that points
+ *  elsewhere does not carry scanruler_read, _write or _files out of it, and
+ *  a link to nothing lies nowhere. */
 async function holding(folders, target, orSame = false) {
-  const real = await realOf(target)
+  const real = await pathOnDisk(target)
+  if (!real) return []
   const out = []
-  for (const folder of folders) if (liesIn(folder, target, orSame) && liesIn(await realOf(folder), real, orSame)) out.push(folder)
+  for (const folder of folders) {
+    const realFolder = await pathOnDisk(folder)
+    if (realFolder && liesIn(folder, target, orSame) && liesIn(realFolder, real, orSame)) out.push(folder)
+  }
   return out
 }
 
@@ -708,13 +706,13 @@ export function createMcpServer({
     })
   }
 
-  /** Whether the page is done with what it is busy with — polled until
-   *  `until` (ms since the epoch). A page that does not say is taken as
-   *  idle. */
   /** What the page was busy with when pageIdle last looked — its busy
    *  sentence (a build's step in play and how long it has run, say), and
    *  the change running and for how long — or null. */
   let pageBusy = null
+  /** Whether the page is done with what it is busy with — polled until
+   *  `until` (ms since the epoch). A page that does not say is taken as
+   *  idle. */
   const pageIdle = async (until) => {
     for (;;) {
       // Asked no longer than until — but long enough for a page that is
@@ -978,8 +976,8 @@ export function createMcpServer({
   }
 
   // ---- folders -------------------------------------------------------------
-  // The folders this server opened a scan or a project from, or saved one
-  // into, the latest first: where scanruler_write may write, and what
+  // The folders this server opened a scan or a project from, the latest
+  // first: where scanruler_write may write, and what
   // scanruler_files lists and scanruler_read reads. Kept beside the command
   // list (folderStore), so a copy started afresh — or the other copy beside
   // this one — has them too.
@@ -1009,6 +1007,35 @@ export function createMcpServer({
    *  Desktop in its own install folder); the scan's folder is where the
    *  agent's files are. */
   const pathBase = () => knownFolders()[0] ?? cwd
+
+  const outside = (target, folders) => ({ code: 'invalid_input', message: `path: ${target} is outside the folders a scan or a project was opened from — ${folders.join(', ')}.` })
+
+  /** A file the agent named for this server to write — a returned file's
+   *  path, a session kept (saveTo), a batch call's answer (to): refused
+   *  wherever it lies for what scanruler_write refuses (refusalOf), so no
+   *  call writes an agent's instructions or a tool's settings. */
+  const writableAt = async (target) => {
+    const refusal = await refusalOf(target, [...knownFolders(), outDir])
+    if (refusal) throw { code: 'invalid_input', message: `path: ${target} is refused: ${refusal}. Give it another name, in an ordinary folder.` }
+  }
+
+  /** A file the agent named for this server to read — scanruler_read, a
+   *  $file, a batch's file: an answer this copy wrote to a file (spilled,
+   *  or a batch call's to), else one in the folders a scan or a project
+   *  came from — before any, the folder this server started in, where
+   *  relative paths are taken from then — and not refused as
+   *  scanruler_write refuses: whatever it holds reaches the agent or the
+   *  page. */
+  const readableAt = async (target) => {
+    if (spilled.has(resolve(target))) return
+    const known = knownFolders()
+    const folders = known.length ? known : [resolve(cwd)]
+    if ((await holding(folders, target)).length === 0) {
+      throw known.length ? outside(target, folders) : { code: 'invalid_input', message: `path: ${target} is outside ${cwd}, where this server started — open a scan with scan_open by its path, and its folder is read from.` }
+    }
+    const refusal = await refusalOf(target, folders)
+    if (refusal) throw { code: 'invalid_input', message: `path: ${target} is refused: ${refusal}.` }
+  }
 
   // The project file last opened or saved here, kept with the folders: what
   // a page that came back empty is pointed to.
@@ -1071,7 +1098,7 @@ export function createMcpServer({
     {
       name: 'scanruler_status',
       title: 'ScanRuler connection status',
-      description: 'Whether a ScanRuler page is connected to this agent, which version and plugins it has, whether its tab is hidden (page.hidden), and — when none is — how the user connects one. session, with a page, says what it holds: the scan, the project’s name, whether it has changes not saved (unsaved), and its work counted — elements, features, notes … — so a session someone else left is seen before it is replaced (scan_open with saveTo keeps it). page.since: when the page loaded. page.stale, when there: the page could not load a part of the app (an answer said stale_page) — it is older than the app it came from, rebuilt since: save the project, then ask the person to reload, as page.staleNote says. lastProject: the project file last opened or saved through this server — what to open again when the page reloaded (an answer then says pageReloaded). backend says whether ScanRuler runs in a tab (page) or in this server (headless). jobs lists the calls that change the session still running and the latest five others, newest first, each running, done or failed, a running one with progress: { phase, percent } when the page has said how far it is — a call whose answer you did not get is among them; scanruler_wait { for: "job", job } gives its answer, also for a job of an earlier copy of this server, which the page remembers; jobsMore counts the older ones kept. folders: where a scan or a project was opened from or saved into, the latest first — what scanruler_write writes into, scanruler_files lists and scanruler_read reads; kept when the server restarts. server.answerWithin: the seconds a call is held at most before it answers with its job. server.now: the time on this computer, local, with its offset from UTC (2026-10-23T18:04:05+02:00) — the clock to date a report or time a step by. server.cwd: the folder this server started in; server.relativeTo: the folder every relative path is taken from — the latest of folders, else cwd; server.outDir: where a file goes that no path was given for — but an answer too long to carry (truncated: true, file), and a picture in a batch without a path, go into scanruler-work in the folder the scan open now was opened from, when it was opened here by a path — the server’s own files, kept apart from the person’s (scanruler_files { path: "scanruler-work" } lists them, scanruler_read reads them). server.version is this server’s, server.latest the newest on npm when known, server.handedOffFrom the older copy that started this one in its place. server.role: holder — this copy holds the port and the tab’s connection; relay — another copy (another chat or AI app) holds them and this one sends its calls through it, the work still running in the tab, server.holder.version saying which (null: from before 0.4.1); none — neither yet, server.error saying why. serverTooOld, when there, says the server the page is connected to is older than the page needs — while relaying, the holding copy, not this one: tell the person once, in its words, and change nothing yourself unless they ask you to update it. tools, when there, says the tools you were given are not the ones the page offers now (stale): which were added, removed or changed — named the first time, counted after — and which page they were listed from.',
+      description: 'Whether a ScanRuler page is connected to this agent, which version and plugins it has, whether its tab is hidden (page.hidden), and — when none is — how the user connects one. session, with a page, says what it holds: the scan, the project’s name, whether it has changes not saved (unsaved), and its work counted — elements, features, notes … — so a session someone else left is seen before it is replaced (scan_open with saveTo keeps it). page.since: when the page loaded. page.stale, when there: the page could not load a part of the app (an answer said stale_page) — it is older than the app it came from, rebuilt since: save the project, then ask the person to reload, as page.staleNote says. lastProject: the project file last opened or saved through this server — what to open again when the page reloaded (an answer then says pageReloaded). backend says whether ScanRuler runs in a tab (page) or in this server (headless). jobs lists the calls that change the session still running and the latest five others, newest first, each running, done or failed, a running one with progress: { phase, percent } when the page has said how far it is — a call whose answer you did not get is among them; scanruler_wait { for: "job", job } gives its answer, also for a job of an earlier copy of this server, which the page remembers; jobsMore counts the older ones kept. folders: where a scan or a project was opened from, the latest first — what scanruler_write writes into, scanruler_files lists and scanruler_read reads; kept when the server restarts. server.answerWithin: the seconds a call is held at most before it answers with its job. server.now: the time on this computer, local, with its offset from UTC (2026-10-23T18:04:05+02:00) — the clock to date a report or time a step by. server.cwd: the folder this server started in; server.relativeTo: the folder every relative path is taken from — the latest of folders, else cwd; server.outDir: where a file goes that no path was given for — but an answer too long to carry (truncated: true, file), and a picture in a batch without a path, go into scanruler-work in the folder the scan open now was opened from, when it was opened here by a path — the server’s own files, kept apart from the person’s (scanruler_files { path: "scanruler-work" } lists them, scanruler_read reads them). server.version is this server’s, server.latest the newest on npm when known, server.handedOffFrom the older copy that started this one in its place. server.role: holder — this copy holds the port and the tab’s connection; relay — another copy (another chat or AI app) holds them and this one sends its calls through it, the work still running in the tab, server.holder.version saying which (null: from before 0.4.1); none — neither yet, server.error saying why. serverTooOld, when there, says the server the page is connected to is older than the page needs — while relaying, the holding copy, not this one: tell the person once, in its words, and change nothing yourself unless they ask you to update it. tools, when there, says the tools you were given are not the ones the page offers now (stale): which were added, removed or changed — named the first time, counted after — and which page they were listed from.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, openWorldHint: false },
       call: async () => {
@@ -1166,7 +1193,7 @@ export function createMcpServer({
     own.push({
       name: 'scanruler_write',
       title: 'Write a text file beside the scan',
-      description: `Write a text file — a report, notes, a table of readings — next to the scan, as UTF-8: ${TEXT_KINDS.join(', ')} only, and only inside the folder this server last opened a scan or a project from (scan_open, project_load) or saved one into (saveTo), or a folder under it. A relative path is taken in that folder; an absolute one must lie in one of those folders, and a path may not climb out with "..". Hidden folders and files, and files agents and tools take instructions or settings from (CLAUDE.md, AGENTS.md, package.json and the like), are refused: pick another name. A file already there is replaced. Returns its path and size in bytes. Refused while this server has opened no scan or project from a folder — then open the scan with scan_open first, or write the file yourself.`,
+      description: `Write a text file — a report, notes, a table of readings — next to the scan, as UTF-8: ${TEXT_KINDS.join(', ')} only, and only inside the folder this server last opened a scan or a project from (scan_open, project_load), or a folder under it. A relative path is taken in that folder; an absolute one must lie in one of those folders, and a path may not climb out with "..". Hidden folders and files, and files agents and tools take instructions or settings from (CLAUDE.md, AGENTS.md, package.json and the like), are refused: pick another name. A file already there is replaced. Returns its path and size in bytes. Refused while this server has opened no scan or project from a folder — then open the scan with scan_open first, or write the file yourself.`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -1188,7 +1215,7 @@ export function createMcpServer({
     own.push({
       name: 'scanruler_files',
       title: 'List the files beside the scan',
-      description: `The files in the folder this server last opened a scan or a project from, or saved one into — kept when the server restarts — or in a folder under it (path): each file's name, size in bytes and kind (mesh, project, step, picture, drawing, text or other), newest first, and the folders in it. Where scanruler_write's reports and the files saved beside the scan are; up to ${FILES_LISTED} entries. Refused while no scan or project has been opened from a folder.`,
+      description: `The files in the folder this server last opened a scan or a project from — kept when the server restarts — or in a folder under it (path): each file's name, size in bytes and kind (mesh, project, step, picture, drawing, text or other), newest first, and the folders in it. Where scanruler_write's reports and the files saved beside the scan are; up to ${FILES_LISTED} entries. Refused while no scan or project has been opened from a folder.`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -1208,7 +1235,7 @@ export function createMcpServer({
     own.push({
       name: 'scanruler_read',
       title: 'Read a text file beside the scan',
-      description: `A text file read part by part: ${TEXT_FILES.join(', ')}, in the folder this server last opened a scan or a project from, or saved one into, in a folder under it, or in one of the folders scanruler_status lists — or an answer too long to carry (truncated: true, file), wherever it was written. A relative path is taken in the first of those folders, and a path may not climb out with "..". Returns { text, offset, nextOffset, size }, in bytes of the file: nextOffset, when there, is where to read on from; without it the text reaches the file's end. An answer holds at most ${Math.round(answerCap / 1000)} k characters. Refused for any other kind of file, and, but for such an answer, while no scan or project has been opened from a folder.`,
+      description: `A text file read part by part: ${TEXT_FILES.join(', ')}, in the folder this server last opened a scan or a project from, in a folder under it, or in one of the folders scanruler_status lists — or an answer too long to carry (truncated: true, file), wherever it was written. A relative path is taken in the first of those folders, and a path may not climb out with "..". Returns { text, offset, nextOffset, size }, in bytes of the file: nextOffset, when there, is where to read on from; without it the text reaches the file's end. An answer holds at most ${Math.round(answerCap / 1000)} k characters. Refused for any other kind of file, and, but for such an answer, while no scan or project has been opened from a folder.`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -1238,7 +1265,7 @@ export function createMcpServer({
     }
     if (typeof path === 'string' && path.split(/[\\/]/).includes('..')) throw { code: 'invalid_input', message: 'path: ".." is not taken — give a folder in the scan’s folder or under it.' }
     const folder = typeof path === 'string' && path ? (isAbsolute(path) ? resolve(path) : resolve(folders[0], path)) : folders[0]
-    if ((await holding(folders, folder, true)).length === 0) throw { code: 'invalid_input', message: `path: ${folder} is outside the folders a scan or a project was opened from — ${folders.join(', ')}.` }
+    if ((await holding(folders, folder, true)).length === 0) throw outside(folder, folders)
     let entries
     try {
       entries = await readdir(folder, { withFileTypes: true })
@@ -1276,10 +1303,8 @@ export function createMcpServer({
     if (path.split(/[\\/]/).includes('..')) throw { code: 'invalid_input', message: 'path: ".." is not taken — give a path in the scan’s folder or under it.' }
     const folders = knownFolders()
     const target = resolve(folders[0] ?? outDir, path)
-    if (!spilled.has(target)) {
-      if (folders.length === 0) throw { code: 'invalid_state', message: 'This server has opened no scan or project from a folder, so it has none to read from. Open the scan with scan_open (or a project with project_load) by its path first.' }
-      if ((await holding(folders, target)).length === 0) throw { code: 'invalid_input', message: `path: ${target} is outside the folders a scan or a project was opened from — ${folders.join(', ')}.` }
-    }
+    if (folders.length === 0 && !spilled.has(target)) throw { code: 'invalid_state', message: 'This server has opened no scan or project from a folder, so it has none to read from. Open the scan with scan_open (or a project with project_load) by its path first.' }
+    await readableAt(target)
     const most = Math.min(limit, answerCap)
     let size
     let start
@@ -1343,24 +1368,13 @@ export function createMcpServer({
       throw { code: 'invalid_state', message: 'This server has opened no scan or project from a folder, so it has none to write into. Open the scan with scan_open (or a project with project_load) by its path first — its folder is where the file goes — or write the file yourself.' }
     }
     const target = isAbsolute(path) ? resolve(path) : resolve(folders[0], path)
-    const inside = (folder) => {
-      const r = relative(folder, target)
-      return r !== '' && !r.startsWith('..') && !isAbsolute(r)
-    }
-    if (!folders.some(inside)) {
+    if (!folders.some((folder) => liesIn(folder, target))) {
       throw { code: 'invalid_input', message: `path: ${target} is outside the folders a scan or a project was opened from — ${folders.join(', ')}. Give a path in one of them.` }
     }
-    // Again as the disk has it: a link inside the folder, or a Windows short
-    // name, must not lead where the name given may not go.
-    const onDisk = await pathOnDisk(target)
-    const foldersOnDisk = (await Promise.all(folders.map(pathOnDisk))).filter(Boolean)
-    const refusal = writeRefusal(target, folders) ?? (onDisk ? writeRefusal(onDisk, foldersOnDisk) : 'it is a link to nothing')
+    const refusal = await refusalOf(target, folders)
     if (refusal) throw { code: 'invalid_input', message: `path: ${target} is refused: ${refusal}. Give the report another name, in the scan's folder or an ordinary folder under it.` }
-    if (!foldersOnDisk.some((folder) => {
-      const r = relative(folder, onDisk)
-      return r !== '' && !r.startsWith('..') && !isAbsolute(r)
-    })) {
-      throw { code: 'invalid_input', message: `path: ${target} leads to ${onDisk}, outside the folders a scan or a project was opened from.` }
+    if ((await holding(folders, target)).length === 0) {
+      throw { code: 'invalid_input', message: `path: ${target} leads to ${await pathOnDisk(target)}, outside the folders a scan or a project was opened from.` }
     }
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, body, 'utf8')
@@ -1490,7 +1504,7 @@ export function createMcpServer({
       // Every relative path in the call from one folder, taken before a
       // scan opened by it moves it.
       const base = pathBase()
-      const args = await withFiles(given ?? {}, base)
+      const args = await withFiles(given ?? {}, base, readableAt)
       const { input, binaryKey, file } = await inputFor(command, args, { cwd: base })
       // A session kept before it is replaced: saved, then let go.
       const savedTo = replacesSession(command) && args?.saveTo !== undefined ? await saveSession(String(args.saveTo), job, base) : undefined
@@ -1508,7 +1522,7 @@ export function createMcpServer({
       if (!command.readOnly && pageSeen) pageSeen.held = true
       if (savedTo !== undefined && result && typeof result === 'object' && !Array.isArray(result)) result = { ...result, savedTo }
       if (ms && result && typeof result === 'object' && !Array.isArray(result)) result = { ...result, ms: Date.now() - started }
-      const image = command.returnsImage && !batched ? await imageContent(result, args, { cwd: base, outDir }) : null
+      const image = command.returnsImage && !batched ? await imageContent(result, args, { cwd: base, outDir, check: writableAt }) : null
       if (image) return { content: image }
       // Which steps a change's build played, and how long each took, only
       // for a batch asked for its timings.
@@ -1516,7 +1530,7 @@ export function createMcpServer({
         const { played: _played, ...steps } = result.steps
         result = { ...result, steps }
       }
-      const saved = command.returnsImage && batched ? await batchedPicture(result, args, { cwd: base, outDir, folder: args?.path ? null : await workFolderNow() }) : await saveFileResult(result, args, { cwd: base, outDir })
+      const saved = command.returnsImage && batched ? await batchedPicture(result, args, { cwd: base, outDir, check: writableAt, folder: args?.path ? null : await workFolderNow() }) : await saveFileResult(result, args, { cwd: base, outDir, check: writableAt })
       // A project saved to a file: the one a reloaded page is pointed to.
       if (saved?.file?.path) rememberProject(saved.file.path)
       if (saved?.holds && saved?.file?.path) {
@@ -1558,9 +1572,10 @@ export function createMcpServer({
       if (/nothing to save/i.test(e?.message ?? '')) return null
       throw { code: e?.code ?? 'failed', message: `Nothing was replaced: the session could not be saved first — ${e?.message ?? String(e)}` }
     }
-    const written = await saveFileResult(result, { path }, { cwd: base, outDir })
+    const written = await saveFileResult(result, { path }, { cwd: base, outDir, check: writableAt })
     if (!written?.file?.path) throw { code: 'failed', message: 'Nothing was replaced: project.save gave no file to save.' }
-    rememberFolder(written.file.path)
+    // Not a folder for scanruler_read, _write or _files: a saveTo may name
+    // any folder, and a write there must not open it to reads.
     rememberProject(written.file.path)
     return written.file.path
   }
@@ -1633,6 +1648,11 @@ export function createMcpServer({
     const path = absolute(file, pathBase())
     let data
     try {
+      await readableAt(path)
+    } catch (e) {
+      return { error: `file: ${e.message}` }
+    }
+    try {
       data = JSON.parse(await readFile(path, 'utf8'))
     } catch (e) {
       return { error: `file: ${path} could not be read as JSON (${e instanceof Error ? e.message : String(e)}).` }
@@ -1652,10 +1672,13 @@ export function createMcpServer({
   const answerTo = async (to, answer) => {
     if (typeof to !== 'string' || !to) return { error: 'give a .json file.' }
     if (extname(to).toLowerCase() !== '.json') return { error: `"${to}" is no .json file — the answer is written as JSON.` }
-    const path = absolute(to, pathBase())
+    const path = resolve(absolute(to, pathBase()))
+    await writableAt(path)
     const body = JSON.stringify(answer)
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, body)
+    // This copy's own answer, for a later call's $file wherever it went.
+    spilled.add(path)
     const holds = (v) => (Array.isArray(v) ? { list: v.length } : v && typeof v === 'object' ? { keys: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, Array.isArray(x) ? x.length : x && typeof x === 'object' ? 'object' : typeof x === 'string' && x.length > 80 ? `${x.length} characters` : x])) } : { value: v })
     return { written: { path, bytes: Buffer.byteLength(body) }, ...holds(answer) }
   }
@@ -1674,11 +1697,21 @@ export function createMcpServer({
     // only when a call may change something, and a page that cannot mark
     // its history simply has its batch left as it went.
     let checkpoint = null
+    // Why there is none, for a rollback that then cannot be made.
+    let noCheckpoint = null
     if (args?.rollback !== false && stopOnError && calls.some((c) => changes(String(c?.tool ?? '')))) {
-      checkpoint = await link
-        .run('history.checkpoint', {}, undefined, undefined, job)
-        .then((r) => r?.checkpoint ?? null)
-        .catch(() => null)
+      const mark = () => link.run('history.checkpoint', {}, undefined, undefined, job).then((r) => r?.checkpoint ?? null)
+      try {
+        // A change now, it is refused while the page is busy: once idle, again.
+        checkpoint = await mark().catch(async (e) => {
+          if (e?.code !== 'busy') throw e
+          await pageIdle(Date.now() + IDLE_WAIT_MS)
+          return mark()
+        })
+        if (!checkpoint) noCheckpoint = 'the page gave none'
+      } catch (e) {
+        noCheckpoint = `${e?.code ?? 'failed'}: ${e?.message ?? String(e)}`
+      }
     }
     const results = []
     let stopped
@@ -1756,6 +1789,7 @@ export function createMcpServer({
     const rollback = Boolean(failed && checkpoint && changes(failed.tool))
     let undone
     let rollbackError
+    if (failed && !checkpoint && noCheckpoint && changes(failed.tool)) rollbackError = `no checkpoint: ${noCheckpoint}`
     if (rollback) {
       await pageIdle(Date.now() + IDLE_WAIT_MS)
       try {
@@ -1907,7 +1941,9 @@ export function createMcpServer({
     // otherwise — and kept either way, for a client that stops waiting
     // before it is done.
     const command = commands().find((c) => toolName(c) === name)
-    if (!command || (command.readOnly && !command.long)) {
+    // A file handed back runs as a job too: cut at the answer limit, a big
+    // export's bytes would come back to nobody and never be written.
+    if (!command || (command.readOnly && !command.long && !handsFile(command))) {
       // Not a job, so held no longer than the answer limit by itself: a
       // frozen tab keeps its link up while nothing it is asked comes back.
       const answer = runPageTool(name, args, onProgress, { within: holdMs === Infinity ? undefined : holdMs })

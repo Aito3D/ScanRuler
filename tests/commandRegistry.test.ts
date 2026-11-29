@@ -140,6 +140,32 @@ describe('the command registry', () => {
     }
   })
 
+  it('marks the history behind the changes asked before the mark, not beside them', async () => {
+    registerCoreCommands()
+    const slowBump: Command = {
+      name: 'creep',
+      title: 'Bump slowly',
+      description: '',
+      input: obj({}),
+      run: async () => {
+        await new Promise((r) => setTimeout(r, 20))
+        useStore.setState((s) => ({ nextNumber: s.nextNumber + 1 }))
+        return null
+      },
+    }
+    const off = registerCommands('test', [slowBump])
+    try {
+      const change = runCommand('test.creep')
+      const mark = (await runCommand('history.checkpoint')) as { steps: number }
+      await change
+      // Taken at once, the mark would sit under the change, and a rollback to it undo that change.
+      expect(mark.steps).toBe(1)
+      expect(useHistory.getState().past).toHaveLength(1)
+    } finally {
+      off()
+    }
+  })
+
   it('runs the commands that set or picture the viewport one at a time, other reads beside them', async () => {
     // A stand-in for the one camera: each picture aims it, waits frames,
     // and captures what it points at — the race two pictures at once ran.

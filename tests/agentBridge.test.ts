@@ -141,6 +141,18 @@ describe('the agent bridge', () => {
     expect(useAgentLink.getState().server).toBeNull()
   })
 
+  it('takes no run or list before the server has welcomed it', async () => {
+    const socket = await connect()
+    socket.say({ id: 1, method: 'list' })
+    socket.say({ id: 2, method: 'run', name: 'session.state', input: {} })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(answerTo(socket, 1)).toBeUndefined()
+    expect(answerTo(socket, 2)).toBeUndefined()
+    socket.say({ welcome: {} })
+    socket.say({ id: 3, method: 'list' })
+    expect((await until(() => answerTo(socket, 3), 'the list')).result).toBeTruthy()
+  })
+
   it('runs what the server sends — bytes in, bytes out — and answers errors as codes', async () => {
     const socket = await connect()
     socket.say({ welcome: {} })
