@@ -239,9 +239,13 @@ describe('3MF import', () => {
       '3D/3dmodel.model': model(`<resources><object id="1"><mesh><vertices>${verts}</vertices><triangles>${tris}</triangles></mesh></object></resources><build><item objectid="1"/></build>`),
       'Metadata/Slic3r_PE_model.config': `<config><object id="1">${vols}</object></config>`,
     })
+    // A complexity guard, not a benchmark: checking each of the 80 000 runs
+    // against every triangle is billions of steps, minutes of work; leaving
+    // them out in one pass takes well under a second. The bound sits far
+    // between the two so only the quadratic path trips it.
     const t = performance.now()
     const mesh = parse3MF(file)
-    expect(performance.now() - t).toBeLessThan(1500)
+    expect(performance.now() - t).toBeLessThan(10_000)
     expect(mesh.indices!.length / 3).toBe((n - 2) / 2)
   })
 

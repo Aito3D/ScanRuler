@@ -82,7 +82,9 @@ describe('circleFromPoints', () => {
   it('works on a partial arc', () => {
     const angles = Array.from({ length: 9 }, (_, i) => 0.2 + (i / 8) * 1.1)
     const fit = circleFromPoints(circlePoints([0, 0, 0], [0, 1, 0], 40, angles, 0.005))
-    expect(fit.radius).toBeCloseTo(40, 0)
+    // ±0.005 noise over a 63° arc of nine points leaves the radius about
+    // 0.02 off (seeded, so the same every run): within 0.05, not 0.005.
+    expect(fit.radius).toBeCloseTo(40, 1)
   })
 
   it('refuses fewer than three points', () => {

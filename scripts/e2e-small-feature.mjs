@@ -61,6 +61,9 @@ try {
   const rect = await canvasRect(page)
   // The support card, which would stand over the part in the pictures.
   await page.$$eval('button', (buttons) => buttons.find((b) => b.closest('[class*=support]') && /×|close/i.test(`${b.textContent}${b.title}${b.ariaLabel}`))?.click())
+  // The camera moves at once, but what is held in pixels is resized as the
+  // next frames draw (the stage renders on demand): the sleeps after a camera
+  // change, a hover or a mark size are waits for those frames, not for state.
   const closeUp = async () => {
     await page.evaluate(() => window.__scanruler.scene().fitBox([-30, -30, -30], [30, 30, 5]))
     await sleep(500)
@@ -121,7 +124,7 @@ try {
   await sleep(100)
   await page.mouse.click(onWall[0], onWall[1])
   await page.waitForSelector('[data-test="create-element"]:not([disabled])', { timeout: 30_000 })
-  await sleep(600)
+  await page.waitForFunction(() => window.__scanruler.scene().grips.handles.length > 0, { timeout: 10_000 }).catch(() => {})
   await page.mouse.move(rect.x + 8, rect.y + 8)
   await sleep(400)
   await page.screenshot({ path: shotPath(`${prefix}-1-cylinder-draft.png`) })
@@ -149,6 +152,8 @@ try {
   await page.mouse.down()
   await page.mouse.move(onWall[0], onWall[1] + rect.h * 0.1, { steps: 12 })
   await page.mouse.up()
+  // The fit of the stroke runs in the worker and nothing outside the scene
+  // says when it lands; a generous settle.
   await sleep(1500)
   await page.mouse.move(rect.x + 8, rect.y + 8)
   await sleep(400)
@@ -168,7 +173,7 @@ try {
   check(rimPx === null || rimPx < 3, `and the rims on its ends are thin on the screen, however large the fit: ${rimPx?.toFixed(1)} px`)
 
   await click(page, '[data-test="cancel-draft"]')
-  await sleep(300)
+  await page.waitForSelector('[data-test="create-element"]', { hidden: true, timeout: 10_000 }).catch(() => {})
   await page.evaluate(() => {
     const m = window.__scanruler.measure
     const base = { color: '#ff8800', source: { type: 'picked' }, status: 'done', visible: true }
@@ -182,7 +187,10 @@ try {
       nextId: 904,
     })
   })
-  await sleep(500)
+  await page
+    .waitForFunction(() => [900, 901, 902, 903].every((id) => window.__scanruler.scene().overlays.pickTargets().some((m) => m.userData.elementId === id)), { timeout: 10_000 })
+    .catch(() => {})
+  await sleep(200) // and a frame or two for their size on the screen
 
   // ---- a point and a line, near and far -------------------------------------------------
   await page.screenshot({ path: shotPath(`${prefix}-4-elements-near.png`) })
@@ -247,12 +255,12 @@ try {
   // ---- a click on the point from far off takes it, and its stroke follows the zoom -----
   check((await strokes()) === 0, 'nothing is selected yet')
   await click(page, '[data-test="new-dimension"]')
-  await sleep(300)
+  await page.waitForSelector('[data-test="dim-type"]', { timeout: 10_000 }).catch(() => {})
   const [x, y] = await toClient([320, -210, 0])
   await page.mouse.move(x, y)
   await sleep(200)
   await page.mouse.click(x, y)
-  await sleep(400)
+  await page.waitForFunction(() => window.__scanruler.scene().overlays.selectionGroup.children.length > 0, { timeout: 10_000 }).catch(() => {})
   check((await strokes()) === 1, 'zoomed all the way out, a click on the point takes it into a dimension')
   await page.screenshot({ path: shotPath(`${prefix}-6-point-selected-far.png`) })
   const strokeAt = () => page.evaluate(() => {

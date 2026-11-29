@@ -98,8 +98,10 @@ describe('a command that reads the map against an element', () => {
 
   it('goes straight on when nothing is being measured', async () => {
     useDeviation.setState({ source: 'element', elementStatus: 'idle' })
+    // Waiting would mean sitting out the 30 s wait; the bound only has to
+    // tell an answer from that, so it is wide enough for a busy machine.
     const started = Date.now()
     await runCommand('session.state', {})
-    expect(Date.now() - started).toBeLessThan(2000)
+    expect(Date.now() - started).toBeLessThan(10_000)
   })
 })

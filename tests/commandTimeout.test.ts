@@ -122,9 +122,8 @@ describe('a command that never finishes', () => {
       description: 'Changes the session after its time.',
       input: obj({}),
       // Given up on at 40 ms, it lands at 60 — within the one more 40 ms the
-      // queue waits for it. Inside its time and its grace by margins wider
-      // than a timer tick (about 16 ms on Windows), so the order holds on
-      // every system.
+      // queue waits for it. The clock is faked, so the order holds however
+      // busy the machine running the suite is.
       timeoutMs: 40,
       run: async () => {
         await new Promise((r) => setTimeout(r, 60))
@@ -142,16 +141,21 @@ describe('a command that never finishes', () => {
       },
     }
     const offLate = registerCommands('later', [late, slow])
+    vi.useFakeTimers()
     try {
       const gaveUp = runCommand('later.late').catch((e: CommandError) => e)
       const next = runCommand('later.slow')
+      await vi.advanceTimersByTimeAsync(200)
       expect(((await gaveUp) as CommandError).code).toBe('timeout')
       await next
       const step = useHistory.getState().past.find((p) => p.label === 'Agent: slow')!
       // The late change landed before the next began, not inside its step.
       expect(step.after.measure!.nextDimensionId).toBe(step.before.measure!.nextDimensionId)
       expect(step.after.measure!.nextNumber).toBe(step.before.measure!.nextNumber + 1)
-    } finally { offLate() }
+    } finally {
+      vi.useRealTimers()
+      offLate()
+    }
   })
 
   it('answers a read that never finishes with timeout too', async () => {

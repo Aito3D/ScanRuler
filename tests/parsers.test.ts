@@ -300,10 +300,14 @@ describe('PLY header counts', () => {
   // Three little-endian float vertices of one right triangle.
   const TRI = [0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63,
     0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0]
+  // The refusal comes from the header, before a byte of the body is read or
+  // an array of the claimed size made: well under a millisecond. Without it
+  // the parser walks or allocates a hundred million elements, so the bound
+  // catches that, and is wide enough that a busy CI machine never trips it.
   const timed = (buf: ArrayBuffer, message: RegExp) => {
     const t = performance.now()
     expect(() => parsePLY(buf)).toThrow(message)
-    expect(performance.now() - t).toBeLessThan(500)
+    expect(performance.now() - t).toBeLessThan(2000)
   }
 
   it('refuses a binary element with no properties and a huge count', () => {

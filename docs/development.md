@@ -60,6 +60,23 @@ node scripts/e2e-spline.mjs     # 2D Measure: a spline through fit points, its h
 node scripts/e2e-section.mjs    # a section through a ball, measured on the 2D sheet
 ```
 
+More checks that run against a dev server the same way, and are run by hand
+when their area changes (the header of each says what it needs):
+
+```bash
+node scripts/e2e-peek.mjs              # a hidden element lit while its row is hovered; Export mesh keeps its resolution
+node scripts/e2e-scale.mjs             # Scale part from two fitted balls, then undo (needs ballbar.stl, or STL=)
+node scripts/e2e-section-construct.mjs # a section as a plane in a midplane or offset construction (needs ballbar.stl, or STL=)
+node scripts/e2e-section-dimension.mjs # a section as the plane of a Point – Plane dimension (needs ballbar.stl, or STL=)
+node scripts/e2e-section-shadow.mjs    # a section's shadow on a generated notched block: loops, DXF, extruded to STEP
+node scripts/e2e-section-view.mjs      # the Section key: a cut capped on a closed part, flipped, in split view
+PROJECT=part.scanruler node scripts/e2e-volume.mjs # deviation as volumes, from a saved project with an aligned reference
+node scripts/e2e-agent-flat.mjs        # the 2D sheet worked through the MCP tools alone, on a generated flatbed scan (needs npm --prefix mcp ci)
+node scripts/e2e-agent-hidden.mjs      # an agent's run with the Chrome window minimised, timed against it in front; opens a window for ~6 min
+node scripts/perf-probe.mjs            # times each tap in a phone-sized, CPU-throttled Chrome (APP_URL, THROTTLE, PERF_RUNS)
+node scripts/oss-export.mjs <outDir> [--verify] # not a check of the app: builds the open-source tree and checks nothing private got out
+```
+
 `e2e-step.mjs` builds its own pair rather than shipping one, so the answer is
 known before the app is started: the reference is a STEP cube and the scan is a
 fine mesh of the *same* cube with one face raised 0.2 mm and another sunk
@@ -194,3 +211,7 @@ R2 token; `node scripts/e2e-open-link.mjs` tries both forms against a dev
 server (its header says how). The GitHub Actions workflow
 (`.github/workflows/ci.yml`) still runs tests and a build on every push and
 pull request, so a red suite is visible before Cloudflare ships it.
+Eitri's own suites (orchestrator and pilot, with the upstream app built so
+their browser tests run rather than skip), their license allowlist and a
+24 MiB ceiling on each built file (Cloudflare refuses one over 25 MiB) run in
+`.github/workflows/eitri.yml`, kept apart so `ci.yml` stays as upstream has it.

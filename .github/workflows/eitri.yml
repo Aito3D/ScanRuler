@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Eitri's own gate, kept apart from ci.yml so that file stays identical to
+# upstream. The orchestrator's end-to-end and contract tests drive the built
+# upstream app in headless Chrome, so the app is built first: without dist/
+# they report as skipped and prove nothing. The license steps hold the two
+# Eitri packages to the allowlist license-check.yml holds root and mcp/ to.
+name: Eitri
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eitri-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eitri:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22.x
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mcp/package-lock.json
+            orchestrator/package-lock.json
+            pilot/package-lock.json
+      - name: Upstream app, built for the orchestrator's browser tests
+        run: npm ci && npm --prefix mcp ci && npm run build
+      # Cloudflare refuses any single file over 25 MiB; the CAD kernel's wasm
+      # is the largest today, a little over 21 MB, so a margin is kept.
+      - name: No file in dist/assets over 24 MiB
+        run: |
+          big=$(find dist/assets -type f -size +25165824c)
+          if [ -n "$big" ]; then ls -l $big; echo "::error::files over 24 MiB in dist/assets"; exit 1; fi
+      - name: Orchestrator
+        run: npm --prefix orchestrator ci && (cd orchestrator && npm test && npm run typecheck)
+      - name: Pilot
+        run: npm --prefix pilot ci && (cd pilot && npm test && npx tsc --noEmit -p .)
+      - name: npm license allowlist (orchestrator/)
+        run: >-
+          npx --yes license-checker@25.0.1 --start orchestrator --excludePrivatePackages
+          --onlyAllow "MIT;Apache-2.0;MIT OR Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;Zlib;CC0-1.0;MPL-2.0;Unicode-3.0;Unicode-DFS-2016;Unlicense;CC-BY-4.0;BlueOak-1.0.0"
+          --summary
+      - name: npm license allowlist (pilot/)
+        run: >-
+          npx --yes license-checker@25.0.1 --start pilot --excludePrivatePackages
+          --onlyAllow "MIT;Apache-2.0;MIT OR Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;Zlib;CC0-1.0;MPL-2.0;Unicode-3.0;Unicode-DFS-2016;Unlicense;CC-BY-4.0;BlueOak-1.0.0"
+          --summary

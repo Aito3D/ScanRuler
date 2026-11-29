@@ -94,6 +94,8 @@ const setText = async (sel, value) => {
   await page.keyboard.press('Backspace')
   await el.type(String(value))
   await page.keyboard.press('Enter')
+  // The field commits on Enter and the readout it feeds varies by field, so
+  // there is no one state to wait on here: a short settle.
   await sleep(200)
 }
 
@@ -112,14 +114,16 @@ let fitted = null
 for (const [fx, fy] of [[0.5, 0.5], [0.5, 0.62], [0.5, 0.38], [0.62, 0.5], [0.38, 0.5]]) {
   await click(page, '[data-test="fit-cylinder"]')
   await page.mouse.click(rect.x + rect.w * fx, rect.y + rect.h * fy)
+  // Lets the click start its fit before the wait below reads the button.
   await sleep(350)
   const ready = await page
     .waitForSelector('[data-test="create-element"]:not([disabled])', { timeout: 4_000 })
     .then(() => true)
     .catch(() => false)
   if (ready) {
+    const before = (await rowTexts(page)).length
     await click(page, '[data-test="create-element"]')
-    await sleep(250)
+    await page.waitForFunction((n) => document.querySelectorAll('[data-test="element-row"]').length > n, { timeout: 10_000 }, before)
     await click(page, '[data-test="cancel-draft"]').catch(() => {})
     const rows = await rowTexts(page)
     fitted = rows[rows.length - 1]
@@ -141,9 +145,11 @@ check(!saysMm(fitted), 'and says mm nowhere')
 // ---- a diameter dimension: preview and pin in inches, a nominal held in mm --------
 await click(page, '[data-test="new-dimension"]')
 await page.select('[data-test="dim-type"]', 'size-diameter')
-await sleep(150)
+await page.waitForSelector('[data-test="dim-ref-0"]')
 await selectByLabel(page, '[data-test="dim-ref-0"]', name)
-await sleep(300)
+await page
+  .waitForFunction(() => /\d/.test(document.querySelector('[data-test="dim-preview"]')?.textContent ?? ''), { timeout: 10_000 })
+  .catch(() => {})
 const preview = await text('[data-test="dim-preview"]')
 check(inInches(preview), `the preview reads in inches: "${preview}"`)
 check(Math.abs(figure(preview) - (2 * R) / IN) < 0.002, `at 40 mm ÷ 25.4 (${figure(preview)})`)
@@ -155,7 +161,7 @@ await setText('[data-test="dim-plus"]', 0.002)
 const verdict = await text('.draftbox [data-test="verdict"]')
 check(/nominal 1\.5750 in \+0\.0020 in/.test(verdict ?? ''), `the band reads back in inches: "${verdict}"`)
 await click(page, '[data-test="add-dimension"]')
-await sleep(300)
+await page.waitForSelector('[data-test="dimension-row"]', { timeout: 10_000 }).catch(() => {})
 
 const held = await page.evaluate(async () => {
   const { useStore } = await import('/src/state/store.ts')
@@ -198,7 +204,9 @@ else {
 
 // ---- back on millimetres: the same dimension, as it was ------------------------
 await withSettings(page, () => click(page, '[data-test="units-mm"]'))
-await sleep(300)
+await page
+  .waitForFunction(() => /mm/i.test(document.querySelector('[data-test="dimension-row"]')?.textContent ?? ''), { timeout: 10_000 })
+  .catch(() => {})
 const row = (await texts('[data-test="dimension-row"]'))[0] ?? ''
 console.log('dimension row in mm:', row)
 check(/40\.0\d\d\s*mm/i.test(row) && !saysIn(row), 'in millimetres the row reads 40 mm again')

@@ -2,7 +2,7 @@
 // The kernel worker's requests one at a time, a build or a preview that
 // another of its kind overtook answered as skipped and never played.
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { requestQueue } from '../core/reQueue'
 import type { ReAnswer, ReWorkerRequest } from '../core/reService'
 
@@ -25,7 +25,8 @@ describe('the kernel worker’s queue', () => {
     // Two builds in a row, the first naming a file; a stage between the
     // second and the next build; two previews in a row.
     for (const msg of [build(1, [['a', 'A']]), build(2), { type: 'stage', requestId: 3, stepId: 1, bodyId: 1 } as ReWorkerRequest, preview(4), preview(5), build(6)]) queue.push(msg)
-    await new Promise((r) => setTimeout(r, 50))
+    // Every request answers, skipped or played: wait for the sixth reply.
+    await vi.waitFor(() => expect(replies).toHaveLength(6), { timeout: 5_000 })
     expect(replies.map((r) => [r.requestId, r.type])).toEqual([
       [1, 'skipped'],
       [2, 'scan-ok'],
@@ -43,7 +44,7 @@ describe('the kernel worker’s queue', () => {
     // A request that comes in while one plays waits its turn.
     queue.push(build(7))
     queue.push({ type: 'check', requestId: 8, bodyId: 1, tinyArea: 0 })
-    await new Promise((r) => setTimeout(r, 30))
+    await vi.waitFor(() => expect(replies).toHaveLength(8), { timeout: 5_000 })
     expect(replies.slice(6).map((r) => [r.requestId, r.type])).toEqual([
       [7, 'scan-ok'],
       [8, 'scan-ok'],
