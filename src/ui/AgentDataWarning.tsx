@@ -6,17 +6,20 @@
 // answer "yes" is remembered in this browser.
 
 import { usePrefs } from '../state/prefsStore'
-import { useDismiss } from './useDismiss'
+import { useDismiss, useModal } from './useDismiss'
 
 export function AgentDataWarning() {
   const asking = usePrefs((s) => s.agentDataAsking)
   const answer = usePrefs((s) => s.answerAgentData)
   useDismiss(asking, () => answer(false))
+  const { dialogRef, backdrop } = useModal(asking, () => answer(false))
 
   if (!asking) return null
   return (
-    <div className="modalback" onClick={() => answer(false)}>
+    <div className="modalback" {...backdrop}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal agentdata"
         data-test="agent-data-warning"
         role="dialog"

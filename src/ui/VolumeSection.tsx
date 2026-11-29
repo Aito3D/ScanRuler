@@ -125,6 +125,13 @@ export function VolumeSection({
                     title={`${KIND_NAMES[r.kind]}: ${mm3(r.volume)}, up to ${len.fmt(r.maxDepth, 2)} from the scan, about ${len.fmt(r.thickness, 2)} thick — ${r.thickness < 3 * volume.cell ? 'a layer: a face standing off' : 'a lump: material there or not'}. Click to frame it.`}
                     onPointerEnter={() => setHover(index)}
                     onClick={() => onFrame(r.box.min, r.box.max)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter' && e.key !== ' ') return
+                      e.preventDefault()
+                      onFrame(r.box.min, r.box.max)
+                    }}
                   >
                     <span className="dot" style={{ background: VOLUME_COLORS[r.kind] }} />
                     <span className="name">

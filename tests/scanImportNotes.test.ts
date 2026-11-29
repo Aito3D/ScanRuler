@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { afterEach, describe, expect, it } from 'vitest'
-import { creaseNote, scanFileNote } from '../src/app/scanImport'
+import { creaseNote, creaseStillDue, scanFileNote } from '../src/app/scanImport'
 import type { LoadedScan } from '../src/core/workerClient'
 import { usePrefs } from '../src/state/prefsStore'
 
@@ -23,6 +23,21 @@ describe('creaseNote', () => {
 
   it('counts the split vertices with thousands separators', () => {
     expect(creaseNote({ added: 12345, skipped: null }, auto)).toBe('Edges from 30° on drawn sharp — 12,345 vertices split.')
+  })
+})
+
+describe('creaseStillDue', () => {
+  it('lays a change made during a load onto the scan that load brings', () => {
+    expect(creaseStillDue(true, 3, 4)).toBe(true)
+  })
+
+  it('leaves a scan loaded after the change alone: it read the new setting', () => {
+    expect(creaseStillDue(false, 3, 4)).toBe(false)
+  })
+
+  it('lays the change on when the app was busy with something other than a load', () => {
+    expect(creaseStillDue(false, 3, 3)).toBe(true)
+    expect(creaseStillDue(true, 3, 3)).toBe(true)
   })
 })
 

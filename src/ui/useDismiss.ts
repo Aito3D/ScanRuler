@@ -2,7 +2,7 @@
 // How a dialog or a menu goes away while it is open: Escape, and for a menu
 // a press anywhere outside it, a scroll or the window losing focus.
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from 'react'
 
 export interface DismissOptions {
   /** `take` (the default): Escape closes and goes no further — caught on its
@@ -46,4 +46,32 @@ export function useDismiss(open: boolean, onClose: () => void, options: DismissO
       }
     }
   }, [open, escape, outside])
+}
+
+/** A modal's backdrop and dialog. The backdrop closes only on a click that
+ *  began on it too: a press in a field that ends beside the dialog, as when
+ *  selecting text, is not a click beside it. The dialog itself takes focus
+ *  when it opens, so the keyboard and a screen reader start inside it; not
+ *  its first button, which is the close cross and would take Enter. */
+export function useModal(open: boolean, onClose: () => void) {
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const downOnBack = useRef(false)
+  useEffect(() => {
+    if (open) dialogRef.current?.focus()
+  }, [open])
+  return {
+    dialogRef,
+    backdrop: {
+      onPointerDown: (e: ReactPointerEvent) => {
+        downOnBack.current = e.target === e.currentTarget
+      },
+      onClick: (e: ReactMouseEvent) => {
+        const close = downOnBack.current && e.target === e.currentTarget
+        downOnBack.current = false
+        if (close) closeRef.current()
+      },
+    },
+  }
 }

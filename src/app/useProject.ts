@@ -24,6 +24,7 @@ import {
   collectProject,
   projectHasContent,
   readAs,
+  projectUnsaved,
   sessionIsDirty,
   type SourceFiles,
 } from './project'
@@ -239,7 +240,8 @@ export function useProject({
     sceneRef.current?.frameAll()
     useStore.setState({ busy: false, statusText: 'New project.' })
     recovery.markSaved(capture())
-  }, () => settled || !recovery.dirty || window.confirm('Start a new project? The changes in this one that are not saved are lost.'))
+    // The live probe: recovery.dirty trails a change by the inspect throttle.
+  }, () => settled || !(projectUnsaved() ?? recovery.dirty) || window.confirm('Start a new project? The changes in this one that are not saved are lost.'))
 
   return { saveProject, packProject, openProject, newProject, recovery }
 }

@@ -2,7 +2,7 @@
 // Drag & drop anywhere. Owns the "drop it here" flag so the overlay can be
 // shown without the rest of the app caring about drag state; where the file
 // goes is openAny's call.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { openAnyFile, type OpenHandlers } from './openAny'
 import { bundleFiles, droppedFiles } from './scanFiles'
 
@@ -12,6 +12,9 @@ const DRAG_LAPSE_MS = 1000
 
 export function useDragDrop(handlers: OpenHandlers): boolean {
   const [dragging, setDragging] = useState(false)
+  // The listeners stay put; a drop opens with this render's handlers.
+  const latest = useRef(handlers)
+  latest.current = handlers
   useEffect(() => {
     let depth = 0
     let shown = false
@@ -60,7 +63,7 @@ export function useDragDrop(handlers: OpenHandlers): boolean {
       // the rest with it (see scanFiles).
       void droppedFiles(e.dataTransfer).then((files) => {
         const file = bundleFiles(files)
-        if (file) return openAnyFile(file, handlers)
+        if (file) return openAnyFile(file, latest.current)
       })
     }
     window.addEventListener('dragenter', onDragEnter)

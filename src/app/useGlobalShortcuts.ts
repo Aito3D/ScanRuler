@@ -13,7 +13,7 @@
 // rear-left, 9 rear-right, round the part from 0. They work whatever
 // else is pending — a part is turned to see where the next pick goes, and
 // making the draft first stand down would defeat that.
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { creationMethod, takesSurface } from '../core/elements/construct'
 import { evaluateDimension } from '../core/dimensions'
 import type { FitData } from '../core/types'
@@ -52,18 +52,7 @@ const ARROW_STEPS: Record<string, 1 | -1> = { ArrowDown: 1, ArrowRight: 1, Arrow
  *  `.modalback`. */
 export const dialogOpen = (): boolean => document.querySelector('.modalback') !== null
 
-export function useGlobalShortcuts({
-  stopMarking,
-  abortAlign,
-  stopPicking,
-  cancelDraft,
-  restartDraft,
-  confirmDraft,
-  cancelSection,
-  confirmSection,
-  viewFrom,
-  cycleUnderCursor,
-}: {
+export function useGlobalShortcuts(handlers: {
   /** Close the deviation workspace's local fine fit marking session. */
   stopMarking: () => void
   /** Stop the best fit that is running, wherever it has got to. */
@@ -83,7 +72,20 @@ export function useGlobalShortcuts({
    *  SceneManager.cycleUnderCursor. True when something was stepped to. */
   cycleUnderCursor: (step: 1 | -1) => boolean
 }) {
+  // The listeners stay put; the handlers they call are this render's.
+  const latest = useRef(handlers)
+  latest.current = handlers
   useEffect(() => {
+    const stopMarking = () => latest.current.stopMarking()
+    const abortAlign = () => latest.current.abortAlign()
+    const stopPicking = () => latest.current.stopPicking()
+    const cancelDraft = () => latest.current.cancelDraft()
+    const restartDraft = () => latest.current.restartDraft()
+    const confirmDraft = () => latest.current.confirmDraft()
+    const cancelSection = () => latest.current.cancelSection()
+    const confirmSection = () => latest.current.confirmSection()
+    const viewFrom = (view: StandardView) => latest.current.viewFrom(view)
+    const cycleUnderCursor = (step: 1 | -1) => latest.current.cycleUnderCursor(step)
     // Mirrors the "Add dimension" button: every slot filled and the preview
     // actually producing a value.
     const dimensionReady = () => {

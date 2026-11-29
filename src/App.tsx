@@ -97,7 +97,7 @@ import { createSession, type AppSession } from './app/session'
 import { installCommandHost, type FlatHost, type FlatSheetView, type ProjectHost } from './commands/host'
 import { commandRunning } from './commands/activity'
 import { takePairingLink } from './commands/agentLink'
-import { creaseNote } from './app/scanImport'
+import { creaseNote, creaseStillDue } from './app/scanImport'
 import { useFlatSceneSync, type SheetView } from './app/useFlatSceneSync'
 import { buildFlatCsvFile, drawnSummary, flatExportStem, flatReportInput } from './app/flatReport'
 import { sheetAlignment, sheetElements, sheetFrame, sheetLoupeActive, sheetNotes, sheetPoseOf, sheetScale } from './app/flatSheet'
@@ -228,8 +228,9 @@ function Workbench() {
   // render geometry out again as it now says, and the scene swaps it in
   // under everything measured on it — once the angle has stopped moving, so
   // a slider dragged across does not split the scan at every step. A scan
-  // still loading takes the setting as it stands when the load began, and
-  // is left to it.
+  // still loading takes the setting as it stands when the load began, so a
+  // change made while the app is busy waits for it to finish and is laid on
+  // then, unless the scan now in place was read with it already.
   const creaseMode = useStore((s) => s.creaseMode)
   const creaseAngle = useStore((s) => s.creaseAngle)
   const creaseSettled = useRef(false)
@@ -239,10 +240,14 @@ function Workbench() {
       return
     }
     const crease: CreaseSetting = { mode: creaseMode, angleDeg: creaseAngle }
+    const busyAtChange = useStore.getState().busy
+    const versionAtChange = clientRef.current!.scanVersion
     let stale = false
-    const timer = setTimeout(async () => {
+    let unsubscribe = () => {}
+    const apply = async () => {
       const store = useStore.getState()
-      if (!store.fileName || store.busy || !sceneRef.current?.scanGeometry()) return
+      if (!store.fileName || !sceneRef.current?.scanGeometry()) return
+      if (!creaseStillDue(busyAtChange, versionAtChange, clientRef.current!.scanVersion)) return
       const scanVersion = clientRef.current!.scanVersion
       try {
         const mesh = await clientRef.current!.recrease(crease)
@@ -258,10 +263,19 @@ function Workbench() {
       } catch (e) {
         useStore.getState().setStatus(e instanceof Error ? e.message : String(e))
       }
+    }
+    const timer = setTimeout(() => {
+      if (!useStore.getState().busy) return void apply()
+      unsubscribe = useStore.subscribe((s) => {
+        if (s.busy) return
+        unsubscribe()
+        void apply()
+      })
     }, CREASE_SETTLE_MS)
     return () => {
       stale = true
       clearTimeout(timer)
+      unsubscribe()
     }
   }, [creaseMode, creaseAngle])
 
@@ -1258,12 +1272,6 @@ function Workbench() {
   // from SceneSync so its subscriptions wake that and not this; the ones here
   // are the ones the JSX below still reads itself.
   const elements = useStore((s) => s.elements)
-  const storeSections = useStore((s) => s.sections)
-  const draft = useStore((s) => s.draft)
-  const dimDraft = useStore((s) => s.dimDraft)
-  const alignDraft = useStore((s) => s.alignDraft)
-  const scaleDraft = useStore((s) => s.scaleDraft)
-  const sectionDraft = useStore((s) => s.sectionDraft)
   // Whether a fit draft is collecting its surface by hand — it decides which
   // hint rides above the model.
   const painting = useStore(
@@ -1382,7 +1390,7 @@ function Workbench() {
       flat: {
         openImage: (file) => verbs().flat.openImage(file),
         closeImage: () => verbs().flat.closeImage(),
-        detectEdges: (sensitivity) => verbs().flat.detectEdges(sensitivity),
+        detectEdges: (sensitivity, signal) => verbs().flat.detectEdges(sensitivity, signal),
         edgeIndex: () => verbs().flat.edgeIndex(),
         sheet: () => verbs().flat.sheet(),
         gray: () => verbs().flat.gray(),
@@ -1438,12 +1446,17 @@ function Workbench() {
   // everything else the tool has to say goes to the status strip.
   const fileName = useStore((s) => s.fileName)
   const vertexCountLoaded = useStore((s) => s.vertexCount > 0)
-  const draftMode = draft ? creationMethod(draft.kind, draft.method).mode : null
-  const openSlotHint = openSlotHintOf({ draft, draftMode, sectionDraft, alignDraft, dimDraft, elements, sections: storeSections, scaleDraft })
   const markCount = useMark((s) => s.count)
-  const editingDraft = draft?.editId !== undefined
-  const paintHint = paintHintOf({ draft, painting, markGesture, markStraight, markCount, editingDraft })
-  const stageHint = stageHintOf({ draft, draftMode, openSlotHint, painting, paintHint, editingDraft })
+  // Selected as the sentence itself: a grip or plane drag makes a new draft
+  // on every move, and App should render again only when the words change.
+  const stageHint = useStore((s) => {
+    const { draft, sectionDraft, alignDraft, dimDraft, scaleDraft } = s
+    const draftMode = draft ? creationMethod(draft.kind, draft.method).mode : null
+    const openSlotHint = openSlotHintOf({ draft, draftMode, sectionDraft, alignDraft, dimDraft, elements: s.elements, sections: s.sections, scaleDraft })
+    const editingDraft = draft?.editId !== undefined
+    const paintHint = paintHintOf({ draft, painting, markGesture, markStraight, markCount, editingDraft })
+    return stageHintOf({ draft, draftMode, openSlotHint, painting, paintHint, editingDraft })
+  })
   const markHint = markHintOf({ marking, markGesture, markStraight, markCount, source: useDeviation.getState().source })
 
   // The guided hints: which control is ringing is the control's own business

@@ -45,6 +45,14 @@ export function creaseNote(report: CreaseReport, crease: CreaseSetting): string 
   return `Edges from ${crease.angleDeg}° on drawn sharp — ${report.added.toLocaleString('en-US')} vertices split.`
 }
 
+/** Whether a sharp-edge setting that changed while the app was busy still
+ *  has to be laid onto the scan once it is not: unless a scan was put in
+ *  place since the change by a load that began after it, and so read the
+ *  setting as it now stands. */
+export function creaseStillDue(busyAtChange: boolean, scanVersionAtChange: number, scanVersionNow: number): boolean {
+  return busyAtChange || scanVersionNow === scanVersionAtChange
+}
+
 /** What the scan's file said besides its geometry, for the status line:
  *  the texture it wears or still wants, how a STEP part was cut. Empty for
  *  a plain mesh. */

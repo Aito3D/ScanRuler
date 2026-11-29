@@ -29,7 +29,7 @@ import {
   type SpaceMouseAxisId,
 } from '../viewer/spaceMouse'
 import { VIEW_THEMES, themeById } from '../viewer/viewThemes'
-import { useDismiss } from './useDismiss'
+import { useDismiss, useModal } from './useDismiss'
 import { NumberInput } from './NumberField'
 
 /** The puck's six motions by 3Dconnexion's names, in the order its trainer
@@ -142,17 +142,21 @@ export function SettingsModal() {
   // Escape handling — which would discard the draft behind the dialog — never
   // sees the key. With the agent warning up over it, the key is the warning's.
   useDismiss(open && !agentDataAsking, () => close(false))
+  const { dialogRef, backdrop } = useModal(open, () => close(false))
 
   if (!open) return null
   const scheme = schemeById(navScheme)
   const theme = themeById(viewTheme)
   const map = colormapById(colormap)
   return (
-    <div className="modalback" onClick={() => close(false)}>
+    <div className="modalback" {...backdrop}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal settings"
         data-test="settings-modal"
         role="dialog"
+        aria-modal="true"
         aria-labelledby="settings-title"
         onClick={(e) => e.stopPropagation()}
       >

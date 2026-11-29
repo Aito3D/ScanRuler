@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react'
 import { MESH_UNITS, type MeshUnits } from '../core/meshUnits'
 import { usePrefs } from '../state/prefsStore'
 import { useUnitsPrompt } from '../state/unitsPromptStore'
+import { useModal } from './useDismiss'
 
 export function UnitsModal() {
   const request = useUnitsPrompt((s) => s.request)
@@ -17,6 +18,7 @@ export function UnitsModal() {
   const offered = usePrefs((s) => s.stlUnits)
   const [units, setUnits] = useState<MeshUnits>(offered)
   const [remember, setRemember] = useState(false)
+  const { dialogRef, backdrop } = useModal(!!request, cancel)
 
   // Each question starts from the last answer, and without the switch set:
   // "Don't ask again" is a decision for each file it is put to, not a
@@ -50,11 +52,14 @@ export function UnitsModal() {
 
   if (!request) return null
   return (
-    <div className="modalback" onClick={cancel}>
+    <div className="modalback" {...backdrop}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal units"
         data-test="units-modal"
         role="dialog"
+        aria-modal="true"
         aria-labelledby="units-title"
         onClick={(e) => e.stopPropagation()}
       >
