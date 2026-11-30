@@ -514,6 +514,12 @@ export function applyFlatPart(p: FlatPart): void {
   useFlat.setState(flatPartState(p))
 }
 
+/** The fields of a scan part that commitScan(null) leaves alone. */
+function blankScanSettings(): Partial<ReturnType<typeof useStore.getState>> {
+  const { settings, selectMode, showLabels, showBackfaces, nextId, nextDimensionId } = useStore.getInitialState()
+  return { settings, selectMode, showLabels, showBackfaces, nextId, nextDimensionId }
+}
+
 /** Convert every saved recipe before replacing any live state. Malformed
  *  elements, alignments or plugin sections must fail while the old session is
  *  intact. */
@@ -536,7 +542,9 @@ export function prepareProjectState(m: ProjectManifest, members: ReadonlyMap<str
   const projectName = typeof m.name === 'string' && m.name.trim() !== '' ? m.name.trim() : null
   return () => {
     useStore.setState({ projectName })
-    if (scan) useStore.setState(scan)
+    // Without a scan part, what a scan part holds goes back to the app's own
+    // rather than staying as the last project left it.
+    useStore.setState(scan ?? blankScanSettings())
     useDeviation.setState(deviation)
     useThickness.setState(thickness)
     useFlat.setState(flat)

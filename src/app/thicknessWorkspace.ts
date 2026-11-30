@@ -10,6 +10,7 @@ import { buildThicknessReport } from '../core/thickness/report'
 import type { ThicknessStats } from '../core/thickness/thickness'
 import { usePrefs } from '../state/prefsStore'
 import type { DisplayUnits } from '../core/units'
+import { copyText } from '../ui/ContextMenu'
 
 export function thicknessWorkspace({
   clientRef,
@@ -54,7 +55,7 @@ export function thicknessWorkspace({
 
   const handleCopyThicknessReport = () => {
     const text = reportText(undefined, usePrefs.getState().units)
-    if (text) void navigator.clipboard?.writeText(text)
+    return text ? copyText(text) : Promise.resolve(false)
   }
 
   return { runThickness, reportText, handleCopyThicknessReport }

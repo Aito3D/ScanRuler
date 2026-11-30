@@ -10,6 +10,7 @@ import { useState } from 'react'
 import { CONNECTOR_ASK, CONNECTOR_STEPS, serverTooOld, useAgentLink, WANTS_SERVER } from '../commands/agentLink'
 import { usePrefs } from '../state/prefsStore'
 import { CopyButton } from './CopyButton'
+import { copyText } from './ContextMenu'
 
 export function ConnectorBar() {
   const agentLink = usePrefs((s) => s.agentLink)
@@ -28,7 +29,7 @@ export function ConnectorBar() {
       <div className="connector-ask" data-test="connector-bar-ask">
         <b>Easiest: ask your AI agent.</b> Paste this into its chat:
         <code>{CONNECTOR_ASK}</code>
-        <CopyButton label="Copy" className="ghost" onCopy={() => void navigator.clipboard?.writeText(CONNECTOR_ASK)} />
+        <CopyButton label="Copy" className="ghost" onCopy={() => copyText(CONNECTOR_ASK)} />
       </div>
       <p>
         <b>Or by hand:</b> change the app's ScanRuler setting to the one below, then <b>quit the app completely</b> (not just its window){' '}
@@ -42,7 +43,7 @@ export function ConnectorBar() {
               <b>{step.app}</b> — {step.how}:
             </span>
             <code>{step.text}</code>
-            <CopyButton label="Copy" className="ghost" onCopy={() => void navigator.clipboard?.writeText(step.text)} />
+            <CopyButton label="Copy" className="ghost" onCopy={() => copyText(step.text)} />
           </li>
         ))}
       </ul>

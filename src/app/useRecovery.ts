@@ -39,7 +39,23 @@ function hasDraft() {
     projectSections().some((p) => p.hasDraft?.())
 }
 
-export function useRecovery(capture: () => Snapshot, blocked: () => boolean, open: (file: File) => Promise<void>) {
+/** Opens checkpoint `id` as a project; it leaves storage only once the
+ *  project is open — a failed or declined open keeps it to try again. */
+export async function restoreCheckpoint(
+  db: Pick<RecoveryStorage, 'read' | 'remove'>,
+  id: string,
+  pack: ProjectClient['pack'],
+  open: (file: File) => Promise<boolean>,
+): Promise<boolean> {
+  const { manifest, members } = await db.read(id)
+  const bytes = await pack(manifest, members)
+  if (!(await open(new File([bytes as BlobPart], 'recovered.scanruler')))) return false
+  // The work is this page's now, checkpointed in this page's own slot.
+  await db.remove(id).catch(() => {})
+  return true
+}
+
+export function useRecovery(capture: () => Snapshot, blocked: () => boolean, open: (file: File) => Promise<boolean>) {
   const callbacks = useRef({ capture, blocked, open })
   callbacks.current = { capture, blocked, open }
   const [cache] = useState(() => new ProjectSnapshotCache(() => callbacks.current.capture()))
@@ -179,19 +195,18 @@ export function useRecovery(capture: () => Snapshot, blocked: () => boolean, ope
     const db = storage.current
     void db?.remove(db.id).catch(() => {})
   }
-  const restored = () => { saved.current = null; update({ available: [] }); refresh.current() }
+  const restored = () => { saved.current = null; refresh.current() }
   const restore = async (id: string) => {
     const db = storage.current
     if (!db || callbacks.current.blocked()) return
     update({ working: true })
     let worker: ProjectClient | null = null
     try {
-      const { manifest, members } = await db.read(id)
-      worker = new ProjectClient()
-      const bytes = await worker.pack(manifest, members)
-      await callbacks.current.open(new File([bytes as BlobPart], 'recovered.scanruler'))
-      // The work is this page's now, checkpointed in this page's own slot.
-      await db.remove(id).catch(() => {})
+      const client = worker = new ProjectClient()
+      // Only the restored checkpoint leaves the list: other tabs' stay offered.
+      if (await restoreCheckpoint(db, id, (manifest, members) => client.pack(manifest, members), callbacks.current.open)) {
+        setState((s) => ({ ...s, available: s.available.filter((row) => row.id !== id) }))
+      }
     } catch (error) {
       update({ status: `Recovery failed: ${error instanceof Error ? error.message : String(error)}` })
     } finally { worker?.dispose(); update({ working: false }) }

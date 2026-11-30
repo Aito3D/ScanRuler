@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { openAnyFile, type OpenHandlers } from './openAny'
 import { bundleFiles, droppedFiles } from './scanFiles'
+import { useStore } from '../state/store'
 
 /** How long the overlay outlives the last dragover. A browser sends one at
  *  least every 550 ms while a file is held over the page, moving or not. */
@@ -64,7 +65,7 @@ export function useDragDrop(handlers: OpenHandlers): boolean {
       void droppedFiles(e.dataTransfer).then((files) => {
         const file = bundleFiles(files)
         if (file) return openAnyFile(file, latest.current)
-      })
+      }).catch((e) => useStore.getState().setError(`The dropped files could not be read — ${e instanceof Error ? e.message : String(e)}`))
     }
     window.addEventListener('dragenter', onDragEnter)
     window.addEventListener('dragover', onDragOver)

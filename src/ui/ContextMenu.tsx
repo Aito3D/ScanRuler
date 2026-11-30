@@ -64,7 +64,13 @@ export function useContextMenu(heading: string, items: () => MenuItem[]): { onCo
   return { onContextMenu, menu }
 }
 
-/** Copy `text` to the clipboard, where the browser allows it. */
-export function copyText(text: string): void {
-  void navigator.clipboard?.writeText(text)
+/** Copy `text` to the clipboard; false where the browser refused it (no
+ *  clipboard off a secure origin, permission denied). */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
 }

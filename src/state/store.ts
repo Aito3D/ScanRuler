@@ -28,6 +28,7 @@ import {
   fitsInside,
   isExtendable,
   isExtended,
+  keepAxisSense,
   squareExtension,
   withFitInside,
   withSide,
@@ -67,9 +68,10 @@ import {
 import { transformCut, type SectionCut } from '../core/section/slice'
 import { scaleExtension, scaleFit, scaleFrame, scaleRigid, scaleSource, type ScanScale } from '../core/scanScale'
 import { freshScaleDraft, type ScaleDraft } from './scaleModel'
-import { SCHEMES, schemeById } from '../viewer/navSchemes'
+import { schemeById } from '../viewer/navSchemes'
+import { read as readPref, write as writePref } from './prefsStore'
 import type { Projection } from '../viewer/orthoViewport'
-import { DEFAULT_THEME, themeById } from '../viewer/viewThemes'
+import { themeById } from '../viewer/viewThemes'
 import type { StepStyle } from '../core/exportStep'
 import { creaseAngleOf, type CreaseMode } from '../core/geometry/crease'
 import type { CloudFormat } from '../core/exportPointCloud'
@@ -447,65 +449,6 @@ const CLOUD_FORMAT_KEY = 'scanruler.cloudformat'
 const CREASE_KEY = 'scanruler.crease'
 const CREASE_ANGLE_KEY = 'scanruler.creaseangle'
 
-/** Falls back to the built-in default when storage is unavailable (private
- *  mode, blocked cookies) or holds an id that no longer exists. */
-const storedNavScheme = (): string => {
-  try {
-    return schemeById(localStorage.getItem(NAV_SCHEME_KEY)).id
-  } catch {
-    return SCHEMES[0].id
-  }
-}
-
-const storedProjection = (): Projection => {
-  try {
-    return localStorage.getItem(PROJECTION_KEY) === 'perspective' ? 'perspective' : 'orthographic'
-  } catch {
-    return 'orthographic'
-  }
-}
-
-const storedViewTheme = (): string => {
-  try {
-    return themeById(localStorage.getItem(VIEW_THEME_KEY)).id
-  } catch {
-    return DEFAULT_THEME.id
-  }
-}
-
-const storedStepStyle = (): StepStyle => {
-  try {
-    return localStorage.getItem(STEP_STYLE_KEY) === 'surfaces' ? 'surfaces' : 'solids'
-  } catch {
-    return 'solids'
-  }
-}
-
-const storedCloudFormat = (): CloudFormat => {
-  try {
-    return localStorage.getItem(CLOUD_FORMAT_KEY) === 'xyz' ? 'xyz' : 'ply'
-  } catch {
-    return 'ply'
-  }
-}
-
-const storedCreaseMode = (): CreaseMode => {
-  try {
-    const v = localStorage.getItem(CREASE_KEY)
-    return v === 'auto' || v === 'off' ? v : 'on'
-  } catch {
-    return 'on'
-  }
-}
-
-const storedCreaseAngle = (): number => {
-  try {
-    return creaseAngleOf(localStorage.getItem(CREASE_ANGLE_KEY))
-  } catch {
-    return creaseAngleOf(null)
-  }
-}
-
 /** What belongs to one scan and starts afresh with the next: its elements,
  *  dimensions, alignment and sections, the counters that name them, and the
  *  mesh's size. Element and dimension ids run on across scans. */
@@ -629,13 +572,14 @@ export const useStore = create<AppState>()((set, get) => ({
   wireframe: false,
   scanColors: false,
   showScanColors: true,
-  navScheme: storedNavScheme(),
-  projection: storedProjection(),
-  viewTheme: storedViewTheme(),
-  stepStyle: storedStepStyle(),
-  cloudFormat: storedCloudFormat(),
-  creaseMode: storedCreaseMode(),
-  creaseAngle: storedCreaseAngle(),
+  // Blocked storage, or an id that no longer exists, reads as the default.
+  navScheme: schemeById(readPref(NAV_SCHEME_KEY)).id,
+  projection: readPref(PROJECTION_KEY) === 'perspective' ? 'perspective' : 'orthographic',
+  viewTheme: themeById(readPref(VIEW_THEME_KEY)).id,
+  stepStyle: readPref(STEP_STYLE_KEY) === 'surfaces' ? 'surfaces' : 'solids',
+  cloudFormat: readPref(CLOUD_FORMAT_KEY) === 'xyz' ? 'xyz' : 'ply',
+  creaseMode: ((v) => (v === 'auto' || v === 'off' ? v : 'on'))(readPref(CREASE_KEY)),
+  creaseAngle: creaseAngleOf(readPref(CREASE_ANGLE_KEY)),
   imprintOpen: false,
 
   setStatus: (statusText) => set({ statusText, progress: null }),
@@ -667,10 +611,12 @@ export const useStore = create<AppState>()((set, get) => ({
             ? {
                 ...e,
                 status: 'done' as const,
-                fit: withoutRegion(r),
+                // A re-fit points its axis the way the last one did, so the
+                // extension's start and end stay on the same ends.
+                fit: withoutRegion(keepAxisSense(r, e.measured ?? e.fit)),
                 // An aligned element re-fits onto its measurement; the
                 // re-evaluation pass puts the alignment back on top.
-                measured: e.orient ? withoutRegion(r) : undefined,
+                measured: e.orient ? withoutRegion(keepAxisSense(r, e.measured ?? e.fit)) : undefined,
               }
             : e,
         ),
@@ -1871,60 +1817,32 @@ export const useStore = create<AppState>()((set, get) => ({
   setWireframe: (wireframe) => set({ wireframe }),
   setShowScanColors: (showScanColors) => set({ showScanColors }),
   setNavScheme: (navScheme) => {
-    try {
-      localStorage.setItem(NAV_SCHEME_KEY, navScheme)
-    } catch {
-      // Not being able to remember the choice is no reason to refuse it.
-    }
+    writePref(NAV_SCHEME_KEY, navScheme)
     set({ navScheme })
   },
   setProjection: (projection) => {
-    try {
-      localStorage.setItem(PROJECTION_KEY, projection)
-    } catch {
-      // Not being able to remember the choice is no reason to refuse it.
-    }
+    writePref(PROJECTION_KEY, projection)
     set({ projection })
   },
   setViewTheme: (viewTheme) => {
-    try {
-      localStorage.setItem(VIEW_THEME_KEY, viewTheme)
-    } catch {
-      // Same as above: the stage still changes for this session.
-    }
+    writePref(VIEW_THEME_KEY, viewTheme)
     set({ viewTheme })
   },
   setStepStyle: (stepStyle) => {
-    try {
-      localStorage.setItem(STEP_STYLE_KEY, stepStyle)
-    } catch {
-      // Same as above: the export still goes out in the form that was asked for.
-    }
+    writePref(STEP_STYLE_KEY, stepStyle)
     set({ stepStyle })
   },
   setCloudFormat: (cloudFormat) => {
-    try {
-      localStorage.setItem(CLOUD_FORMAT_KEY, cloudFormat)
-    } catch {
-      // Same as above: the export still goes out in the form that was asked for.
-    }
+    writePref(CLOUD_FORMAT_KEY, cloudFormat)
     set({ cloudFormat })
   },
   setCreaseMode: (creaseMode) => {
-    try {
-      localStorage.setItem(CREASE_KEY, creaseMode)
-    } catch {
-      // Same as above: the scan is still redrawn as asked for this session.
-    }
+    writePref(CREASE_KEY, creaseMode)
     set({ creaseMode })
   },
   setCreaseAngle: (deg) => {
     const creaseAngle = creaseAngleOf(deg)
-    try {
-      localStorage.setItem(CREASE_ANGLE_KEY, String(creaseAngle))
-    } catch {
-      // Same as above: the scan is still redrawn as asked for this session.
-    }
+    writePref(CREASE_ANGLE_KEY, String(creaseAngle))
     set({ creaseAngle })
   },
   openImprint: (imprintOpen) => set({ imprintOpen }),

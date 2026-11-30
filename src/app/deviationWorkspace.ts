@@ -34,6 +34,7 @@ import { runExport, saveBuilt } from './exports'
 import { StaleScan } from '../core/workerClient'
 import { BufferAttribute, BufferGeometry } from 'three'
 import { usePreDeformPreview } from '../state/preDeformPreviewStore'
+import { copyText } from '../ui/ContextMenu'
 
 /** What the status strip says the moment the marking tools come out — the
  *  same tools, and so the same instruction, whichever workspace offered them. */
@@ -645,7 +646,7 @@ export function deviationWorkspace({
 
   const handleCopyReport = () => {
     const text = reportText(undefined, usePrefs.getState().units)
-    if (text) void navigator.clipboard?.writeText(text)
+    return text ? copyText(text) : Promise.resolve(false)
   }
 
   return {

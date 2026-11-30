@@ -265,6 +265,15 @@ describe('an aligned element in the store', () => {
     expect(el.measured?.kind === 'cylinder' && el.measured.axis).toEqual(tilted(0.8))
   })
 
+  it('keeps a re-fit cylinder pointing the way it did', () => {
+    const id = fitted(bore)
+    // The fit finds an axis, not a direction: one that came back reversed is
+    // turned round, so an extension's start and end stay on the same ends.
+    const back = tilted(0.3).map((c) => -c) as typeof bore.axis
+    store().resolveFit(id, asOutput({ ...bore, axis: back }))
+    expect(elementById(id).fit?.kind === 'cylinder' && elementById(id).fit).toMatchObject({ axis: tilted(0.3) })
+  })
+
   it('re-opens on the measurement with the alignment still chosen', () => {
     const ref = fitted(base)
     const id = fitted(bore, ref)

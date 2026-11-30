@@ -109,7 +109,7 @@ export function Panel({
   onDeleteSection: (id: number) => void
   onCancelSection: () => void
   onConfirmSection: () => void
-  onCopy: () => void
+  onCopy: () => Promise<boolean>
   onAutoAlign: () => void
   onAlignSymmetry: () => void
   onStartAlignment: () => void
@@ -209,12 +209,14 @@ export function Panel({
           Model
           <InfoDot title="The scan">
             <p>
-              The part as measured — an <b>STL</b>, <b>PLY</b> or <b>OBJ</b> from your scanner. Drop
-              it anywhere in the window, or use the button.
+              The part as measured — an <b>STL</b>, <b>PLY</b>, <b>OBJ</b>, <b>3MF</b> or <b>GLB</b>
+              from your scanner, or a <b>STEP</b> file. Drop it anywhere in the window, or use the
+              button.
             </p>
             <p>
-              Units are assumed to be millimetres. Nothing is uploaded: the file is read and the
-              whole measurement runs in this browser.
+              An STL is asked what units it is in; a 3MF or GLB says its own, and PLY and OBJ are
+              read as millimetres. Nothing is uploaded: the file is read and the whole measurement
+              runs in this browser.
             </p>
           </InfoDot>
         </div>

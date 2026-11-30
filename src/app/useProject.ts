@@ -125,7 +125,11 @@ export function useProject({
 
   /** Open a project in place of the session — after asking, when there is
    *  work to lose, unless the caller has settled that (`settled`). */
-  const openProject = (file: File, recovered = false, settled = false) => runImport(imports, 'Reading project…', async () => {
+  const openProject = (file: File, recovered = false, settled = false) => {
+    // runImport resolves alike when the open failed or was declined; the
+    // caller recovering a checkpoint must know the work is in this page now.
+    let opened = false
+    return runImport(imports, 'Reading project…', async () => {
     const meshClient = clientRef.current!
     let scan: PreparedScan | null = null
     let nominal: PreparedNominal | null = null
@@ -170,6 +174,7 @@ export function useProject({
       useStore.setState({ appliedAlignment: alignment, ...(manifest.scan ? { fileName: manifest.scan.fileName } : {}) })
       elementScope.current = scope
       applyState()
+      opened = true
       useDeviation.setState((s) => ({ scopeVersion: s.scopeVersion + 1 }))
       // What of the project no section here owns is kept, to be written back.
       const unowned = keepUnownedParts(manifest, members)
@@ -218,7 +223,8 @@ export function useProject({
       if (!committed) image?.bitmap.close()
       await meshClient.discardImport([scan?.id, nominal?.id].filter((id): id is number => id !== undefined))
     }
-  }, () => settled || !sessionIsDirty() || window.confirm('Opening a project replaces the measurements in this session. Continue?'))
+  }, () => settled || !sessionIsDirty() || window.confirm('Opening a project replaces the measurements in this session. Continue?')).then(() => opened)
+  }
 
   /** Start a new project in place of the session: the scan, the reference
    *  and the image closed, every measurement and every workspace's work let
@@ -243,5 +249,7 @@ export function useProject({
     // The live probe: recovery.dirty trails a change by the inspect throttle.
   }, () => settled || !(projectUnsaved() ?? recovery.dirty) || window.confirm('Start a new project? The changes in this one that are not saved are lost.'))
 
-  return { saveProject, packProject, openProject, newProject, recovery }
+  // Whether it opened is recovery's business alone (see useRecovery).
+  const openProjectFile = (file: File, recovered = false, settled = false) => openProject(file, recovered, settled).then(() => {})
+  return { saveProject, packProject, openProject: openProjectFile, newProject, recovery }
 }

@@ -53,6 +53,7 @@ import { schemeById } from './viewer/navSchemes'
 import { sceneTheme } from './viewer/viewThemes'
 import { Viewer } from './ui/Viewer'
 import { Panel } from './ui/Panel'
+import { copyText } from './ui/ContextMenu'
 import { TopBar } from './ui/TopBar'
 import { RecoveryBar } from './ui/RecoveryBar'
 import { AgentDataWarning } from './ui/AgentDataWarning'
@@ -479,9 +480,11 @@ function Workbench() {
   useEffect(() => session.watch(), [session])
 
   // The report and the CSV are written in the units shown.
-  const handleFlatCopyReport = () => {
-    void navigator.clipboard.writeText(buildFlatReport(flatReportInput(usePrefs.getState().units)))
-    useStore.getState().setStatus('2D measurement report copied to the clipboard.')
+  const handleFlatCopyReport = async () => {
+    const ok = await copyText(buildFlatReport(flatReportInput(usePrefs.getState().units)))
+    if (ok) useStore.getState().setStatus('2D measurement report copied to the clipboard.')
+    else useStore.getState().setError('The browser refused to copy the report to the clipboard.')
+    return ok
   }
 
   const handleFlatExportCsv = () => saveBuilt(buildFlatCsvFile(usePrefs.getState().units))
@@ -1412,7 +1415,7 @@ function Workbench() {
     let dropped = false
     void import('./commands/bridge').then(({ startBridge }) => {
       if (!dropped) stop = startBridge({ port: agentPort, token: agentToken })
-    })
+    }).catch((e) => useStore.getState().setError(`The agent connection could not be loaded — ${e instanceof Error ? e.message : String(e)}`))
     return () => {
       dropped = true
       stop?.()
@@ -1430,7 +1433,7 @@ function Workbench() {
       store.sections,
       units,
     )
-    void navigator.clipboard?.writeText(text)
+    return copyText(text)
   }
 
   const handleDelete = (id: number) => {
@@ -1904,11 +1907,11 @@ function Workbench() {
                   ? active.startPane.blurb
                   : onDeviation
                   ? source === 'element'
-                    ? 'Load a scan, fit a plane, cylinder or sphere on it in the 3D Measure workspace, then map how far the surface strays from that ideal. No reference model, no alignment. STL, PLY, OBJ, 3MF, GLB or STEP, in millimetres — everything stays in this browser.'
-                    : 'Load both, then best-fit the scan onto the reference and read the difference off the part. Scan and reference as STL, PLY, OBJ, 3MF or GLB in millimetres or a STEP file straight from CAD — everything stays in this browser.'
+                    ? 'Load a scan, fit a plane, cylinder or sphere on it in the 3D Measure workspace, then map how far the surface strays from that ideal. No reference model, no alignment. STL, PLY, OBJ, 3MF, GLB or STEP (an STL is asked its units) — everything stays in this browser.'
+                    : 'Load both, then best-fit the scan onto the reference and read the difference off the part. Scan and reference as STL, PLY, OBJ, 3MF or GLB (an STL is asked its units) or a STEP file straight from CAD — everything stays in this browser.'
                   : onThickness
-                    ? 'Load a scan and measure how thick its walls are, everywhere at once. No reference model, no alignment. STL, PLY, OBJ, 3MF, GLB or STEP, in millimetres — everything stays in this browser.'
-                      : 'Load a scan, then pick features on it to fit spheres, cylinders and planes and measure between them. STL, PLY, OBJ, 3MF, GLB or STEP, in millimetres — everything stays in this browser.'
+                    ? 'Load a scan and measure how thick its walls are, everywhere at once. No reference model, no alignment. STL, PLY, OBJ, 3MF, GLB or STEP (an STL is asked its units) — everything stays in this browser.'
+                      : 'Load a scan, then pick features on it to fit spheres, cylinders and planes and measure between them. STL, PLY, OBJ, 3MF, GLB or STEP (an STL is asked its units) — everything stays in this browser.'
               }
               slots={startSlots}
               onOpenSample={openSample}

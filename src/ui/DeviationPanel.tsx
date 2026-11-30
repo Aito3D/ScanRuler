@@ -102,7 +102,7 @@ export function DeviationPanel({
   /** Over to the workspace where elements are made, for a panel that has none
    *  to offer yet. */
   onGoToMeasure: () => void
-  onCopy: () => void
+  onCopy: () => Promise<boolean>
   /** Save the scan as an STL in the pose it is currently shown in — here, that
    *  means with the best fit onto the reference baked in. */
   onExportMesh: (format: MeshFormat) => void
@@ -296,8 +296,8 @@ export function DeviationPanel({
           <InfoDot title={onElement ? 'The scan' : 'Scan and reference'}>
             {onElement ? (
               <p>
-                The part as measured — an <b>STL</b>, <b>PLY</b> or <b>OBJ</b> in millimetres. Drop
-                it anywhere in the window. Measuring against an element needs nothing else: the
+                The part as measured — an <b>STL</b>, <b>PLY</b>, <b>OBJ</b>, <b>3MF</b>,{' '}
+                <b>GLB</b> or <b>STEP</b> file. Drop it anywhere in the window. Measuring against an element needs nothing else: the
                 element is measured on this same scan.
               </p>
             ) : (
@@ -307,8 +307,9 @@ export function DeviationPanel({
                   anywhere in the window. Nothing is uploaded.
                 </p>
                 <p>
-                  The scan is an <b>STL</b>, <b>PLY</b> or <b>OBJ</b> in millimetres. The reference
-                  takes those too, and also a <b>STEP</b> file straight from CAD — its exact
+                  The scan is an <b>STL</b>, <b>PLY</b>, <b>OBJ</b>, <b>3MF</b> or <b>GLB</b> (an STL
+                  is asked what units it is in). The reference takes those too, and also a{' '}
+                  <b>STEP</b> file straight from CAD — its exact
                   surfaces are tessellated here, finely enough that the conversion sits well below
                   anything the scan can resolve.
                 </p>

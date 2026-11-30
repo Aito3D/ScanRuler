@@ -50,7 +50,7 @@ export function FlatPanel({
   onExportDxf,
 }: {
   onOpenImage: (file: File) => void
-  onCopy: () => void
+  onCopy: () => Promise<boolean>
   onExportCsv: () => void
   onExportSvg: () => void
   onExportDxf: () => void

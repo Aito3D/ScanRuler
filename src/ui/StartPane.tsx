@@ -13,6 +13,7 @@ import { SCAN_ACCEPT } from '../core/formats'
 import { usePulse } from '../app/useHints'
 import { SAMPLE_DETAIL } from '../app/sampleScan'
 import { bundleFiles, droppedFiles } from '../app/scanFiles'
+import { useStore } from '../state/store'
 import { HiddenFileInput } from './ModelSlot'
 
 export interface StartSlot {
@@ -55,7 +56,7 @@ function Tile({ role, what, name, accept = SCAN_ACCEPT, onOpen }: StartSlot) {
         void droppedFiles(e.dataTransfer).then((files) => {
           const file = bundleFiles(files)
           if (file) onOpen(file)
-        })
+        }).catch((e) => useStore.getState().setError(`The dropped files could not be read — ${e instanceof Error ? e.message : String(e)}`))
       }}
     >
       <HiddenFileInput inputRef={inputRef} accept={accept} onOpen={onOpen} multiple={accept === SCAN_ACCEPT} />

@@ -122,6 +122,14 @@ describe('a project’s name', () => {
     prepareProjectState(blank)()
     expect(useStore.getState().projectName).toBeNull()
   })
+
+  it('puts the scan settings back to the app’s own when it holds no scan', () => {
+    useStore.setState({ settings: { method: 'ransac', sigma: 9 } as never, selectMode: 'paint', showLabels: false, showBackfaces: false, nextId: 42, nextDimensionId: 17 })
+    prepareProjectState(blankManifest('test'))()
+    const s = useStore.getState(), fresh = useStore.getInitialState()
+    expect(s.settings).toEqual(fresh.settings)
+    expect([s.selectMode, s.showLabels, s.showBackfaces, s.nextId, s.nextDimensionId]).toEqual([fresh.selectMode, fresh.showLabels, fresh.showBackfaces, 1, 1])
+  })
 })
 
 describe('a section key', () => {

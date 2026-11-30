@@ -25,7 +25,7 @@ export function ThicknessPanel({
 }: {
   onOpenScan: (file: File) => void
   onMeasure: () => void
-  onCopy: () => void
+  onCopy: () => Promise<boolean>
 }) {
   const scanName = useStore((s) => s.fileName)
   const scanTriangles = useStore((s) => s.triangleCount)
@@ -76,7 +76,8 @@ export function ThicknessPanel({
           Model
           <InfoDot title="The scan">
             <p>
-              The part as scanned — an <b>STL</b>, <b>PLY</b> or <b>OBJ</b> in millimetres.
+              The part as scanned — an <b>STL</b>, <b>PLY</b>, <b>OBJ</b>, <b>3MF</b>, <b>GLB</b>{' '}
+              or <b>STEP</b> file.
               Nothing else is needed here: wall thickness is a property of the part itself, so
               there is no reference model and no alignment step.
             </p>

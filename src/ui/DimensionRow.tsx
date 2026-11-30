@@ -65,7 +65,7 @@ export function DimensionRow({
   onDelete: () => void
 }) {
   const ctx = useContextMenu(name, () => [
-    { label: 'Copy reading', disabled: !value.value || Boolean(value.invalid), onSelect: () => copyText(value.value ?? '') },
+    { label: 'Copy reading', disabled: !value.value || Boolean(value.invalid), onSelect: () => void copyText(value.value ?? '') },
     { label: 'Edit', disabled: editorOpen, onSelect: onEdit },
     { label: visible ? 'Hide in viewport' : 'Show in viewport', onSelect: onToggleVisible },
     { label: 'Delete', danger: true, rule: true, onSelect: onDelete },

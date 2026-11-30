@@ -79,8 +79,8 @@ function ProbeRow({ probe: p, no, rowTestId, format, onRemove }: { probe: Probe;
   const len = useLength()
   const spot = p.point.map((v) => len.fmt(v, 1, { bare: true })).join(', ')
   const ctx = useContextMenu(`Pin ${no}`, () => [
-    { label: 'Copy reading', onSelect: () => copyText(format(p.value)) },
-    { label: 'Copy position', onSelect: () => copyText(spot) },
+    { label: 'Copy reading', onSelect: () => void copyText(format(p.value)) },
+    { label: 'Copy position', onSelect: () => void copyText(spot) },
     { label: 'Remove pin', danger: true, rule: true, onSelect: () => onRemove(p.id) },
   ])
   return (

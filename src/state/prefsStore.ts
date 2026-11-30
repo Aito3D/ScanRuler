@@ -71,7 +71,7 @@ const agentPortOf = (value: unknown): number => {
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : AGENT_PORT_DEFAULT
 }
 
-const read = (key: string): string | null => {
+export const read = (key: string): string | null => {
   try {
     return localStorage.getItem(key)
   } catch {
@@ -80,7 +80,7 @@ const read = (key: string): string | null => {
   }
 }
 
-const write = (key: string, value: string): void => {
+export const write = (key: string, value: string): void => {
   try {
     localStorage.setItem(key, value)
   } catch {
