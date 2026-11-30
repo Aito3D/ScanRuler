@@ -391,6 +391,26 @@ describe('a round on a feature of several solids', () => {
     expect(useReverse.getState().features.some((f) => f.name.startsWith('Big'))).toBe(false)
   })
 
+  it('all or none when one is refused part-way as it is added: those added before it go', async () => {
+    await blocks()
+    const had = useReverse.getState().features.map((f) => f.id)
+    const commit = useReverse.getState().commitFeature
+    let n = 0
+    useReverse.setState({
+      commitFeature: () => {
+        if (++n === 2) throw new Error('refused')
+        return commit()
+      },
+    })
+    try {
+      await expect(run('reverse.feature.add', { feature: { kind: 'fillet', name: 'Half', body: 'Tools', edges: [near], radius: 1 } })).rejects.toThrow()
+    } finally {
+      useReverse.setState({ commitFeature: commit })
+    }
+    expect(n).toBe(2)
+    expect(useReverse.getState().features.map((f) => f.id)).toEqual(had)
+  })
+
   it('edges by index: a name refused as before, naming the solids; faces by index in a query refused', async () => {
     await blocks()
     const e = await refused('reverse.feature.add', { feature: { kind: 'fillet', body: 'Tools', edges: [0], radius: 1 } })

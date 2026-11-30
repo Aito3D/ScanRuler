@@ -205,6 +205,52 @@ describe('a tube traced', () => {
     expect(c.warnings.join(' ')).toMatch(/size goes 16 → 16.8/)
   })
 
+  it('reads a U-bend’s two corners, its ends close together', async () => {
+    const route: SweepRoute = {
+      points: [
+        [0, 0, 0],
+        [0, 0, 60],
+        [30, 0, 60],
+        [30, 0, 0],
+      ],
+      bendRadius: 10,
+    }
+    const t = await traceTube(cutterOf(tubeMesh(framesAlong(route), () => 6)), { start: [0, 0, 0.5], dir: [0, 0, 1] })
+    expect(t.route!.points).toHaveLength(4)
+    expect(dist(t.route!.points[1], route.points[1])).toBeLessThan(0.15)
+    expect(dist(t.route!.points[2], route.points[2])).toBeLessThan(0.15)
+    expect(Math.abs(t.route!.radii![0]! - 10)).toBeLessThan(0.3)
+  })
+
+  it('stops a ring once round, back at the start', async () => {
+    // A torus: centreline radius 40 in XY, tube radius 4, welded all round.
+    const [R, r, around, steps] = [40, 4, 48, 360]
+    const positions: number[] = []
+    const indices: number[] = []
+    for (let i = 0; i < steps; i++) {
+      const t = (2 * Math.PI * i) / steps
+      const out: Vec3 = [Math.cos(t), Math.sin(t), 0]
+      for (let k = 0; k < around; k++) {
+        const a = (2 * Math.PI * k) / around
+        positions.push(...addScaled(addScaled([R * out[0], R * out[1], 0], out, r * Math.cos(a)), [0, 0, 1], r * Math.sin(a)))
+      }
+    }
+    for (let i = 0; i < steps; i++) {
+      const j = (i + 1) % steps
+      for (let k = 0; k < around; k++) {
+        const [a, b] = [i * around + k, i * around + ((k + 1) % around)]
+        const [c, d] = [j * around + k, j * around + ((k + 1) % around)]
+        indices.push(a, d, b, a, c, d)
+      }
+    }
+    const t = await traceTube(cutterOf({ positions: new Float32Array(positions), indices: new Uint32Array(indices) }), { start: [R, 0, 0], dir: [0, 1, 0], both: true })
+    expect(t.stops.map((x) => x.kind)).toEqual(['closed'])
+    expect(t.stops[0].says).toMatch(/closes on itself/)
+    // Once round, near 2πR, not on to maxLengthMm.
+    expect(t.stations[t.stations.length - 1].s).toBeGreaterThan(2 * Math.PI * R * 0.9)
+    expect(t.stations[t.stations.length - 1].s).toBeLessThan(2 * Math.PI * R)
+  })
+
   it('says it when start is not in a tube, or the wall is open', async () => {
     const straight = framesAlong({ points: [[0, 0, 0], [0, 0, 80]], bendRadius: 1 })
     const mesh = tubeMesh(straight, () => 8)

@@ -249,3 +249,49 @@ describe('a hole drilled into a flat face', () => {
     builder.dispose()
   })
 })
+
+describe('a mirror or a pattern that fails on the way', () => {
+  it('lets go of the mirrored copy and of the copies it made', async () => {
+    const kernel = await ReKernel.load()
+    const builder = new Builder(kernel)
+    const released = new Set<unknown>()
+    const made: unknown[] = []
+    const { release, mirrorTracked, pattern, faces } = kernel
+    kernel.release = (...shapes) => {
+      for (const s of shapes) released.add(s)
+      release.call(kernel, ...shapes)
+    }
+    kernel.mirrorTracked = (...args) => {
+      const t = mirrorTracked.apply(kernel, args)
+      made.push(t.shape)
+      return t
+    }
+    kernel.pattern = (...args) => {
+      const s = pattern.apply(kernel, args)
+      made.push(s)
+      return s
+    }
+    kernel.fuseTracked = () => {
+      throw new Error('fuse failed')
+    }
+    kernel.faces = (shape) => {
+      if (made.includes(shape)) throw new Error('faces failed')
+      return faces.call(kernel, shape)
+    }
+    try {
+      const s = rectangleSketch(1, 4, 2)
+      const mirror: Feature = { id: 3, kind: 'mirror', name: 'Mirror 1', body: 2, plane: { kind: 'world', axis: 'x', offset: 10 }, join: true, visible: true }
+      const row: Feature = { id: 3, kind: 'pattern', name: 'Pattern 1', body: 2, mode: 'linear', axis: { kind: 'world', axis: 'x' }, count: 3, step: 10, visible: true }
+      for (const f of [mirror, row]) {
+        made.length = 0
+        const out = await build(builder, [s, extrudeAll(2, s, 0, 1), f])
+        expect(out.results.find((r) => r.id === 3)?.status).toBe('failed')
+        expect(made).toHaveLength(1)
+        expect(released.has(made[0])).toBe(true)
+      }
+    } finally {
+      for (const m of ['release', 'fuseTracked', 'mirrorTracked', 'pattern', 'faces'] as const) delete (kernel as Partial<ReKernel>)[m]
+      builder.dispose()
+    }
+  })
+})

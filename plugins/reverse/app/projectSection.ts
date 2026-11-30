@@ -12,11 +12,12 @@
 
 import { strFromU8, strToU8 } from 'fflate'
 import type { CollectContext, ProjectSection, RestoreContext } from '../../../src/app/projectSections'
-import { array, entries, fields, indices, invalid, object, vector } from '../../../src/core/project/validation'
+import { array, entries, fields, indices, invalid, NEWER_PROJECT, object, vector } from '../../../src/core/project/validation'
 import { fullTurn, type FaceRef, type Feature, type MoveFaceFeature } from '../core/features'
 import { validateFolders, type BodyFolder } from '../core/bodyFolders'
 import { evaluateParameters, type Parameter } from '../core/parameters'
 import { useReverse, type BodyStyles } from '../state/reStore'
+import { KIND_LABELS } from '../state/reFeatureHelpers'
 
 /** A feature as the file holds it: a surface's region — a typed array in
  *  the store — as a plain list, the way an element's marked surface
@@ -95,6 +96,9 @@ export const STEP_MEMBER = 'reverse-steps.json'
  *  handed in to as well. Throws on what would not load. */
 export function validateFeatureJson(e: Record<string, unknown>): void {
   fields(e, 'kind name', 'string', 'feature')
+  // A kind this build has none of is a newer build's, refused whole as the
+  // app's own parts refuse one (validation.ts known); a coil is a revolve.
+  if (e.kind === 'coil' || !Object.hasOwn(KIND_LABELS, e.kind as string)) throw new Error(`${NEWER_PROJECT} It has the feature kind "${e.kind as string}", which this version does not know.`)
   if (e.kind === 'sketch') {
     const sketch = object(e.sketch, 'feature.sketch')
     entries(sketch.entities, 'sketch.entities')

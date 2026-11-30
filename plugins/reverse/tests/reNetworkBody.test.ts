@@ -63,6 +63,24 @@ describe('patch network body', () => {
     expect(check.bodies[0].sheet).toBe(true)
   })
 
+  it('takes no edge the kernel draws nothing for (a pole, an apex) for one left open', async () => {
+    const { k, b } = await builderOnSphere()
+    const edges = k.edges
+    // A degenerate edge with one face, its middle on the shared curves.
+    k.edges = (shape, deflection) => {
+      const out = edges.call(k, shape, deflection)
+      return out.length === 0 ? out : [...out, { ...out[0], faceHashes: out[0].faceHashes.slice(0, 1), mid: onSphere(0.5, 0.5), polyline: new Float32Array(0) }]
+    }
+    try {
+      const out = await build(b, [gridNetwork(1, 2, 2, onSphere, 1)])
+      const r = out.results.find((x) => x.id === 1)!
+      expect(r.message).toBeUndefined()
+      expect(r.status).toBe('ok')
+    } finally {
+      delete (k as Partial<ReKernel>).edges
+    }
+  })
+
   it('sews a network closed round a sphere into one valid solid', async () => {
     const { k, b } = await builderOnSphere()
     // A cube's corners on the sphere, its twelve edges the curves, a seed

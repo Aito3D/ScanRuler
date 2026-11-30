@@ -3,7 +3,7 @@
 // project reads back as, and what a hostile file cannot make of the store.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { snapshotKey } from '../../../src/app/projectSnapshot'
-import { collectReversePart, reverseSection } from '../app/projectSection'
+import { collectReversePart, reverseSection, validateFeatureJson } from '../app/projectSection'
 import { stepFilesFor } from '../app/reSession'
 import { useReverse } from '../state/reStore'
 
@@ -69,5 +69,14 @@ describe('a Reverse project file with hostile counters', () => {
 
   it('refuses a name counter that is not a whole number', () => {
     expect(() => load(part(8, { nextOfKind: { extrude: 0.5 } }))).toThrow()
+  })
+})
+
+describe('a Reverse project file with a feature kind this build has none of', () => {
+  it('is refused as a newer project, naming the kind', () => {
+    expect(() => validateFeatureJson({ kind: 'gusset', name: 'Rib 1' })).toThrow(/newer version of ScanRuler.*feature kind "gusset"/)
+    expect(() => validateFeatureJson({ kind: 'coil', name: 'Coil 1' })).toThrow(/feature kind "coil"/)
+    expect(() => validateFeatureJson({ kind: 'toString', name: 'x' })).toThrow(/feature kind "toString"/)
+    expect(() => validateFeatureJson({ kind: 'mirror', name: 'Mirror 1' })).not.toThrow()
   })
 })

@@ -489,7 +489,7 @@ export class Builder {
       if (kept.length === 0) throw new Error(`None of the ${faces.length} faces the tools cut lies on the scan within ${step.tolerance} mm — widen the tolerance, or add the surfaces the part still lacks.`)
       sewn = k.sewFaces(kept, step.tolerance)
       const closed = k.isClosedSolid(sewn)
-      const openEdges = closed ? [] : k.edges(sewn, meshDeflection(diagonalOf(this.kernel, sewn))).filter((e) => e.faceHashes.length < 2).map((e) => e.polyline)
+      const openEdges = closed ? [] : k.edges(sewn, meshDeflection(diagonalOf(this.kernel, sewn))).filter((e) => e.faceHashes.length < 2 && e.polyline.length > 0).map((e) => e.polyline)
       return { shape: sewn, report: { faces: faces.length, kept: kept.length, closed, openEdges }, surface: !closed }
     } catch (e) {
       if (sewn !== null) k.release(sewn)
@@ -2376,8 +2376,12 @@ export class Builder {
         } else plane = step.plane
         const mirrored = k.mirrorTracked(body.shape, plane.origin, plane.normal)
         if (!step.join) return mirrored
-        const joined = k.fuseTracked(body.shape, mirrored.shape)
-        k.release(mirrored.shape)
+        let joined: Tracked
+        try {
+          joined = k.fuseTracked(body.shape, mirrored.shape)
+        } finally {
+          k.release(mirrored.shape)
+        }
         // The mirrored half's faces are the mirror's own; the history of
         // the fuse speaks of them by the mirrored shape's hashes, which
         // the mirror's history maps back to the source's.
@@ -2490,7 +2494,12 @@ export class Builder {
         // Each copy's faces traced to the faces they copy, which the
         // kernel tracks no history for: a copy face keeps the maker of its
         // original and is marked with its number (patternCopies.ts).
-        return { shape, ...traceCopies(k.faces(body.shape), k.faces(shape), copyMotions(step), diagonalOf(k, shape)) }
+        try {
+          return { shape, ...traceCopies(k.faces(body.shape), k.faces(shape), copyMotions(step), diagonalOf(k, shape)) }
+        } catch (e) {
+          k.release(shape)
+          throw e
+        }
       }
       case 'split': {
         if (body.surface) return this.splitSheet(step, body)

@@ -33,7 +33,7 @@ export interface TubeStation {
   size: number
 }
 
-export type TubeStopKind = 'length' | 'lost' | 'open' | 'size' | 'centre'
+export type TubeStopKind = 'length' | 'lost' | 'open' | 'size' | 'centre' | 'closed'
 
 export interface TubeStop {
   kind: TubeStopKind
@@ -69,6 +69,13 @@ const SIZE_STEP = 0.04
 /** A centre off where it was expected by more than this share of the size is
  *  a stop: the loop is another's, or the tube ended in a joint. */
 const CENTRE_JUMP = 0.3
+/** A centre back within CENTRE_JUMP of the first, after more than this many
+ *  sizes of travel, closes the loop: a ring, the march stops there. */
+const CLOSE_TRAVEL = 4
+/** At most this many centres go into a chain's fit, every so many of a longer
+ *  run: its cost goes with their count, its answer hardly. */
+const FIT_CENTRES = 200
+
 /** How many stations the running size is the median of. */
 const RUNNING = 8
 /** How many stations the next plane is reckoned from. */
@@ -398,6 +405,13 @@ function fitChain(centres: readonly Vec3[], points0: readonly Vec3[], radii0: re
   return { ...unpack(x), cost }
 }
 
+/** Every so many of the centres, the last kept, at most FIT_CENTRES. */
+function thinned(centres: readonly Vec3[]): readonly Vec3[] {
+  if (centres.length <= FIT_CENTRES) return centres
+  const every = Math.ceil(centres.length / FIT_CENTRES)
+  return centres.filter((_, i) => i % every === 0 || i === centres.length - 1)
+}
+
 /** Where a chain's ends lie: the first and last centres, on the straights. */
 function endsOn(centres: readonly Vec3[], points: Vec3[], radii: readonly number[]): Vec3[] {
   const chain = chainOf(points, radii)
@@ -436,7 +450,10 @@ function missOf(centres: readonly Vec3[], chain: Chain): { rms: number; max: num
  *  meet, with the radius that brings the arc to the centre nearest the corner. */
 function seedCorners(centres: readonly Vec3[], size: number): { points: Vec3[]; radii: number[] } {
   const n = centres.length
-  const spacing = len(sub(centres[n - 1], centres[0])) / (n - 1)
+  // Along the centres, not straight across: a U-bend's ends lie close.
+  let along = 0
+  for (let i = 1; i < n; i++) along += len(sub(centres[i], centres[i - 1]))
+  const spacing = along / (n - 1)
   const span = Math.max(2, Math.round((BEND_SPAN * size) / Math.max(spacing, 1e-6)))
   const chord = (a: number, b: number) => normalize(sub(centres[Math.min(b, n - 1)], centres[Math.max(a, 0)]))
   const bending = centres.map((_, i) => {
@@ -481,7 +498,7 @@ function seedCorners(centres: readonly Vec3[], size: number): { points: Vec3[]; 
 function growChain(centres: readonly Vec3[], tolerance: number, size: number): { points: Vec3[]; radii: number[] } {
   const floor = size / 2
   const settle = (p: readonly Vec3[], r: readonly number[]) => {
-    const fit = fitChain(centres, p, r, floor)
+    const fit = fitChain(thinned(centres), p, r, floor)
     return { points: endsOn(centres, fit.points, fit.radii), radii: fit.radii }
   }
   const seeded = seedCorners(centres, size)
@@ -563,13 +580,17 @@ export async function traceTube(cut: TubeCutter, input: { start: Vec3; dir: Vec3
         warnings.push(`The size goes ${r1(running)} → ${r1(found.size)} mm ${place}: a step in the tube (a cuff, a sleeve, a weld) the trace went through. One profile will not fit both sides.`)
         lastStep = s
       }
+      const travel = last.s + len(sub(found.at, last.at))
+      // units-ok: the agent's answer, in the part's millimetres
+      if (travel > CLOSE_TRAVEL * running && len(sub(found.at, station0.at)) < CENTRE_JUMP * running) return { stations, stop: { kind: 'closed', s: travel, at: found.at, says: `The tube closes on itself ${r1(travel)} mm along, back at the start: a ring. The trace stops there.` } }
       dir = normalize(sub(found.at, last.at)) ?? ahead.dir
       stations.push({ s: last.s + len(sub(found.at, last.at)), at: found.at, dir: ahead.dir, major: found.major, minor: found.minor, majorDir: found.majorDir, size: found.size })
     }
   }
 
   const on = await march(way)
-  const back = input.both ? await march(scale(way, -1)) : null
+  // A ring followed all round has no other way to go.
+  const back = input.both && on.stop.kind !== 'closed' ? await march(scale(way, -1)) : null
   // Run the whole of it one way: from the far end of the way back.
   const stations = back ? [...back.stations.slice(1).reverse().map((x) => ({ ...x, dir: scale(x.dir, -1) })), ...on.stations] : on.stations
   const stops = back ? [back.stop, on.stop] : [on.stop]
@@ -595,7 +616,7 @@ export async function traceTube(cut: TubeCutter, input: { start: Vec3; dir: Vec3
       stations[i] = { ...stations[i], at: found.at, dir: there.dir, major: found.major, minor: found.minor, majorDir: found.majorDir, size: found.size }
     }
     const fit = fitChain(
-      stations.map((x) => x.at),
+      thinned(stations.map((x) => x.at)),
       points,
       radii,
       size / 2,

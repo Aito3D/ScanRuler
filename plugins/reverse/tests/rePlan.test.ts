@@ -188,6 +188,11 @@ describe('the session plan', () => {
     expect(usePlan.getState().plan?.regions.map((r) => r.name)).toEqual(['Body', 'Tab', 'Gasket lip', 'Bore'])
     expect(usePlan.getState().removed[0].name).toBe('Too big')
     expect(() => planSection.prepare({ plan: { archetype: 'blob' } }, { manifest: {} as never, members: new Map() })).toThrow(/Malformed project: plan.archetype/)
+    // What plan.set refuses, the file is refused for too.
+    const twice = { ...saved, plan: { ...saved.plan, regions: [...saved.plan.regions, { name: ' body ' }] } }
+    expect(() => planSection.prepare(twice, { manifest: {} as never, members: new Map() })).toThrow(/Malformed project: plan.regions \(Two regions are named “body”/)
+    const insideOut = { ...saved, plan: { ...saved.plan, regions: [{ name: 'Box', at: { min: [1, 0, 0], max: [0, 1, 1] } }] } }
+    expect(() => planSection.prepare(insideOut, { manifest: {} as never, members: new Map() })).toThrow(/min lies past its max/)
 
     await run('scan.open', { bytes: stlBytes(boxMesh(30, 30)), name: 'another-part.stl', discard: true })
     expect(usePlan.getState().plan).toBeNull()

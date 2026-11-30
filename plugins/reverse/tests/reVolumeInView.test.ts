@@ -11,6 +11,8 @@ import { run, startHeadless, stlBytes, type Headless } from '../../../tests/comm
 import { createReverseSession, installCompareInDeviation, installReverseSession, type ReverseSession } from '../app/reSession'
 import { ReClient } from '../core/reClient'
 import { localKernel } from './reLocal'
+import { measureVolume } from '../app/reVolumeCompare'
+import { useReverse } from '../state/reStore'
 import plugin from '../plugin'
 import { resetReverse } from './reReset'
 
@@ -64,5 +66,27 @@ describe('the volume compare kept in view', () => {
     await run('reverse.feature.update', { feature: 'Block', set: { extent: { kind: 'distance', from: 0, to: 40 } } })
     const owed = (await run<{ volume: string }>('reverse.body.compare')).volume
     expect(owed).toBe(`volume not compared since step 2, Block (excess ${v.totals.excess.volume} / missing ${v.totals.missing.volume} mm³ then) — reverse.body.volume_compare`)
+  })
+
+  it('keeps the part as it stood when the compare began, not as a change during it left it', async () => {
+    await run('reverse.feature.add', { feature: { kind: 'sketch', name: 'Plate', plane: { kind: 'world', axis: 'z', offset: -20 }, sketch: { shapes: [{ kind: 'rectangle', id: 1, center: [0, 0], size: [40, 40], fixed: true }] } } })
+    await run('reverse.feature.add', { feature: { kind: 'extrude', name: 'Block', sketchId: 'Plate', regions: 'all', extent: { kind: 'distance', from: 0, to: 30 }, op: 'new' } })
+    const kernel = session.client()!
+    const meshes = kernel.referenceMeshes
+    // The block made taller while the bodies are meshed.
+    kernel.referenceMeshes = async (...args) => {
+      const out = await meshes.apply(kernel, args)
+      await run('reverse.feature.update', { feature: 'Block', set: { extent: { kind: 'distance', from: 0, to: 40 } } })
+      await run('reverse.feature.add', { feature: { kind: 'sketch', name: 'Later', plane: { kind: 'world', axis: 'z', offset: 30 }, sketch: { shapes: [{ kind: 'rectangle', id: 1, center: [0, 0], size: [4, 4], fixed: true }] } } })
+      return out
+    }
+    try {
+      const block = useReverse.getState().bodies[0]
+      await measureVolume(session, [{ id: block.id, name: block.name }], { tolerance: 0.3, cell: 1 })
+    } finally {
+      delete (kernel as Partial<ReClient>).referenceMeshes
+    }
+    const owed = (await run<{ volume: string }>('reverse.body.compare')).volume
+    expect(owed).toMatch(/^volume not compared since step 2, Block /)
   })
 })

@@ -123,6 +123,7 @@ const detailIn = enumOf(['none', 'brief'], 'none: id, status, line, the curves�
 /** The scan prepared for paths along it, as the viewport holds it — the
  *  frame the bodies are built in — kept while the scan is the same. */
 let paths: { key: unknown[]; paths: ScanPaths } | null = null
+let stopWatching: (() => void) | null = null
 
 function scanPaths(s: ReverseSession): ScanPaths {
   const st = useStore.getState()
@@ -135,6 +136,11 @@ function scanPaths(s: ReverseSession): ScanPaths {
   const indices = scene.scanIndices()
   if (!indices) throw new CommandError('unavailable', 'The viewport holds no triangles of the scan to draw a patch network on.')
   paths = { key, paths: new ScanPaths(Float32Array.from(positions), indices) }
+  // Let go with its scan: closed or another opened, the copy is held for
+  // nothing. One watcher for the module's life.
+  stopWatching ??= useStore.subscribe((now) => {
+    if (paths && (now.fileName !== paths.key[0] || now.triangleCount !== paths.key[1])) paths = null
+  })
   return paths.paths
 }
 
@@ -673,7 +679,9 @@ export const networkEdit: Command<EditIn> = {
       pl.d = 'node' in m ? moveNode(pl.d, m.node, to) : moveGrip(pl.d, m.curve, m.grip, to)
     }
     // remove: grips last to first along each curve, then curves, then nodes.
-    for (const g of [...(remove?.grips ?? [])].sort((a, b) => a.curve - b.curve || b.index - a.index)) pl.d = removeGrip(pl.d, g.curve, g.index)
+    // One grip named twice is removed once, not with the next one after it.
+    const once = [...new Map((remove?.grips ?? []).map((g) => [`${g.curve}:${g.index}`, g])).values()]
+    for (const g of once.sort((a, b) => a.curve - b.curve || b.index - a.index)) pl.d = removeGrip(pl.d, g.curve, g.index)
     for (const id of remove?.curves ?? []) pl.d = removeCurve(pl.d, id)
     for (const id of remove?.nodes ?? []) pl.d = removeNode(pl.d, id)
     // grips: each on the run of its curve nearest the point.

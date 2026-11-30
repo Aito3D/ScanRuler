@@ -17,7 +17,7 @@ import { trimAt } from '../core/trim'
 import { withoutTarget } from '../state/reFeatureHelpers'
 import { useReverse } from '../state/reStore'
 import { barOut, bodiesChanged, bodyRows, type Detail, detailIn, elementAnswer, failures, featureAnswer, noneAnswer, openOut } from './reCommandAnswers'
-import { allFeatures, bodyAt, bodyNamed, change, changesSoFar, featureNamed, gathered, type Json, planeOf, re, ready, type Ref, session, sketchNamed, solidsNamed, scoped, topologyOf, unwrapped, type Where, whereIndices, withStaged } from './reCommandCore'
+import { allFeatures, bodyAt, bodyNamed, change, changesSoFar, featureNamed, gathered, type Json, planeOf, re, picksElsewhere, ready, type Ref, session, sketchNamed, solidsNamed, scoped, topologyOf, unwrapped, type Where, whereIndices, withStaged } from './reCommandCore'
 import { isWhere } from '../core/where'
 import { addFeature, addInsetTwin, updateFeature } from './reFeatureInput'
 import { asksFit, FIT, type FitReading, markFitted, refitInput, resolveFits, unmarkFitted } from './reFit'
@@ -273,7 +273,17 @@ async function addOnSolids(asked: Json, of: NonNullable<ReturnType<typeof solids
       throw e
     }
   }
-  const ids = await change((s) => inputs.map((input) => addFeature(scoped(s, picked), input).id))
+  const ids = await change((s) => {
+    const added: number[] = []
+    try {
+      for (const input of inputs) added.push(addFeature(scoped(s, picked), input).id)
+    } catch (e) {
+      // One refused: those added before it go too — none was added.
+      for (const id of added.reverse()) re().removeFeature(id)
+      throw e
+    }
+    return added
+  })
   const failing = ids.flatMap((id, k) => (re().results[id]?.status === 'failed' ? [`${names[k]} on ${hit[k].solid.name} (${hit[k].solid.id}): ${firstSentence(re().results[id]?.message ?? 'it did not build')}`] : []))
   if (failing.length > 0) {
     await change(() => [...ids].reverse().forEach((id) => re().removeFeature(id)))
@@ -676,7 +686,16 @@ async function editOne(ref: Ref, set: Json): Promise<Edited> {
   // A feature further up re-pointed at other bodies: they are named as
   // they stood when it was built — one a later feature took in is there
   // to name — so the bar goes just past it for the edit, as below it.
-  const rolled = below || (BODY_FIELDS.some((k) => rest[k] !== undefined && rest[k] !== null) && re().features.indexOf(f) < re().features.length - 1)
+  // So too one picking by index on another body: withStaged stages its own.
+  // A body gone at the end (a later feature took it in) may stand at the feature: roll and let the edit find it.
+  const madeBefore = (body: unknown) => {
+    try {
+      return allFeatures().findIndex((x) => x.id === bodyMaker(bodyNamed(body as Ref).id)) < allFeatures().indexOf(f)
+    } catch {
+      return true
+    }
+  }
+  const rolled = below || ((BODY_FIELDS.some((k) => rest[k] !== undefined && rest[k] !== null) || picksElsewhere(rest, 'body' in f && typeof f.body === 'number' ? f.body : null, madeBefore)) && re().features.indexOf(f) < re().features.length - 1)
   if (rest.target !== undefined && !TARGETED.includes(f.kind)) invalid(`set.target: a ${f.kind} has none — an extrude, a revolve, a loft, a sweep or a thicken joins or cuts one body alone.`)
   let fitted: Record<string, FitReading & { spec?: Json }> = {}
   const picked: Json[] = []

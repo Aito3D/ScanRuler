@@ -565,7 +565,8 @@ async function fitExtrudeEnd(s: ReverseSession, input: Json, stored: Feature | n
   const extent = input.extent as Json
   const st = stored && stored.kind === 'extrude' ? stored : null
   const sketch: SketchFeature = input.sketchId !== undefined ? sketchNamed(input.sketchId as Ref) : st ? (sketchNamed(st.sketchId) as SketchFeature) : (() => { throw new CommandError('invalid_input', 'An extrude to the scan needs its sketch.') })()
-  const keys = input.sketchId !== undefined ? regionKeys(s, sketch, input.regions) : st!.regions
+  // The regions given — an update may give them without the sketch — or the stored ones.
+  const keys = input.regions !== undefined || input.sketchId !== undefined ? regionKeys(s, sketch, input.regions) : st!.regions
   const regions = s.regionsOf(sketch).filter((r) => keys.includes(r.key))
   if (regions.length === 0) throw new CommandError('invalid_state', `${sketch.name} has none of the regions picked.`)
   const frame = sketch.frame

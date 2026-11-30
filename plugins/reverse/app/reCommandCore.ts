@@ -448,6 +448,22 @@ export async function withStaged<T>(s: ReverseSession, f: Feature, set: Json, jo
   return job(staged)
 }
 
+/** Whether an input picks by index (or query) on a body other than `own`
+ *  anywhere below its top — a plane on another body's face, say — which
+ *  withStaged does not stage: the edit is then made with the bar just past
+ *  the feature, as one naming bodies is. `reachable` leaves out a body the
+ *  bar would hide (made at or after the feature), so the edit's own check
+ *  can say why it is refused instead of "no body". */
+export function picksElsewhere(input: unknown, own: number | null, reachable: (body: unknown) => boolean = () => true): boolean {
+  if (!input || typeof input !== 'object') return false
+  return Object.values(input as Record<string, unknown>).some((v) => {
+    if (!v || typeof v !== 'object') return false
+    const body = (v as Record<string, unknown>).body
+    if (body !== undefined && body !== own && hasIndexPicks(v) && reachable(body)) return true
+    return picksElsewhere(v, own, reachable)
+  })
+}
+
 /** Whether an input names a face or an edge by its index — or by a
  *  query, which reads the same body — anywhere in it. */
 function hasIndexPicks(input: unknown): boolean {

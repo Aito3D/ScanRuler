@@ -266,3 +266,23 @@ describe('compare_in_deviation’s reading', () => {
     }
   })
 })
+
+describe('an edit picking on another body', () => {
+  it('counts its faces as they stood at the feature, though a later feature took the body in', async () => {
+    await run('reverse.feature.add', { feature: rectangle('A plan', 0, [0, 0], [10, 10]) })
+    await run('reverse.feature.add', { feature: extrude('A', 'A plan', 0, 5, 'new') })
+    await run('reverse.feature.add', { feature: rectangle('B plan', 0, [30, 0], [10, 10]) })
+    await run('reverse.feature.add', { feature: extrude('B', 'B plan', 0, 8, 'new') })
+    const top = (await describeBody({ body: 'B', edges: false, where: { kind: 'plane', between: [[0, 0, 1]] } })).bodies[0].faceList
+    expect(top).toHaveLength(1)
+    await run('reverse.feature.add', { feature: rectangle('Lid', 20, [0, 0], [4, 4]) })
+    const joined = await run<Brief>('reverse.feature.add', { feature: { kind: 'boolean', op: 'join', body: 'A', tool: 'B' } })
+    expect(joined.result?.status, joined.result?.message).toBe('ok')
+    await run('reverse.feature.update', { feature: 'Lid', set: { plane: { kind: 'bodyFace', body: 'B', face: top[0].index } } })
+    const lid = featureNamed('Lid')
+    expect(lid.kind === 'sketch' && lid.plane.kind).toBe('bodyFace')
+    // On B's top, 8 up: the bar back at the end.
+    expect(lid.kind === 'sketch' && lid.plane.kind === 'bodyFace' && lid.plane.frame.origin[2]).toBeCloseTo(8, 6)
+    expect(useReverse.getState().rolledBack).toEqual([])
+  })
+})

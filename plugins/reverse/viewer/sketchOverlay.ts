@@ -379,8 +379,10 @@ export class SketchOverlay {
     const camera = this.ctx.camera()
     this.ctx.partGroup.updateWorldMatrix(true, false)
     const m = this.ctx.partGroup.matrixWorld
-    const toScreen = (p: THREE.Vector3): [number, number] => {
+    // Null behind the camera, where the projection folds a point through.
+    const toScreen = (p: THREE.Vector3): [number, number] | null => {
       const v = p.clone().applyMatrix4(m).project(camera)
+      if (v.z > 1) return null
       return [rect.left + ((v.x + 1) / 2) * rect.width, rect.top + ((1 - v.y) / 2) * rect.height]
     }
     let best: SketchLineHit | null = null
@@ -388,6 +390,7 @@ export class SketchOverlay {
     for (const l of this.lines) {
       const a = toScreen(l.a)
       const b = toScreen(l.b)
+      if (!a || !b) continue
       const d = distToSegment2([clientX, clientY], a, b)
       if (d < bestD) {
         bestD = d

@@ -707,6 +707,19 @@ describe('the automatic trim', () => {
     expect(five.results[0].trim?.kept).toBe(5)
     expect(five.results[0].trim?.openEdges.length).toBe(4)
     expect(five.bodies[0].surface).toBe(true)
+    // An edge the kernel draws nothing for — a pole, an apex — is none of them.
+    const k = await kernelPromise
+    const edges = k.edges
+    k.edges = (shape, deflection) => {
+      const out = edges.call(k, shape, deflection)
+      return out.length === 0 ? out : [...out, { ...out[0], faceHashes: out[0].faceHashes.slice(0, 1), polyline: new Float32Array(0) }]
+    }
+    try {
+      const poled = await build(builder, [trim(8, planes.slice(0, 5).map((p) => ({ kind: 'element', id: p.id })))], ctx(planes))
+      expect(poled.results[0].trim?.openEdges.length).toBe(4)
+    } finally {
+      delete (k as Partial<ReKernel>).edges
+    }
     // The preview reports the same.
     const preview = builder.preview({ kind: 'trim', id: 9, name: 'Preview', bodies: [], primitives: planes.slice(0, 5).map((p) => ({ kind: 'plane' as const, origin: p.fit.center, normal: p.fit.normal, basisU: p.fit.basisU, basisV: p.fit.basisV })), tolerance: 0.3, overlap: 0.5 }, undefined)
     expect(preview.closed).toBe(false)

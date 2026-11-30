@@ -44,6 +44,11 @@ export type HelperResponse = { type: 'init-ok'; requestId: number } | { type: 'p
 export function createHelperService(loadKernel: () => Promise<ReKernel>, tell?: (e: KernelEvent) => void) {
   let kernel: Promise<ReKernel> | null = null
   const builders = new Map<string, Builder>()
+  /** Every STEP file the kernel's worker has sent this helper: it sends
+   *  each once (reParallel.ts filesSent), but a builder lets go of a text
+   *  no build of its names and a new builder starts with none, so every
+   *  builder is handed them all. */
+  const files = new Map<string, string>()
   const tokens = new Tokens()
   const teller = tell ? kernelTeller(tell) : null
   return {
@@ -64,7 +69,8 @@ export function createHelperService(loadKernel: () => Promise<ReKernel>, tell?: 
         let builder = builders.get(msg.group)
         if (!builder) builders.set(msg.group, (builder = new Builder(k)))
         teller?.hook(builder)
-        builder.addStepFiles(msg.stepFiles ?? [])
+        for (const [key, text] of msg.stepFiles ?? []) files.set(key, text)
+        builder.addStepFiles(files)
         const sketches = new Map(msg.sketches)
         builder.build(msg.steps, (id) => sketches.get(id), true, false)
         const part = builder.exportPart(tokens, new Set(msg.have))
@@ -72,6 +78,14 @@ export function createHelperService(loadKernel: () => Promise<ReKernel>, tell?: 
         for (const o of part?.objects ?? []) if (o.kind === 'body') transfer.push(o.brep.buffer as ArrayBuffer)
         return { response: { type: 'part-ok', requestId: msg.requestId, part }, transfer }
       } catch (e) {
+        // A kernel that trapped is not asked again: a fresh one for the next,
+        // its builders let go undisposed as reService.restart does — the
+        // trapped memory is not to be called into.
+        const k = kernel && (await kernel.catch(() => null))
+        if (k && k.trapped !== null) {
+          builders.clear()
+          kernel = null
+        }
         return { response: { type: 'error', requestId: msg.requestId, message: e instanceof Error ? e.message : String(e) }, transfer: [] }
       }
     },

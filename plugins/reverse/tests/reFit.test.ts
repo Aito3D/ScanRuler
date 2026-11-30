@@ -139,6 +139,15 @@ describe('"fit" for a feature’s numbers', () => {
     expect(pad.bodies.changed![0].bounds.max[2]).toBeCloseTo(-20 + to.value, 4)
   })
 
+  it('reads the end over the regions an update gives, not the ones it had', async () => {
+    // One rectangle on the block, one beside it, off the scan.
+    await run('reverse.feature.add', { feature: { kind: 'sketch', name: 'Two', plane: { kind: 'world', axis: 'z', offset: -20 }, sketch: { shapes: [{ kind: 'rectangle', id: 1, center: [0, 0], size: [20, 20], fixed: true }, { kind: 'rectangle', id: 20, center: [40, 0], size: [10, 10], fixed: true }] } } })
+    const up = await run<Answer>('reverse.feature.add', { feature: { kind: 'extrude', name: 'Up', sketchId: 'Two', regions: [[0, 0]], extent: { kind: 'toScan', from: 0 }, op: 'new' } })
+    expect(Math.abs(up.fitted!['extent.to'].value - 40)).toBeLessThan(0.02)
+    const off = await refused('reverse.feature.update', { feature: 'Up', set: { regions: [[40, 0]], extent: { kind: 'toScan', from: 0 } } })
+    expect(off.message).toMatch(/No face of the scan caps the region/)
+  })
+
   it('reads the walls’ draft, forgets a number set by hand, and refits', async () => {
     const body = await sharpBlock()
     // The ±Y walls read 2° each, leaning in away from the base.

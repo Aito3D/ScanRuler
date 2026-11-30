@@ -210,6 +210,14 @@ describe('patch network commands', () => {
     expect(read.nodes.find((n) => n.id === corner.id)!.at[0]).toBeCloseTo(13, 0)
     expect(read.curves.find((c) => c.id === outer.id)!.via.length).toBe(outer.via.length + 1)
     expect(read.counts.patches).toBe(4)
+    // A grip named twice is removed once.
+    await run('reverse.network.edit', { feature: 'Hood', grips: [{ curve: outer.id, at: sheet(0.2, 0.15) }] })
+    read = await run<Read>('reverse.network.read', { feature: 'Hood' })
+    const vias = read.curves.find((c) => c.id === outer.id)!.via.length
+    expect(vias).toBeGreaterThan(1)
+    await run('reverse.network.edit', { feature: 'Hood', remove: { grips: [{ curve: outer.id, index: 0 }, { curve: outer.id, index: 0 }] } })
+    read = await run<Read>('reverse.network.read', { feature: 'Hood' })
+    expect(read.curves.find((c) => c.id === outer.id)!.via.length).toBe(vias - 1)
   })
 
   it('takes the stored form through reverse.feature.update, and refuses what closes nothing by name', async () => {

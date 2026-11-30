@@ -89,4 +89,31 @@ describe('the sketch overlay', () => {
     expect(hover.linewidth).toBeCloseTo((SECTION_LINE_DEFAULT + 2) * 2, 9)
     o.dispose()
   })
+
+  it('picks no line behind the camera, which the projection folds onto the screen', () => {
+    const part = new THREE.Group()
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000)
+    camera.position.set(0, 0, 10)
+    camera.lookAt(0, 0, 0)
+    camera.updateMatrixWorld()
+    const o = new SketchOverlay({
+      partGroup: part,
+      raycaster: new THREE.Raycaster(),
+      camera: () => camera,
+      canvas: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) } as HTMLElement,
+      setPickRay: () => {},
+      modelRadius: () => 10,
+      modelCenter: () => [0, 0, 0],
+      invalidate: () => {},
+    })
+    // A line 10 behind the camera, on its axis: folded through, it lands on
+    // the middle of the screen.
+    o.setSketches([{ id: 1, color: '#0000ff', frame: { ...XY, origin: [0, 0, 20] }, strokes: [{ entity: 7, kind: 'line', construction: false, points: [-0.1, 0, 20, 0.1, 0, 20] }], regions: [] }])
+    o.setLinePick(true)
+    expect(o.lineAt(50, 50)).toBeNull()
+    // The same line in front of it is picked.
+    o.setSketches([{ id: 1, color: '#0000ff', frame: XY, strokes: [{ entity: 7, kind: 'line', construction: false, points: [-0.1, 0, 0, 0.1, 0, 0] }], regions: [] }])
+    expect(o.lineAt(50, 50)).toEqual({ sketchId: 1, entity: 7 })
+    o.dispose()
+  })
 })

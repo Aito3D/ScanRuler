@@ -893,8 +893,14 @@ function finish(
   sketch.entities = sketch.entities.map((e) => {
     const s = slots.get(e.id)!
     const out = withParams(e, x, s.offset)
-    if (out.kind === 'arc' || out.kind === 'circle') out.r = Math.abs(out.r)
+    if (out.kind === 'circle') out.r = Math.abs(out.r)
     if (out.kind === 'arc') {
+      // A negative radius puts the ends opposite the angles: turned half a
+      // turn, the same ends with a positive one.
+      if (out.r < 0) {
+        out.r = -out.r
+        out.start += Math.PI
+      }
       if (out.sweep < 0) {
         out.start += out.sweep
         out.sweep = -out.sweep

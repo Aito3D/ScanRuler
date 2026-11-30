@@ -723,6 +723,12 @@ function validatePlan(value: unknown): Plan {
       fields(object(r.feature, 'plan.regions.feature'), 'name', 'string', 'plan.regions.feature')
     }
   }
+  // What plan.set refuses, a file does not slip in: names alike, a box inside out.
+  try {
+    checkRegions(p.regions as RegionIn[])
+  } catch (e) {
+    malformed(`plan.regions (${e instanceof Error ? e.message : String(e)})`)
+  }
   const t = object(p.target, 'plan.target')
   fields(t, 'withinT', 'number', 'plan.target')
   if (t.side !== 'scan' && t.side !== 'model') malformed('plan.target.side')

@@ -75,6 +75,16 @@ export async function measureVolume(s: ReverseSession, picked: readonly { id: nu
   const scanClient = commandHost().session.clientRef.current
   if (!kernel || !scanClient) throw new CommandError('unavailable', 'The CAD kernel or the mesh worker is not running.')
 
+  // The part as it stands now, read before the long waits below: a change
+  // made meanwhile is not what was measured, and shows as one after.
+  const rows = bodyRows(s)
+  const topologies = new Map(s.topologies)
+  const bodyNames = new Map(re().bodies.map((b) => [b.id, b.name]))
+  const featureNames = new Map(allFeatures().map((f) => [f.id, f.name]))
+  const file = useStore.getState().fileName
+  const step = re().features.length
+  const last = re().features.at(-1)?.name ?? null
+
   // The bodies as one mesh, each triangle with its body and face.
   progress('Meshing the bodies…')
   const meshes = await kernel.referenceMeshes(picked.map((b) => b.id), mapChord(tol))
@@ -107,16 +117,15 @@ export async function measureVolume(s: ReverseSession, picked: readonly { id: nu
     throw new CommandError('failed', errorMessage(e))
   }
   const out = volumeOut(volume, tol, regions, kinds)
-  const rows = bodyRows(s)
   // Each region named by the face nearest its deepest point.
   const listed = volume.regions.filter((r) => (!kinds || kinds.includes(r.kind)) && (r.kind !== 'unsure' || r.cells >= 64)).slice(0, regions)
-  const name = (id: number) => re().bodies.find((b) => b.id === id)?.name ?? `Body ${id}`
+  const name = (id: number) => bodyNames.get(id) ?? `Body ${id}`
   const faceNamed = (body: number, hash: number) => {
-    const t = s.topologies.get(body)
+    const t = topologies.get(body)
     const i = t ? t.faces.findIndex((f) => f.hash === hash) : -1
     if (!t || i < 0) return null
     const fp = t.faces[i].fingerprint
-    return { index: i, kind: fp.kind, madeBy: { id: fp.origin, name: allFeatures().find((f) => f.id === fp.origin)?.name ?? null } }
+    return { index: i, kind: fp.kind, madeBy: { id: fp.origin, name: featureNames.get(fp.origin) ?? null } }
   }
   const named = out.regions.map((r, i) => {
     const t = listed[i].referenceTriangle
@@ -127,11 +136,10 @@ export async function measureVolume(s: ReverseSession, picked: readonly { id: nu
   // What the mesher could not draw whole, face by face.
   const meshFaults = meshes.flatMap((m, b) => (m.faults ?? []).map((f) => meshFaultOut(picked[b].name, f, faceNamed(picked[b].id, f.hash))))
   const warnings = [...meshFaults.map((f) => f.words), ...(out.warnings ?? [])]
-  const last = re().features.at(-1)
   kept = {
-    file: useStore.getState().fileName,
-    step: re().features.length,
-    feature: last?.name ?? null,
+    file,
+    step,
+    feature: last,
     rows: new Map(picked.map((b) => [b.id, rows.get(b.id) ?? ''])),
     excess: out.totals.excess,
     missing: out.totals.missing,

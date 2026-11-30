@@ -231,7 +231,7 @@ export function networkBody(k: ReKernel, reading: NetworkReading): { shape: Shap
     const solid = closed && k.isClosedSolid(shape)
     // The edges left open: the outer boundary's, and any along a shared
     // curve, which did not sew.
-    const open = k.edges(shape, meshDeflection(diagonalOf(k, shape))).filter((e) => e.faceHashes.length < 2)
+    const open = k.edges(shape, meshDeflection(diagonalOf(k, shape))).filter((e) => e.faceHashes.length < 2 && e.polyline.length > 0)
     const notSewn = new Set<number>()
     for (const e of open) {
       for (const s of fit.shared) {
