@@ -168,6 +168,8 @@ export const t = {
     check: {
       busy: 'Checking the scan…',
       none: 'Not checked (only STL files are checked before sending).',
+      big: (cap: string) => `Not checked: over ${cap}, too large to check here.`,
+      failed: 'Could not be read to check it; it can still be sent.',
       line: (tris: string, size: string, closed: boolean) => `${tris} triangles · ${size} mm · ${closed ? 'closed' : 'open'}`,
       open: (n: number) => (n === 1 ? '1 open edge: the scan has a hole' : `${n} open edges: the scan has holes`),
       nonManifold: (n: number) => (n === 1 ? '1 edge shared by three triangles or more' : `${n} edges shared by three triangles or more`),
@@ -176,6 +178,7 @@ export const t = {
         metres: (side: string) => `Largest side ${side}: the file looks like it is in metres, not millimetres`,
         tiny: (side: string) => `Largest side ${side}: far too small for millimetres`,
         huge: (side: string) => `Largest side ${side}: over 5 m, check the file’s units`,
+        inches: (side: string, mm: string) => `Largest side ${side}: small for millimetres; if the file is in inches, the part is ${mm} mm`,
       },
     },
   },

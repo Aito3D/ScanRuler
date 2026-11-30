@@ -104,3 +104,23 @@ test('a slower scan read that a newer one superseded posts nothing and leaves th
   const [h] = await ask({ id: 9, kind: 'hotspots', d: new Float32Array([0, 0.5, 0, -0.9]), tolerance: 0.1, radius: 1 })
   assert.equal('hotspots' in h && h.hotspots.length, 2)
 })
+
+test('the wall thickness of the scan held comes back; a newer scan asked for meanwhile stops it', async () => {
+  // A closed sphere of radius 10: more vertices than one step, so the worker lets messages in.
+  const sphere = new THREE.SphereGeometry(10, 256, 128)
+  const bin = scanBin(Array.from(sphere.getAttribute('position').array), Array.from(sphere.getIndex()!.array))
+  const n = sphere.getAttribute('position').count
+  await ask({ id: 20, kind: 'scan', url: 'http://pilot.test/sphere.bin' }, () => new Response(bin.slice(0)))
+  const [whole] = await ask({ id: 21, kind: 'thickness', vertices: n })
+  assert.ok('thickness' in whole && whole.thickness.length === n, JSON.stringify('error' in whole && whole))
+  const from = posted.length
+  const running = worker.onmessage!({ data: { id: 22, kind: 'thickness', vertices: n } })
+  const saved = globalThis.fetch
+  globalThis.fetch = (async () => new Response(scanBin(POINTS, TRIS))) as typeof fetch
+  try {
+    await Promise.all([running, worker.onmessage!({ data: { id: 23, kind: 'scan', url: 'http://pilot.test/next.bin' } })])
+  } finally {
+    globalThis.fetch = saved
+  }
+  assert.deepEqual(posted.slice(from).filter((p) => p.m.id === 22).map((p) => p.m), [{ id: 22, error: 'superseded' }])
+})

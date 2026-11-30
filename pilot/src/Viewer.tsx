@@ -739,15 +739,15 @@ export const Viewer = memo(function Viewer({
   useEffect(() => {
     const n = scan.current?.geometry.getAttribute('position').count
     if (!shown.thickness || !n || thick?.of === scanReady) return
-    let stopped = false
+    // Kept even if the effect was cleaned up meanwhile (the map hidden): `of` sets it aside once the scan changes,
+    // and a late answer never replaces one for a newer scan.
+    const done = () => setBusy((b) => (b === t.thickness.computing ? null : b))
     setBusy(t.thickness.computing)
     findThickness(n)
-      .then((tk) => !stopped && setThick({ of: scanReady, t: tk }))
-      .catch(() => !stopped && setThick({ of: scanReady, t: null }))
-      .finally(() => !stopped && setBusy(null))
-    return () => {
-      stopped = true
-    }
+      .then((tk) => setThick((cur) => (cur && cur.of > scanReady ? cur : { of: scanReady, t: tk })))
+      .catch(() => setThick((cur) => (cur && cur.of >= scanReady ? cur : { of: scanReady, t: null })))
+      .finally(done)
+    return done
   }, [shown.thickness, scanReady, thick])
 
   useEffect(() => world.current?.project(projection), [projection])

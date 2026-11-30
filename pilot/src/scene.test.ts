@@ -63,3 +63,25 @@ test('disposeTree frees every geometry, material, texture and picking tree below
   // A plain group (no geometry, no material) is passed over without fuss.
   disposeTree(new THREE.Group())
 })
+
+test('a scan worker that dies rejects the requests waiting on it, and the next request starts a new one', async () => {
+  const made: EventTarget[] = []
+  const saved = (globalThis as { Worker?: unknown }).Worker
+  ;(globalThis as { Worker?: unknown }).Worker = class extends EventTarget {
+    constructor() {
+      super()
+      made.push(this)
+    }
+    postMessage() {}
+  }
+  try {
+    const { findThickness } = await import('./scene.ts')
+    const waiting = findThickness(4)
+    made[0].dispatchEvent(Object.assign(new Event('error'), { message: 'boom' }))
+    await assert.rejects(waiting, /boom/)
+    void findThickness(4).catch(() => {})
+    assert.equal(made.length, 2)
+  } finally {
+    ;(globalThis as { Worker?: unknown }).Worker = saved
+  }
+})

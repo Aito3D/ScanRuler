@@ -10,42 +10,55 @@ import type { ScanCheck } from './scanCheck.ts'
 import type { CheckReply } from './scanCheckWorker.ts'
 import { refreshJobs, showJobs, type JobSummary } from './useJournal.ts'
 
-export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj', '.3mf']
+export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj']
 const isScan = (f: File) => SCAN_EXTENSIONS.some((x) => f.name.toLowerCase().endsWith(x))
 const size = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} kB`)
 
-// shortcut: files above this are sent unchecked (the worker would hold a second copy in memory); raise it if big scans need the check.
-const CHECK_MAX_BYTES = 500e6
+// shortcut: files above this are sent unchecked: the check keeps a string key per corner and a Map of edges, which outgrow
+// the worker's memory (and V8's 2^24 Map entries) on bigger scans; move it to typed arrays if big scans need the check.
+const CHECK_MAX_BYTES = 150e6
+const NO_FILES: File[] = []
+
+/** A side as read: three significant figures when small (a file in metres must not read 0.0), one decimal from 10 up. */
+const side = (v: number) => (Math.abs(v) >= 10 ? v.toFixed(1) : v.toPrecision(3))
+
+/** A file's check: the result, null (format not checked), 'big' (over the cap), 'failed' (unreadable or the worker died), or 'busy'. */
+type Check = ScanCheck | null | 'big' | 'failed' | 'busy'
 
 /** What the check says about one file, as one line and its warnings. */
 export function checkLine(c: ScanCheck): { line: string; warnings: string[] } {
   const w: string[] = []
-  if (c.units) w.push(t.addScan.check.units[c.units](Math.max(...c.size).toPrecision(3)))
+  if (c.units) {
+    const largest = Math.max(...c.size)
+    w.push(t.addScan.check.units[c.units](side(largest), side(largest * 25.4)))
+  }
   if (c.openEdges) w.push(t.addScan.check.open(c.openEdges))
   if (c.nonManifold) w.push(t.addScan.check.nonManifold(c.nonManifold))
   if (c.pieces > 1) w.push(t.addScan.check.pieces(c.pieces))
-  return { line: t.addScan.check.line(c.triangles.toLocaleString('en'), c.size.map((v) => v.toFixed(1)).join(' × '), !c.openEdges), warnings: w }
+  return { line: t.addScan.check.line(c.triangles.toLocaleString('en'), c.size.map(side).join(' × '), !c.openEdges), warnings: w }
 }
 
-/** Checks each file in a worker of its own, stopped when the list changes. Map: index → check, null (format not checked), or 'busy'. */
+/** Checks each file in a worker of its own, stopped when the list changes. Map: index → its check. */
 function useChecks(files: File[]) {
-  const [checks, setChecks] = useState<Map<number, ScanCheck | null | 'busy'>>(new Map())
+  const [checks, setChecks] = useState<Map<number, Check>>(new Map())
   useEffect(() => {
-    if (!files.length) return setChecks(new Map())
+    if (!files.length) return setChecks((c) => (c.size ? new Map() : c))
     const w = new Worker(new URL('./scanCheckWorker.ts', import.meta.url), { type: 'module' })
-    const next = new Map<number, ScanCheck | null | 'busy'>()
+    const next = new Map<number, Check>()
     files.forEach((f, i) => {
-      if (f.size > CHECK_MAX_BYTES) return next.set(i, null)
+      if (f.size > CHECK_MAX_BYTES) return next.set(i, 'big')
       next.set(i, 'busy')
       w.postMessage({ id: i, file: f })
     })
     setChecks(new Map(next))
     w.onmessage = (e: MessageEvent<CheckReply>) => {
-      next.set(e.data.id, 'check' in e.data ? e.data.check : null)
+      // An STL that reads as nothing is unreadable; another format is simply not checked.
+      const stl = files[e.data.id]?.name.toLowerCase().endsWith('.stl')
+      next.set(e.data.id, 'check' in e.data ? (e.data.check ?? (stl ? 'failed' : null)) : 'failed')
       setChecks(new Map(next))
     }
     w.onerror = () => {
-      for (const [i, v] of next) if (v === 'busy') next.set(i, null)
+      for (const [i, v] of next) if (v === 'busy') next.set(i, 'failed')
       setChecks(new Map(next))
     }
     return () => w.terminate()
@@ -121,7 +134,8 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
   const [dragging, setDragging] = useState(false)
   const xhr = useRef<XMLHttpRequest | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  const checks = useChecks(open ? files : [])
+  // A constant when closed: a new [] each render would restart the effect, which sets state, forever.
+  const checks = useChecks(open ? files : NO_FILES)
 
   // While scans are being sent, new ones wait: the dialog may have to come back with the ones refused.
   const busy = useRef(false)
@@ -317,10 +331,12 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
   )
 }
 
-function CheckNote({ check }: { check: ScanCheck | null | 'busy' | undefined }) {
+export function CheckNote({ check }: { check: Check | undefined }) {
   if (check === undefined) return null
   if (check === 'busy') return <small className="scan-check muted">{t.addScan.check.busy}</small>
   if (check === null) return <small className="scan-check muted">{t.addScan.check.none}</small>
+  if (check === 'big') return <small className="scan-check muted">{t.addScan.check.big(size(CHECK_MAX_BYTES))}</small>
+  if (check === 'failed') return <small className="scan-check muted">{t.addScan.check.failed}</small>
   const { line, warnings } = checkLine(check)
   return (
     <div className="scan-check">

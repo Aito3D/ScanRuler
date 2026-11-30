@@ -6,7 +6,7 @@
 import { BufferAttribute, BufferGeometry } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
 import { hotspots, type Hotspot } from './deviation.ts'
-import { wallThickness } from './thickness.ts'
+import { thicknessSteps } from './thickness.ts'
 
 export type ScanRequest =
   | { id: number; kind: 'scan'; url: string }
@@ -46,7 +46,16 @@ self.onmessage = async (e: MessageEvent<ScanRequest>) => {
       g.setAttribute('position', new BufferAttribute(positions, 3))
       // A copy of the triangles: the tree reorders the index it is built on.
       g.setIndex(new BufferAttribute(triangles.slice(), 1))
-      const thickness = wallThickness(g)
+      // In steps, letting messages in between: a newer scan asked for meanwhile (the job changed) stops it.
+      const of = newest
+      const steps = thicknessSteps(g)
+      let step = steps.next()
+      while (!step.done) {
+        await new Promise((go) => setTimeout(go))
+        if (newest !== of) throw new Error('superseded')
+        step = steps.next()
+      }
+      const thickness = step.value
       post({ id: r.id, kind: 'thickness', thickness }, [thickness.buffer])
       return
     }

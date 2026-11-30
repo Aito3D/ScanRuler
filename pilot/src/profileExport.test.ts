@@ -10,7 +10,8 @@ const rect: Profile = {
   model: new Float32Array([0, 0, 40, 0, 40, 0, 40, 12, 40, 12, 0, 12, 0, 12, 0, 0]),
   scan: new Float32Array([0, 12.1, 40, 12.1]),
   axes: ['X', 'Y'],
-  at: '5.000',
+  // As the view writes it: the axis, then the place.
+  at: 'Z 5.000',
 }
 
 test('the DXF has one LINE per segment on its layer, and the overall width and height', () => {

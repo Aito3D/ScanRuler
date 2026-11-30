@@ -64,3 +64,20 @@ test('only STL is checked for now', () => {
   assert.equal(checkScan('part.STL', buf)?.triangles, 12)
   assert.equal(checkScan('part.ply', buf), null)
 })
+
+test('a part a few units long is suggested as inches: from 2 up to 10, so 51 to 254 mm', () => {
+  assert.equal(checkTriangles(boxSoup(1.9, 1, 1)).units, 'metres')
+  assert.equal(checkTriangles(boxSoup(2, 1, 1)).units, 'inches')
+  assert.equal(checkTriangles(boxSoup(9.9, 1, 1)).units, 'inches')
+  assert.equal(checkTriangles(boxSoup(10, 1, 1)).units, null)
+})
+
+test('a binary STL with trailing bytes still reads, unless its header says "solid"', () => {
+  const tri = boxSoup(40, 20, 12)
+  const exact = new Uint8Array(binaryStl(tri))
+  const padded = new Uint8Array(exact.length + 7)
+  padded.set(exact)
+  assert.deepEqual(readStl(padded.buffer), tri)
+  padded.set(new TextEncoder().encode('solid'))
+  assert.equal(readStl(padded.buffer), null, 'an ASCII header, and no vertex lines')
+})

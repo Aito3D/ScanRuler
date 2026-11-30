@@ -69,9 +69,19 @@ const scanAsk = (req: Ask<ScanRequest>, transfer: Transferable[], on: (r: ScanRe
   scanWorker ??= new Worker(new URL('./scanWorker.ts', import.meta.url), { type: 'module' })
   const w = scanWorker
   const id = ++scanSeq
-  const off = () => w.removeEventListener('message', listen)
+  const off = () => {
+    w.removeEventListener('message', listen)
+    w.removeEventListener('error', crashed)
+  }
   const listen = (e: MessageEvent<ScanReply>) => e.data.id === id && on(e.data) && off()
+  // The worker failed to load or died: every request still waiting gets an error, and the next starts a new worker.
+  const crashed = (e: ErrorEvent) => {
+    off()
+    if (scanWorker === w) scanWorker = null
+    on({ id, error: e.message || 'scan worker failed' })
+  }
   w.addEventListener('message', listen)
+  w.addEventListener('error', crashed)
   w.postMessage({ ...req, id } as ScanRequest, transfer)
   return off
 }

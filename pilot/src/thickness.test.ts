@@ -66,3 +66,24 @@ test('stats skip missing readings', () => {
   assert.equal(thicknessStats(many, 1).thinnest, 3)
   assert.deepEqual(thicknessStats(new Float32Array([NaN]), 1, 2), { thinnest: null, under: 0, total: 0, top: 3, bins: [0, 0] })
 })
+
+test('an open plate reads the same wherever it lies: the winding is judged from its centre, not the origin', () => {
+  for (const x of [0, 300]) {
+    const g = plate()
+    // The +x side left out: the plate is open there.
+    const idx = g.getIndex()!
+    g.setIndex(Array.from(idx.array).slice(g.groups[0].count))
+    g.translate(x, 0, 0)
+    const t = wallThickness(g)
+    const p = g.getAttribute('position')
+    const at: number[] = []
+    for (let i = 0; i < p.count; i++) if (p.getX(i) === x && p.getY(i) === 0 && Math.abs(p.getZ(i)) === 2) at.push(i)
+    assert.equal(at.length, 2)
+    for (const i of at) assert.ok(Math.abs(t[i] - 4) < 1e-4, `at x ${x}, vertex ${i}: ${t[i]}`)
+  }
+})
+
+test('stats count those under the minimum by bisection, the same each time the minimum moves', () => {
+  const t = new Float32Array([3, 1, NaN, 2, 2, 5])
+  assert.deepEqual([0.5, 1, 2, 2.5, 6].map((m) => thicknessStats(t, m).under), [0, 0, 1, 3, 5])
+})

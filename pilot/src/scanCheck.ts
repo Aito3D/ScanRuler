@@ -14,7 +14,7 @@ export interface ScanCheck {
   /** Pieces not connected to one another. */
   pieces: number
   /** The largest side says the file is likely not in millimetres. */
-  units: 'metres' | 'tiny' | 'huge' | null
+  units: 'metres' | 'inches' | 'tiny' | 'huge' | null
 }
 
 /** The triangles of an STL, binary or ASCII, as x y z ×3 per triangle; null when it is neither. */
@@ -22,7 +22,9 @@ export function readStl(buf: ArrayBuffer): Float32Array | null {
   const view = new DataView(buf)
   if (buf.byteLength >= 84) {
     const n = view.getUint32(80, true)
-    if (84 + n * 50 === buf.byteLength) {
+    // Exactly sized; or longer (trailing bytes some exporters add) when the header is not ASCII's "solid".
+    const binary = 84 + n * 50 === buf.byteLength || (n > 0 && 84 + n * 50 <= buf.byteLength && new TextDecoder().decode(new Uint8Array(buf, 0, 5)) !== 'solid')
+    if (binary) {
       const out = new Float32Array(n * 9)
       for (let t = 0; t < n; t++) for (let k = 0; k < 9; k++) out[t * 9 + k] = view.getFloat32(84 + t * 50 + 12 + k * 4, true)
       return out
@@ -79,14 +81,15 @@ export function checkTriangles(tri: Float32Array): ScanCheck {
   for (let c = 0; c < nt * 3; c++) roots.add(root(corner[c]))
   const size = (nt ? [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] : [0, 0, 0]) as [number, number, number]
   const largest = Math.max(...size)
-  // A part a few millimetres to a couple of metres long: a scan of 0.04 is a 40 mm part saved in metres.
-  const units = !nt ? null : largest < 0.001 ? 'tiny' : largest < 2 ? 'metres' : largest > 5000 ? 'huge' : null
+  // A part 10 mm to 5 m long reads as millimetres. Under 2 it is most likely metres (0.04: a 40 mm part); from 2 to 10
+  // it may be inches, a 51 to 254 mm part (a scan this small in millimetres is rare, so only a suggestion).
+  const units = !nt ? null : largest < 0.001 ? 'tiny' : largest < 2 ? 'metres' : largest < 10 ? 'inches' : largest > 5000 ? 'huge' : null
   return { triangles: nt, size, openEdges, nonManifold, pieces: roots.size, units }
 }
 
 /** Checks a scan file's bytes; null for a format it cannot read yet. */
 export function checkScan(name: string, buf: ArrayBuffer): ScanCheck | null {
-  // shortcut: STL only (most scans); PLY, OBJ and 3MF are sent unchecked, add a reader here when they become common.
+  // shortcut: STL only (most scans); PLY and OBJ are sent unchecked, add a reader here when they become common.
   if (!name.toLowerCase().endsWith('.stl')) return null
   const tri = readStl(buf)
   return tri ? checkTriangles(tri) : null
