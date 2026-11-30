@@ -2,22 +2,31 @@
 # Pulling upstream
 
 Eitri is a fork of ScanRuler. Upstream is pulled, never pushed to. Eitri's
-code lives only in its own folders (`orchestrator/`, `pilot/`, `shared/`,
-`fixtures/`, `inbox/`, `outbox/`, `jobs/`, `docs-pilot/`) and changes no upstream
-file, so merges do not conflict; what can break is upstream's behaviour, which
-`sync:check` checks.
+code lives in its own folders (`orchestrator/`, `pilot/`, `shared/`,
+`fixtures/`, `inbox/`, `outbox/`, `jobs/`, `docs-pilot/`), but the fork also
+carries deliberate edits in upstream files (`mcp/`, `src/`, `plugins/`,
+`tests/`, `scripts/`, `public/_headers`, `docs/development.md`, among others),
+each in its own commit. A merge can therefore conflict in those files; what
+can break besides is upstream's behaviour, which `sync:check` checks.
 
 Branches: `upstream-main` mirrors `upstream/main` exactly; the work branch
-(`eitri`) merges from it, never rebases.
+(`main`) merges from it, never rebases.
 
 ```bash
 git fetch upstream
 git switch upstream-main && git merge --ff-only upstream/main
-git switch eitri && git merge upstream-main
+git switch main && git merge upstream-main
 npm --prefix orchestrator run sync:check        # builds upstream, then checks
 npm --prefix orchestrator run eitri -- sync-pin  # once it is green
 git add orchestrator/upstream.lock.json && git commit -m "Pin upstream <version>"
 ```
+
+If the merge stops on conflicts, they are in the upstream files the fork
+edits. Resolve each by keeping upstream's change and re-applying the fork's
+edit on top (`git log upstream-main..main -- <file>` shows what the fork
+changed and why), `git add` the files, `git commit` to finish the merge, then
+run `sync:check` and the suites in CLAUDE.md ("Verify before handing work
+back") before pinning.
 
 `sync:check` prints, in order:
 

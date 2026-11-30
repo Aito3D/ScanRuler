@@ -30,9 +30,14 @@ upstream app headless with an agent, and shows the job live in a web window.
 | `pilot/` | Eitri pilot window (React 19 + Three.js, Vite), served on 127.0.0.1:7420 | Eitri |
 | `shared/src/` | journal schema and job state shared by orchestrator and pilot | Eitri |
 | `fixtures/`, `inbox/`, `outbox/`, `jobs/` | scans, queue drop folder, deliverables, job folders (local data) | Eitri |
+| `.github/workflows/eitri.yml` | Eitri's CI gate, kept apart so `ci.yml` stays as upstream has it | Eitri |
+
+The fork also carries deliberate edits in upstream files (`mcp/`, `src/`,
+`plugins/`, `tests/`, `scripts/`, `public/_headers`, `docs/development.md`), so
+an upstream merge can conflict there.
 
 Remotes: `origin` is the Aito3D fork, `upstream` is CNCKitchen/ScanRuler.
-`upstream-main` mirrors `upstream/main`; the work branch `eitri` merges from it,
+`upstream-main` mirrors `upstream/main`; the work branch `main` merges from it,
 never rebases (procedure in docs-pilot/SYNC.md).
 
 **Fork rule:** Eitri code lives only in its own folders. Upstream names are known

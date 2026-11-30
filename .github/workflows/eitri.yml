@@ -36,16 +36,19 @@ jobs:
             pilot/package-lock.json
       - name: Upstream app, built for the orchestrator's browser tests
         run: npm ci && npm --prefix mcp ci && npm run build
-      # Cloudflare refuses any single file over 25 MiB; the CAD kernel's wasm
-      # is the largest today, a little over 21 MB, so a margin is kept.
-      - name: No file in dist/assets over 24 MiB
+      # Cloudflare refuses any single file over 25 MiB anywhere in dist/; the
+      # CAD kernel's wasm is the largest today, a little over 21 MB, so a
+      # margin is kept.
+      - name: No file in dist/ over 24 MiB
         run: |
-          big=$(find dist/assets -type f -size +25165824c)
-          if [ -n "$big" ]; then ls -l $big; echo "::error::files over 24 MiB in dist/assets"; exit 1; fi
+          big=$(find dist -type f -size +25165824c)
+          if [ -n "$big" ]; then ls -l $big; echo "::error::files over 24 MiB in dist/"; exit 1; fi
       - name: Orchestrator
         run: npm --prefix orchestrator ci && (cd orchestrator && npm test && npm run typecheck)
+      # The pilot server serves pilot/dist, so the Vite build is what counts;
+      # `npm run build` type-checks first.
       - name: Pilot
-        run: npm --prefix pilot ci && (cd pilot && npm test && npx tsc --noEmit -p .)
+        run: npm --prefix pilot ci && (cd pilot && npm test && npm run build)
       - name: npm license allowlist (orchestrator/)
         run: >-
           npx --yes license-checker@25.0.1 --start orchestrator --excludePrivatePackages

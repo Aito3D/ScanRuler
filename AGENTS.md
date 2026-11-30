@@ -13,14 +13,30 @@ measuring 3D scans against CAD. It deploys as static assets on Cloudflare
 some of it in WebAssembly (`manifold-3d`, `occt-wasm`). `mcp/` is a separate
 Node package: the MCP server that lets an agent drive a running app.
 
+Eitri, this fork, turns a scan into a parametric STEP by driving the upstream
+app headless with an agent, and shows the job live in a web window. Its code
+lives in `orchestrator/` (pipeline, queue, MCP proxy, pilot server; Node, TS
+run directly), `pilot/` (the pilot window, React 19 + Three.js, Vite, served
+on 127.0.0.1:7420), `shared/src/` (journal schema and job state) and the local
+data folders `fixtures/`, `inbox/`, `outbox/`, `jobs/`; its CI gate is
+`.github/workflows/eitri.yml`. Only `orchestrator/src/upstream-adapter/` knows
+upstream's names; when that contract breaks, fix it there. Changes to upstream
+files (e.g. `plugins/reverse/`, `mcp/`) are deliberate and go in their own
+commits. Pulling upstream is described in docs-pilot/SYNC.md.
+
 ## Setup
 
-Node 22 or newer.
+Node 22.18 or newer (the orchestrator runs `.ts` directly), and Chrome for
+the browser checks.
 
 ```bash
-npm ci
-npm --prefix mcp ci
+npm ci && npm --prefix mcp ci && npm run build      # upstream app
+npm --prefix orchestrator ci
+npm --prefix pilot ci && npm --prefix pilot run build
 ```
+
+The pilot server on 7420 serves the built `pilot/dist`: after editing
+`pilot/src`, run `npm --prefix pilot run build` before checking in the browser.
 
 ## Verify before you hand work back
 
@@ -55,6 +71,14 @@ Pilot and the orchestrator have their own `node --test` suites:
 - `orchestrator/test/e2e-mock.test.ts` fails while any file outside the Eitri
   folders is uncommitted, new tests in `tests/` included; commit, then rerun.
 - Check that `tests/<module>.test.ts` does not exist before creating it; many do.
+- Pilot tests sit beside the source as `pilot/src/<module>.test.ts`, with
+  `node:test` and `node:assert/strict`, importing with the `.ts` extension.
+  Three.js maths (raycasting, cameras) works in Node without WebGL.
+- Orchestrator tests live in `orchestrator/test/`: start servers on port 0
+  in-process, hit them with `fetch`, close them in `after()`; fixtures go in
+  `orchestrator/test/data`, and no test reaches the network.
+- Run one file while iterating: `node --test pilot/src/<x>.test.ts` or
+  `node --test orchestrator/test/<x>.test.ts`.
 
 ## Rules the checks enforce
 
@@ -94,3 +118,7 @@ Pilot and the orchestrator have their own `node --test` suites:
 - The version lives only in `package.json`. When it changes, regenerate the
   MCP command list:
   `UPDATE_MCP_COMMANDS=1 npx vitest run tests/mcpCommands.test.ts`.
+- Pilot UI strings live in `pilot/src/locale.ts` (English); the orchestrator's
+  report wording in `orchestrator/src/locale-fr.ts` (French).
+- Commit subjects read `<Area>: what changed, in plain words`, with areas such
+  as `Pilot`, `Eitri`, `Reverse engineer`, `Tests`.
