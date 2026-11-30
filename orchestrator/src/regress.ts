@@ -10,12 +10,12 @@ import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import type { JournalEvent } from '../../shared/src/journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
-import { loadConfig, type Config } from './config.ts'
+import { costOf, loadConfig, type Config, type Pricing } from './config.ts'
 import { writeSyntheticFixtures } from './fixtures.ts'
 import { readJournal } from './journal.ts'
 import { readMetrics, type RunMetrics } from './metrics.ts'
 import { SCAN_EXTENSIONS } from './queue.ts'
-import { runJob } from './run.ts'
+import { runJob, type CarriedExcuse } from './run.ts'
 import { REPO } from './upstream-adapter/index.ts'
 
 export interface Expectation {
@@ -31,6 +31,8 @@ export interface Expectation {
   profile?: string
   /** Given to the run as the person's brief: for a real job, its brief and the notes the person had to leave on it. */
   brief?: string
+  /** Where the person's applied region notes were on the scan: the run excuses those places as the job did. */
+  excuses?: CarriedExcuse[]
   /** What the real job ended with, approved by the person: a run with Claude that falls short of it by more than
    *  REFERENCE_MARGIN is a regression. */
   reference?: Reference
@@ -116,7 +118,7 @@ export async function regress(o: { agent: 'mock' | 'claude'; only?: string; mode
     const root = o.root ?? mkdtempSync(join(tmpdir(), 'eitri-regress-'))
     o.log?.(`${f.name}: running (${o.agent})`)
     try {
-      const r = await runJob(f.path, { agent: o.agent, auth: config.auth.mode, root, config, profile: f.expect.profile, brief: f.expect.brief, model: o.model, agentEnv: o.agent === 'mock' ? f.expect.mockEnv : undefined })
+      const r = await runJob(f.path, { agent: o.agent, auth: config.auth.mode, root, config, profile: f.expect.profile, brief: f.expect.brief, excuses: f.expect.excuses, model: o.model, agentEnv: o.agent === 'mock' ? f.expect.mockEnv : undefined })
       const events = readJournal(join(r.jobDir, 'journal.jsonl'))
       const graph = (events.find((e) => e.type === 'analysis.created') as JournalEvent<'analysis.created'> | undefined)?.data.graph
       const metrics = readMetrics(root).at(-1) ?? null
@@ -177,6 +179,30 @@ export function saveRegress(results: RegressResult[], agent: string, model?: str
   return path
 }
 
+/** What the whole job cost, every run of it, from its journal: metrics.jsonl misses a run that ended without its
+ *  record (killed, recovered), which left one bench reference at $1.66 and 15 turns for $6.02 and 88. Each session at
+ *  the CLI's total, else its streamed turns at the configured price. */
+export function journalSpend(events: JournalEvent[], pricing: Pricing): { costUsd?: number; turns?: number } {
+  let cost = 0
+  let turns = 0
+  let open: JournalEvent<'usage.recorded'>[] = []
+  const priced = (e: JournalEvent<'usage.recorded'>) => (e.data.model && pricing.models[e.data.model] ? costOf(e.data.usage, pricing.models[e.data.model]) : 0)
+  for (const e of events) {
+    if (e.type !== 'usage.recorded') continue
+    if (!e.data.total) {
+      open.push(e as JournalEvent<'usage.recorded'>)
+      continue
+    }
+    const streamed = open.filter((t) => t.data.turn > 0)
+    cost += e.data.costUsd ?? streamed.reduce((c, t) => c + priced(t), 0)
+    turns += e.data.costUsd !== undefined ? e.data.turn : streamed.length
+    open = []
+  }
+  cost += open.reduce((c, t) => c + priced(t), 0)
+  turns += open.filter((t) => t.data.turn > 0).length
+  return { costUsd: cost || undefined, turns: turns || undefined }
+}
+
 /** A real job made a fixture: its scan copied into fixtures/, and its profile, its brief with the notes the person
  *  left on it (what the model should have been from the start) and its approved result as the reference. */
 export function benchFromJob(jobId: string, root = REPO, dir = join(REPO, 'fixtures')): string {
@@ -189,12 +215,16 @@ export function benchFromJob(jobId: string, root = REPO, dir = join(REPO, 'fixtu
   copyFileSync(created.data.scan, scan)
   const brief = of('job.brief_set').at(-1)?.data.text.trim()
   const notes = of('note.created').map((e) => `- ${e.data.text}`)
+  const applied = new Set(of('note.resolved').filter((e) => e.data.outcome === 'applied').map((e) => e.data.noteId))
+  const excuses = of('note.created')
+    .filter((e) => applied.has(e.data.noteId) && e.data.anchor.kind === 'region')
+    .flatMap((e) => (e.data.anchor.kind === 'region' ? [e.data.anchor, ...(e.data.anchor.also ?? [])].map((p) => ({ point: p.point, radius: p.radius, why: e.data.text })) : []))
   const result = resultReadings(events)
-  const run = readMetrics(root).filter((m) => m.jobId === jobId)
   const expect: Expectation = {
     profile: of('job.profile_set').at(-1)?.data.profile ?? created.data.profile,
     ...(brief || notes.length ? { brief: [brief, notes.length ? `What the person asked for on an earlier model of this part:\n${notes.join('\n')}` : ''].filter(Boolean).join('\n\n') } : {}),
-    reference: { ...result, costUsd: run.reduce((t, m) => t + (m.costUsd ?? 0), 0) || undefined, turns: run.reduce((t, m) => t + m.turns, 0) || undefined },
+    ...(excuses.length ? { excuses } : {}),
+    reference: { ...result, ...journalSpend(events, loadConfig().pricing) },
   }
   const path = join(dir, 'expectations.json')
   const all = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}

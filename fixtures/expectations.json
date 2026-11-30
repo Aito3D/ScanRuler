@@ -2,48 +2,200 @@
   "Mesh_Project_20260930110714": {
     "profile": "fonderie",
     "brief": "it's a car vent, with a broken corner that will have to be repair, it's plastic part.\n\nWhat the person asked for on an earlier model of this part:\n- Broken corner\n- missing clips, it should be te same than other side\n- it should be smooth and sontinue\n- It should be smooth and continue\n- Ok rajoute des petits filets partout pour rendre la piece plus propre et design et elle sera terminée\n- missing clips\n- one clips is missing,\n- ne doit pas avoir de vide sous les deux clips\n- ok continue\n- ne doit pas avoir de vide sous les deux clips",
+    "excuses": [
+      {
+        "point": [
+          31.25208298306761,
+          61.164904383134484,
+          -321.4699411274064
+        ],
+        "radius": 3,
+        "why": "Broken corner"
+      },
+      {
+        "point": [
+          -2.4744365387406115,
+          -2.557010150227505,
+          -215.23399024648606
+        ],
+        "radius": 3,
+        "why": "missing clips, it should be te same than other side"
+      },
+      {
+        "point": [
+          28.242946582227273,
+          60.806571415629804,
+          -322.2990946239586
+        ],
+        "radius": 3,
+        "why": "it should be smooth and sontinue"
+      },
+      {
+        "point": [
+          -36.54736973247359,
+          -14.868229615607774,
+          -248.7275655627405
+        ],
+        "radius": 3,
+        "why": "It should be smooth and continue"
+      },
+      {
+        "point": [
+          57.44776271591858,
+          70.35206618471867,
+          -283.0097885721904
+        ],
+        "radius": 3,
+        "why": "ne doit pas avoir de vide sous les deux clips"
+      }
+    ],
     "reference": {
       "withinPct": 95,
       "p99": 0.5077796578407288,
       "volumeErrorPct": 0.4585606651078198,
       "features": 31,
-      "costUsd": 16.053019199999998,
-      "turns": 132
+      "costUsd": 17.116780799999997,
+      "turns": 197
     }
   },
   "Mesh_Project_20261128213703": {
     "profile": "fonderie",
     "brief": "This is a cover for a pump with an entry and exit, it normally have 4 hole at each corner for bolt. you can remove the ribs on the flange use to plastic injection\n\nWhat the person asked for on an earlier model of this part:\n- imperfection to remove\n- bad surface quality, should be like the other side\n- add small fillets everywhere to break sharp edge and it will be good",
+    "excuses": [
+      {
+        "point": [
+          2.000982841324543,
+          14.225434280705429,
+          -323.0641246520788
+        ],
+        "radius": 3,
+        "why": "imperfection to remove"
+      },
+      {
+        "point": [
+          74.3768222856696,
+          5.449796888710079,
+          -285.5752042935376
+        ],
+        "radius": 3,
+        "why": "bad surface quality, should be like the other side"
+      }
+    ],
     "reference": {
-      "withinPct": 88.3,
-      "p99": 1.194577932357788,
-      "volumeErrorPct": 0.3373311597578016,
-      "features": 49,
-      "costUsd": 6.02,
+      "withinPct": 86.5,
+      "p99": 2.2310354709625244,
+      "volumeErrorPct": 0.5825350273094275,
+      "features": 41,
+      "costUsd": 6.020535399999999,
       "turns": 88
     }
   },
   "Support_camera": {
     "profile": "fonderie",
     "brief": "What the person asked for on an earlier model of this part:\n- This face should be flat\n- ok remove this, make flat\n- Ok make a 6mm hole",
+    "excuses": [
+      {
+        "point": [
+          -0.0416717778518465,
+          -80.9739074718612,
+          -308.6338678996042
+        ],
+        "radius": 3,
+        "why": "This face should be flat"
+      },
+      {
+        "point": [
+          33.312610438978844,
+          -69.0337556440206,
+          -309.3447493465307
+        ],
+        "radius": 3,
+        "why": "ok remove this, make flat"
+      },
+      {
+        "point": [
+          8.742638199023869,
+          -58.517953532774385,
+          -297.07668099145025
+        ],
+        "radius": 3,
+        "why": "Ok make a 6mm hole"
+      }
+    ],
     "reference": {
       "withinPct": 89.6,
       "p99": 0.6918092966079712,
       "volumeErrorPct": 0.48881796690307333,
       "features": 23,
       "costUsd": 7.611637399999999,
-      "turns": 94
+      "turns": 103
     }
   },
   "poignee_goyot_p1": {
     "brief": "here a handle for boat window, in plastic injection.\n\nWhat the person asked for on an earlier model of this part:\n- make the bottom flat to be put against a 3d printer bed\n- add ribs to reinforce this part\n- les rainures ne sont pas faites correctement et ne sont pas identique a l'original\n- fillet missing\n- fillet missing\n- One missing rainure",
+    "excuses": [
+      {
+        "point": [
+          -41.84396470225093,
+          29.15388535787575,
+          -270.932703320948
+        ],
+        "radius": 3,
+        "why": "make the bottom flat to be put against a 3d printer bed"
+      },
+      {
+        "point": [
+          -27.07748688490894,
+          29.847125377559536,
+          -274.4186157099368
+        ],
+        "radius": 3,
+        "why": "add ribs to reinforce this part"
+      },
+      {
+        "point": [
+          -8.289501058297331,
+          43.70323374927689,
+          -267.78406816678444
+        ],
+        "radius": 3,
+        "why": "les rainures ne sont pas faites correctement et ne sont pas identique a l'original"
+      },
+      {
+        "point": [
+          -0.0698655248995763,
+          50.5055916749786,
+          -265.9884741286935
+        ],
+        "radius": 3,
+        "why": "fillet missing"
+      },
+      {
+        "point": [
+          -34.02770970646822,
+          16.033335690691526,
+          -276.3741097380879
+        ],
+        "radius": 3,
+        "why": "fillet missing"
+      },
+      {
+        "point": [
+          -1.79676954872378,
+          41.66579849224359,
+          -267.01507498715375
+        ],
+        "radius": 3,
+        "why": "One missing rainure"
+      }
+    ],
     "reference": {
       "withinPct": 89.5,
       "p99": 0.8206992149353027,
       "volumeErrorPct": 0.2440497335701597,
       "features": 57,
       "costUsd": 22.663375600000002,
-      "turns": 129
+      "turns": 175
     }
   },
   "support_arctic": {
@@ -53,30 +205,117 @@
       "p99": 1.0230951309204102,
       "volumeErrorPct": 0.75,
       "features": 33,
+      "costUsd": 4.873469600000001,
       "turns": 80
     }
   },
   "embout_chaise": {
     "profile": "fonderie",
     "brief": "What the person asked for on an earlier model of this part:\n- Met un fillet de 1mm\n- augmente l'epaisseur de 1mm vers l'interrieur\n- small fillet here\n- for the last small fillet, I wanted a 0.2mm fillet\n- add 2mm fillet",
+    "excuses": [
+      {
+        "point": [
+          -19.59894629947748,
+          21.801829387089462,
+          -259.95566346065164
+        ],
+        "radius": 3,
+        "why": "Met un fillet de 1mm"
+      },
+      {
+        "point": [
+          16.66466236171189,
+          13.976217360539298,
+          -228.34287683184067
+        ],
+        "radius": 3,
+        "why": "augmente l'epaisseur de 1mm vers l'interrieur"
+      },
+      {
+        "point": [
+          -0.64104219425354,
+          53.953559004744946,
+          -241.9026365759941
+        ],
+        "radius": 3,
+        "why": "small fillet here"
+      },
+      {
+        "point": [
+          -23.672312947965473,
+          36.241810298704884,
+          -238.21581616143982
+        ],
+        "radius": 3,
+        "why": "add 2mm fillet"
+      }
+    ],
     "reference": {
       "withinPct": 65.3,
       "p99": 1.8922388553619385,
       "volumeErrorPct": 0.6032909345949964,
       "features": 20,
-      "turns": 61
+      "costUsd": 6.122062999999999,
+      "turns": 144
     }
   },
   "Mesh_Project_20260921111303": {
     "profile": "fonderie",
     "brief": "cover for electric box, in plastic\n\nWhat the person asked for on an earlier model of this part:\n- Do not reproduce these holes\n- Make this face flat, to be put against the bed for 3d print it\n- remove this, make flat",
+    "excuses": [
+      {
+        "point": [
+          -69.09853567826467,
+          7.942823885931311,
+          -299.19449457712744
+        ],
+        "radius": 3,
+        "why": "Do not reproduce these holes"
+      },
+      {
+        "point": [
+          21.948623525379105,
+          -47.12729296038984,
+          -275.8238848412361
+        ],
+        "radius": 3,
+        "why": "Do not reproduce these holes"
+      },
+      {
+        "point": [
+          -48.59194269787575,
+          -17.751772767789987,
+          -292.70489125614625
+        ],
+        "radius": 3,
+        "why": "Make this face flat, to be put against the bed for 3d print it"
+      },
+      {
+        "point": [
+          -70.6530745154104,
+          8.37868163656691,
+          -298.83357356332976
+        ],
+        "radius": 3,
+        "why": "remove this, make flat"
+      },
+      {
+        "point": [
+          27.360257927804128,
+          -48.429883315162336,
+          -275.39310581670316
+        ],
+        "radius": 3,
+        "why": "make it flat"
+      }
+    ],
     "reference": {
       "withinPct": 96.6,
       "p99": 0.7967764735221863,
-      "volumeErrorPct": 1.98,
-      "features": 20,
-      "costUsd": 6.7984026,
-      "turns": 36
+      "volumeErrorPct": 0.7114257028112447,
+      "features": 21,
+      "costUsd": 9.8910152,
+      "turns": 118
     }
   }
 }

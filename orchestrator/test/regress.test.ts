@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { benchFromJob, compareRegress, fixtureSet, referenceChecks, regressTable, resultReadings, SYNTHETIC, type RegressResult } from '../src/regress.ts'
 import { Journal } from '../src/journal.ts'
-import { appendMetrics } from '../src/metrics.ts'
 import { upstreamStatus } from '../src/sync-check.ts'
 import { readPin, type RunMetrics } from '../src/metrics.ts'
 import { REPO } from '../src/upstream-adapter/index.ts'
@@ -127,15 +126,22 @@ test('a real job becomes a fixture: its scan, profile, brief and notes, and its 
   j.append('job.profile_set', { profile: 'fonderie' })
   j.append('job.brief_set', { text: 'battery cover' })
   j.append('note.created', { noteId: 'n1', text: 'add 1 mm fillets', priority: 'correction', anchor: { kind: 'part' } })
+  j.append('note.created', { noteId: 'n2', text: 'make this face flat', priority: 'correction', anchor: { kind: 'region', point: [1, 2, 3], radius: 4 } })
+  j.append('note.created', { noteId: 'n3', text: 'not done', priority: 'correction', anchor: { kind: 'region', point: [9, 9, 9], radius: 1 } })
+  j.append('note.resolved', { noteId: 'n2', outcome: 'applied', reply: '' })
+  j.append('note.resolved', { noteId: 'n3', outcome: 'declined', reply: '' })
   j.append('validation.result', { metrics: { withinPct: 88.5, p99: 0.7, volumeErrorPct: 1.2 }, met: false, failed: [], profile: 'fonderie', criteria: { tolerance: 0.3, minWithinPct: 80, maxDeviation: 1, maxVolumeErrorPct: 5 }, phase: 'final', iteration: 0 } as any)
-  appendMetrics(root, { jobId: 'J1', turns: 40, costUsd: 3.5 } as RunMetrics)
-  appendMetrics(root, { jobId: 'J1', turns: 10, costUsd: 1 } as RunMetrics)
+  // Every run's sessions, from the journal: metrics.jsonl misses a run that ended without its record.
+  j.append('usage.recorded', { usage: { input_tokens: 0, output_tokens: 0 }, turn: 40, total: true, costUsd: 3.5 })
+  j.append('usage.recorded', { usage: { input_tokens: 0, output_tokens: 0 }, turn: 10, total: true, costUsd: 1 })
   const path = benchFromJob('J1', root, dir)
   assert.equal(path, join(dir, 'cap_batterie.stl'))
   assert.equal(readFileSync(path, 'utf8'), 'solid')
   const e = JSON.parse(readFileSync(join(dir, 'expectations.json'), 'utf8')).cap_batterie
   assert.equal(e.profile, 'fonderie')
-  assert.match(e.brief, /^battery cover\n\nWhat the person asked for .*:\n- add 1 mm fillets$/s)
+  assert.match(e.brief, /^battery cover\n\nWhat the person asked for .*:\n- add 1 mm fillets\n- make this face flat\n- not done$/s)
+  // Where an applied note was, so the run excuses that place as the job did; a declined note excuses nothing.
+  assert.deepEqual(e.excuses, [{ point: [1, 2, 3], radius: 4, why: 'make this face flat' }])
   assert.deepEqual(e.reference, { withinPct: 88.5, p99: 0.7, volumeErrorPct: 1.2, costUsd: 4.5, turns: 50 })
 })
 
@@ -163,4 +169,17 @@ test('the reference is the result: the chosen snapshot when the person took one,
   assert.deepEqual(resultReadings(events), { withinPct: 70, p99: 0.4, volumeErrorPct: 0.5, features: 8 }, 'the run’s own result: its final validation, its last model')
   events.push(ev('job.result_chosen', { n: 1, step: '/s1', project: '/p1' }), ev('job.approved', {}))
   assert.deepEqual(resultReadings(events), { withinPct: 80, p99: 0.4, volumeErrorPct: 0.5, features: 5 }, 'checkpoint 1 and its own validation')
+})
+
+test('a job costs every run of it: sessions at the CLI total, a session cut short at its turns and the configured price', async () => {
+  const { journalSpend } = await import('../src/regress.ts')
+  const pricing = { currency: 'USD', models: { m: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } } }
+  let seq = 0
+  const use = (data: Record<string, unknown>) => ({ seq: seq++, ts: '2026-01-01T00:00:00Z', type: 'usage.recorded', data: { usage: { input_tokens: 1, output_tokens: 0 }, model: 'm', turn: 1, ...data } }) as never
+  const events = [
+    use({}), use({}), use({ total: true, turn: 2, costUsd: 5 }), // reported by the CLI
+    use({}), use({}), use({}), use({ total: true, turn: 0, usage: { input_tokens: 0, output_tokens: 0 } }), // cut short: no total of its own
+    use({}), // still running
+  ]
+  assert.deepEqual(journalSpend(events, pricing), { costUsd: 5 + 3 + 1, turns: 2 + 3 + 1 })
 })
