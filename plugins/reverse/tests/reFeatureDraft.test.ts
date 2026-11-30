@@ -8,6 +8,9 @@ import { findRegions } from '../core/regions'
 import { addRectangle, emptySketch } from '../core/sketch'
 import { useStore } from '../../../src/state/store'
 import { DEFAULT_FILLET_MM, DEFAULT_WALL_MM, editingFeatureId, featureDraftReady, featureOfDraft, historyEditOf, openFeatureEditor, reEditorOpen, snapFaceOf, snapPlanOf, trimToleranceFor, useReverse } from '../state/reStore'
+import { appHistory, history as h, undo } from './reUndo'
+
+appHistory()
 
 const face = (hash: number, dir: [number, number, number]): FaceInfo => ({ hash, fingerprint: { kind: 'plane', centroid: [0, 0, 5], dir, area: 100, origin: 2 } })
 const edge = (hash: number): EdgeInfo => ({ hash, fingerprint: { kind: 'line', mid: [20, 0, 10], dir: [1, 0, 0], length: 40, faces: [{ kind: 'plane', dir: [0, -1, 0] }, { kind: 'plane', dir: [0, 0, 1] }], origin: 2 }, faces: [], ends: [[0, 0, 10], [40, 0, 10]], endTangents: [[1, 0, 0], [1, 0, 0]], polyline: new Float32Array(0) })
@@ -65,7 +68,7 @@ describe('the feature drafts', () => {
     expect(s.featureDraft).toBeNull()
     const f = s.features[0]
     expect(f.kind === 'fillet' && f.name === 'Fillet 1' && f.body === 2 && f.edges.length === 1 && f.edges[0].kind === 'line').toBe(true)
-    expect(s.past.length).toBe(1)
+    expect(h().past.length).toBe(1)
     // Reopened: the picks come back as fingerprints without a hash.
     s.editFeature(3)
     const e = useReverse.getState().featureDraft!
@@ -298,7 +301,7 @@ describe('the feature drafts', () => {
     useReverse.getState().cancelFeature()
   })
 
-  it('a moved face is a Move face in the list — or, ticked, goes into the extrude that made it: the list is edited, nothing is added, and Ctrl+Z takes it back', () => {
+  it('a moved face is a Move face in the list — or, ticked, goes into the extrude that made it: the list is edited, nothing is added, and Ctrl+Z takes it back', async () => {
     const sketch = emptySketch()
     addRectangle(sketch, [0, 0], [40, 20])
     const frame = { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], basisU: [1, 0, 0] as [number, number, number], basisV: [0, 1, 0] as [number, number, number] }
@@ -317,7 +320,7 @@ describe('the feature drafts', () => {
     expect(historyEditOf(useReverse.getState().featureDraft!, useReverse.getState().features)).toBeNull()
     expect(useReverse.getState().commitFeature()).toBe(3)
     expect(useReverse.getState().features.map((f) => f.kind)).toEqual(['sketch', 'extrude', 'moveFace'])
-    useReverse.getState().undoFeatures()
+    await undo()
     expect(useReverse.getState().features).toHaveLength(2)
     useReverse.getState().startFeature('moveFace', { body: 2, faces: [top] })
     useReverse.getState().setFeatureDraft({ offset: 2, history: true })
@@ -328,7 +331,7 @@ describe('the feature drafts', () => {
     expect(s.features).toHaveLength(2)
     const e = s.features[1]
     expect(e.kind === 'extrude' && e.extent).toEqual({ kind: 'distance', from: 0, to: 12 })
-    s.undoFeatures()
+    await undo()
     s = useReverse.getState()
     const back = s.features[1]
     expect(back.kind === 'extrude' && back.extent).toEqual({ kind: 'distance', from: 0, to: 10 })

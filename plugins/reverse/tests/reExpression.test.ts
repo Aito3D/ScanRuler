@@ -4,7 +4,7 @@
 // the names an expression uses, and a name rewritten.
 
 import { describe, expect, it } from 'vitest'
-import { ANGLE, evaluate, evaluateFor, formatValue, isPlainNumber, LENGTH, plainNumber, references, renameIn, UNITLESS, validName, type Scope, type Value } from '../core/expression'
+import { ANGLE, evaluate, evaluateFor, formatValue, isPlainNumber, LENGTH, references, renameIn, UNITLESS, validName, type Scope, type Value } from '../core/expression'
 
 const scope =
   (vars: Record<string, Value>): Scope =>
@@ -198,8 +198,6 @@ describe('reading without evaluating', () => {
     expect(isPlainNumber('-25')).toBe(false)
     expect(isPlainNumber('25/2')).toBe(false)
     expect(isPlainNumber('width')).toBe(false)
-    expect(plainNumber('12.5')).toBe(12.5)
-    expect(plainNumber('12.5/2')).toBeNull()
   })
 
   it('judges a parameter name', () => {

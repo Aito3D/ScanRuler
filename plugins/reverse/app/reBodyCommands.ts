@@ -140,11 +140,12 @@ export const bodySet: Command<{ body: Ref; name?: string | null; color?: string 
     const b = bodyNamed(body)
     const hex = typeof color === 'string' ? bodyColorOf(color) : color
     if (hex === null && typeof color === 'string') invalid(`“${color}” is no colour — give #rrggbb, #rgb or one of ${BODY_SWATCHES.map((x) => x.name).join(', ')}.`)
-    if (typeof name === 'string' && name.trim() && re().bodies.some((x) => x.id !== b.id && x.name.toLowerCase() === name.trim().toLowerCase())) invalid(`Another body is called “${name.trim()}” — bodies go by their names in the commands and in a STEP file; give it another.`)
-    await change(() => {
-      if (name !== undefined || color !== undefined) re().setBodyStyle(b.id, { ...(name !== undefined ? { name } : {}), ...(color !== undefined ? { color: hex } : {}) })
-      if (visible !== undefined) re().setBodiesVisible([b.id], visible)
+    const why = await change(() => {
+      const refused = name !== undefined || color !== undefined ? re().setBodyStyle(b.id, { ...(name !== undefined ? { name } : {}), ...(color !== undefined ? { color: hex } : {}) }) : null
+      if (!refused && visible !== undefined) re().setBodiesVisible([b.id], visible)
+      return refused
     })
+    if (why) invalid(why)
     return { body: bodiesOut(session()).find((x) => x.id === b.id) ?? null }
   },
 }

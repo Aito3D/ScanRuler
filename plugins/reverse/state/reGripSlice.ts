@@ -79,6 +79,7 @@ export const gripSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'preview'
       } else if (phase === 'move' && gripStart && 'angleDeg' in gripStart) {
         set({ revolveDraft: unlinkSlots({ ...s.revolveDraft, angleDeg: dragRevolveAngle(gripStart.angleDeg, delta, revolveMaxDeg(s.revolveDraft.pitch)) }, gripSlotPaths('turn', null)) })
       } else if (phase === 'end') gripStart = null
+      return
     }
     const d = s.featureDraft
     if (d && d.kind === 'moveFace' && side === 'move') {

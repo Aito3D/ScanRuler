@@ -1,41 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Bookkeeping over the feature list, shared by the store's actions: the undo
-// snapshots of the list, the parameters a change of key number follows, the
-// sketches a feature uses and hides, the names features and bodies get, and
-// the editors an action that opens one closes.
+// Bookkeeping over the feature list, shared by the store's actions: the
+// parameters a change of key number follows, the sketches a feature uses and
+// hides, the names features and bodies get, and the editors an action that
+// opens one closes.
 
 import { useStore } from '../../../src/state/store'
 import { NO_PICK } from '../core/bodyFolders'
 import { bodyMaker, type Feature, islandOf } from '../core/features'
-import { applyParameters, applySketchExpressions, applySlots, evaluateParameters, type ExprMap, type Parameter, type ParameterTable, renameInFeature, renameInSketch, unlinkSlot } from '../core/parameters'
+import { applyParameters, applySketchExpressions, applySlots, type ExprMap, type Parameter, type ParameterTable, renameInFeature, renameInSketch, unlinkSlot } from '../core/parameters'
 import { type FeatureGripSide, isMoveGripSide } from '../core/preview'
 import { findRegions } from '../core/regions'
 import { cloneSketch, type Sketch } from '../core/sketch'
 import { bodyColor, moveSlotPath, snapDraftOf } from './reDrafts'
 import { settle } from './reSketchDraft'
 import type { ReState } from './reStore'
-import type { BodyInfo, BodyStyles, ExtrudeDraft, FeatureDraft, FeatureSnapshot, PreviewInfo, RevolveDraft } from './reTypes'
-
-const MAX_FEATURE_HISTORY = 40
-
-/** The feature list as it stands, put on the past before a change — and
- *  the future let go, since a change after an undo is a new branch. */
-export function remember(s: Pick<ReState, 'features' | 'rolledBack' | 'nextFeatureId' | 'nextOfKind' | 'parameters' | 'nextParameterId' | 'bodyStyles' | 'bodyFolders' | 'past'>): { past: FeatureSnapshot[]; future: FeatureSnapshot[] } {
-  return {
-    past: [...s.past.slice(-(MAX_FEATURE_HISTORY - 1)), snapshotOf(s)],
-    future: [],
-  }
-}
-
-export function snapshotOf(s: Pick<ReState, 'features' | 'rolledBack' | 'nextFeatureId' | 'nextOfKind' | 'parameters' | 'nextParameterId' | 'bodyStyles' | 'bodyFolders'>): FeatureSnapshot {
-  return { features: s.features, rolledBack: s.rolledBack, nextFeatureId: s.nextFeatureId, nextOfKind: s.nextOfKind, parameters: s.parameters, nextParameterId: s.nextParameterId, bodyStyles: s.bodyStyles, bodyFolders: s.bodyFolders }
-}
-
-/** A snapshot put back: the features and the parameters together, the
- *  table evaluated again from them. */
-export function restored(snap: FeatureSnapshot): Pick<ReState, 'features' | 'rolledBack' | 'nextFeatureId' | 'nextOfKind' | 'parameters' | 'nextParameterId' | 'bodyStyles' | 'bodyFolders' | 'parameterTable'> {
-  return { ...snap, parameterTable: evaluateParameters(snap.parameters) }
-}
+import type { BodyInfo, BodyStyles, ExtrudeDraft, FeatureDraft, PreviewInfo, RevolveDraft } from './reTypes'
 
 /** The slot paths a grip's drag — or the number typed into its field —
  *  writes: the expression behind each is let go, the number standing. */

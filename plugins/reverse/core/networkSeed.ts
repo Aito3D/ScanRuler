@@ -28,8 +28,10 @@
 // inside the polygon there.
 
 import type { ScanPaths } from '../../../src/core/geometry/scanPath'
+import type { Vec2 } from '../../../src/core/flat/types'
 import type { Vec3 } from '../../../src/core/types'
 import { cross, dot, sub } from '../../../src/core/vec'
+import { pointInPolygon } from './regions'
 
 /** The grid the flattened loop is searched on, a side, and once more round
  *  the best of it. */
@@ -94,13 +96,14 @@ function farthestInside(xs: readonly number[], ys: readonly number[]): { x: numb
     y0 = Math.min(y0, ys[i])
     y1 = Math.max(y1, ys[i])
   }
+  const poly = xs.map((x, i): Vec2 => [x, ys[i]])
   let best: { x: number; y: number; distance: number } | null = null
   const search = (ax: number, bx: number, ay: number, by: number) => {
     for (let i = 0; i < GRID; i++) {
       for (let j = 0; j < GRID; j++) {
         const x = ax + ((i + 0.5) / GRID) * (bx - ax)
         const y = ay + ((j + 0.5) / GRID) * (by - ay)
-        if (!insidePolygon(xs, ys, x, y)) continue
+        if (!pointInPolygon([x, y], poly)) continue
         const d = polygonDistance(xs, ys, x, y)
         if (!best || d > best.distance) best = { x, y, distance: d }
       }
@@ -167,6 +170,7 @@ function lineTriangle(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3): number | n
  *  inside; the one farthest from the loop. */
 function steppedIn(scan: ScanPaths, pts: readonly Vec3[], flat: { c: Vec3; n: Vec3; u: Vec3; v: Vec3; xs: readonly number[]; ys: readonly number[] }): Vec3 | null {
   const { c, n, u, v, xs, ys } = flat
+  const poly = xs.map((x, i): Vec2 => [x, ys[i]])
   const m = pts.length
   let area = 0
   for (let i = 0; i < m; i++) area += xs[i] * ys[(i + 1) % m] - xs[(i + 1) % m] * ys[i]
@@ -186,21 +190,13 @@ function steppedIn(scan: ScanPaths, pts: readonly Vec3[], flat: { c: Vec3; n: Ve
       const back = scan.closestInside(q)
       if (!back) break
       const r = back.point
-      if (!insidePolygon(xs, ys, dot(sub(r, c), u), dot(sub(r, c), v))) continue
+      if (!pointInPolygon([dot(sub(r, c), u), dot(sub(r, c), v)], poly)) continue
       const d = nearestOf(r, pts)
       if (!best || d > best.distance) best = { at: r, distance: d }
       break
     }
   }
   return best ? best.at : (scan.closestInside(pts[0])?.point ?? null)
-}
-
-function insidePolygon(xs: readonly number[], ys: readonly number[], x: number, y: number): boolean {
-  let inside = false
-  for (let i = 0, j = xs.length - 1; i < xs.length; j = i++) {
-    if (ys[i] > y !== ys[j] > y && x < ((xs[j] - xs[i]) * (y - ys[i])) / (ys[j] - ys[i]) + xs[i]) inside = !inside
-  }
-  return inside
 }
 
 function polygonDistance(xs: readonly number[], ys: readonly number[], x: number, y: number): number {

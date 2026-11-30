@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The Reverse engineer store: the undo stack over the feature list, the
-// sketch's exits, and the paths from a sketch straight into a feature.
+// The Reverse engineer store: the feature list in the app's undo history,
+// the sketch's exits, and the paths from a sketch straight into a feature.
 // Plain zustand, no DOM.
 
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -11,8 +11,10 @@ import { coordinatePlaneShown, editingFeatureId, featuresToBuild, gripFieldValue
 import { islandId } from '../core/features'
 import { useStore } from '../../../src/state/store'
 import { XY } from './reKit'
+import { appHistory, history as h, redo, undo } from './reUndo'
 
 const s = () => useReverse.getState()
+appHistory()
 
 /** A sketch with one closed square, finished. Returns its feature id. */
 function finishSquare(size = 10): number {
@@ -37,8 +39,6 @@ beforeEach(() => {
     sketchDraft: null,
     extrudeDraft: null,
     revolveDraft: null,
-    past: [],
-    future: [],
     selection: null,
     gripField: null,
     buildVersion: 0,
@@ -46,65 +46,65 @@ beforeEach(() => {
 })
 
 describe('feature undo', () => {
-  it('takes a finished sketch back and brings it again', () => {
+  it('takes a finished sketch back and brings it again', async () => {
     finishSquare()
     expect(s().features).toHaveLength(1)
-    expect(s().canUndo()).toBe(true)
-    expect(s().canRedo()).toBe(false)
-    s().undoFeatures()
+    expect((h().past.length > 0)).toBe(true)
+    expect((h().future.length > 0)).toBe(false)
+    await undo()
     expect(s().features).toHaveLength(0)
-    expect(s().canRedo()).toBe(true)
-    s().redoFeatures()
+    expect((h().future.length > 0)).toBe(true)
+    await redo()
     expect(s().features).toHaveLength(1)
     expect(s().features[0].name).toBe('Sketch 1')
   })
 
-  it('restores the names and ids the list had, so a redone feature is the same feature', () => {
+  it('restores the names and ids the list had, so a redone feature is the same feature', async () => {
     const id = finishSquare()
     s().startExtrude(id)
     const eid = s().commitExtrude()
     expect(eid).not.toBeNull()
     expect(s().features.map((f) => f.id)).toEqual([id, eid])
-    s().undoFeatures()
-    s().undoFeatures()
+    await undo()
+    await undo()
     expect(s().features).toHaveLength(0)
     expect(s().nextFeatureId).toBe(1)
-    s().redoFeatures()
-    s().redoFeatures()
+    await redo()
+    await redo()
     expect(s().features.map((f) => f.id)).toEqual([id, eid])
     expect(s().nextFeatureId).toBe(eid! + 1)
     expect(s().features[1].name).toBe('Extrude 1')
   })
 
-  it('a new commit after an undo drops what could have been redone', () => {
+  it('a new commit after an undo drops what could have been redone', async () => {
     finishSquare()
-    s().undoFeatures()
-    expect(s().canRedo()).toBe(true)
+    await undo()
+    expect((h().future.length > 0)).toBe(true)
     finishSquare(20)
-    expect(s().canRedo()).toBe(false)
+    expect((h().future.length > 0)).toBe(false)
     expect(s().features).toHaveLength(1)
   })
 
-  it('undoes a removal and a visibility toggle', () => {
+  it('undoes a removal and a visibility toggle', async () => {
     const id = finishSquare()
     s().toggleFeatureVisible(id)
     expect(s().features[0].visible).toBe(false)
-    s().undoFeatures()
+    await undo()
     expect(s().features[0].visible).toBe(true)
     s().removeFeature(id)
     expect(s().features).toHaveLength(0)
-    s().undoFeatures()
+    await undo()
     expect(s().features).toHaveLength(1)
   })
 
-  it('hides the sketch a new extrude used, the undo showing it again, an edit leaving the eye alone', () => {
+  it('hides the sketch a new extrude used, the undo showing it again, an edit leaving the eye alone', async () => {
     const id = finishSquare()
     s().startExtrude(id)
     const eid = s().commitExtrude()!
     expect(s().features[0].visible).toBe(false)
-    s().undoFeatures()
+    await undo()
     expect(s().features[0].visible).toBe(true)
-    s().redoFeatures()
+    await redo()
     s().toggleFeatureVisible(id)
     expect(s().features[0].visible).toBe(true)
     s().editExtrude(eid)
@@ -136,29 +136,29 @@ describe('feature undo', () => {
     expect(shown()[d]).toBe(false)
   })
 
-  it('closes an open feature editor rather than leaving it on a list that changed under it', () => {
+  it('waits while a feature box is open rather than changing the list under it', async () => {
     const id = finishSquare()
     s().startExtrude(id)
     expect(s().extrudeDraft).not.toBeNull()
-    s().undoFeatures()
-    expect(s().extrudeDraft).toBeNull()
-    expect(s().features).toHaveLength(0)
+    await undo()
+    expect(s().extrudeDraft).not.toBeNull()
+    expect(s().features).toHaveLength(1)
   })
 
-  it('asks for a rebuild', () => {
+  it('asks for a rebuild', async () => {
     const before = s().buildVersion
     finishSquare()
     const after = s().buildVersion
     expect(after).toBeGreaterThan(before)
-    s().undoFeatures()
+    await undo()
     expect(s().buildVersion).toBeGreaterThan(after)
   })
 
-  it('does nothing with nothing to undo', () => {
-    s().undoFeatures()
-    s().redoFeatures()
+  it('does nothing with nothing to undo', async () => {
+    await undo()
+    await redo()
     expect(s().features).toHaveLength(0)
-    expect(s().canUndo()).toBe(false)
+    expect((h().past.length > 0)).toBe(false)
   })
 })
 
@@ -252,12 +252,12 @@ describe('the sketch’s exits', () => {
     expect(s().commitSketch()).toBeNull()
     expect(s().sketchDraft).toBeNull()
     expect(s().features).toHaveLength(0)
-    expect(s().canUndo()).toBe(false)
+    expect((h().past.length > 0)).toBe(false)
   })
 
-  it('a discarded new sketch is Finish then Undo', () => {
+  it('a discarded new sketch is Finish then Undo', async () => {
     finishSquare()
-    s().undoFeatures()
+    await undo()
     expect(s().features).toHaveLength(0)
     expect(s().sketchDraft).toBeNull()
   })
@@ -384,16 +384,16 @@ describe('the rollback bar', () => {
     expect(s().rolledBack.map((f) => f.id)).toEqual([extrude, second])
     expect(s().buildVersion).toBeGreaterThan(built)
     // Not an undo step: nothing of the model changed.
-    const steps = s().past.length
+    const steps = h().past.length
     const inserted = finishSquare(2)
-    expect(s().past.length).toBe(steps + 1)
+    expect(h().past.length).toBe(steps + 1)
     expect(s().features.map((f) => f.id)).toEqual([sketch, inserted])
     s().rollTo(null)
     expect(s().features.map((f) => f.id)).toEqual([sketch, inserted, extrude, second])
     expect(s().rolledBack).toHaveLength(0)
   })
 
-  it('travels with undo, keeps a feature others below it stand on, and stands still under an open editor', () => {
+  it('travels with undo, keeps a feature others below it stand on, and stands still under an open editor', async () => {
     const sketch = finishSquare()
     s().startExtrude(sketch)
     s().commitExtrude()
@@ -402,7 +402,7 @@ describe('the rollback bar', () => {
     s().removeFeature(sketch)
     expect(s().features).toHaveLength(1)
     finishSquare(3)
-    s().undoFeatures()
+    await undo()
     expect(s().features).toHaveLength(1)
     expect(s().rolledBack).toHaveLength(1)
     s().startSketch({ kind: 'world', axis: 'z', offset: 0 }, XY)
@@ -413,6 +413,36 @@ describe('the rollback bar', () => {
     s().rollTo(0)
     expect(s().features).toHaveLength(0)
     expect(s().rolledBack).toHaveLength(2)
+  })
+})
+
+describe('features moved past the rollback bar', () => {
+  it('keeps the bar under the moved features when every feature above it moves', () => {
+    const [a, b, c, d] = [finishSquare(), finishSquare(2), finishSquare(3), finishSquare(4)]
+    s().rollTo(2)
+    expect(s().moveFeatures([a, b], c)).toBeNull()
+    expect(s().features.map((f) => f.id)).toEqual([c, a, b])
+    expect(s().rolledBack.map((f) => f.id)).toEqual([d])
+    // With the bar at the very top, nothing comes out from under it.
+    s().rollTo(0)
+    expect(s().moveFeatures([a], d)).toBeNull()
+    expect(s().features).toEqual([])
+    expect(s().rolledBack).toHaveLength(4)
+  })
+})
+
+describe('a feature taken away with its box open', () => {
+  it('closes the box as Cancel does, the ghost, the grip field and the pick with it', () => {
+    const sketch = finishSquare()
+    s().startExtrude(sketch)
+    const extrude = s().commitExtrude()!
+    s().editExtrude(extrude)
+    useReverse.setState({ preview: { status: 'building' }, gripField: 'extrudeTo', bodyPick: { mode: 'faces', bodies: null } })
+    s().removeFeature(extrude)
+    expect(s().extrudeDraft).toBeNull()
+    expect(s().preview).toEqual({ status: 'idle' })
+    expect(s().gripField).toBeNull()
+    expect(s().bodyPick).toBeNull()
   })
 })
 
@@ -447,7 +477,7 @@ describe('a feature reopened for editing', () => {
     s().startExtrude(sketch)
     s().commitExtrude()
     const features = s().features
-    const past = s().past.length
+    const past = h().past.length
     s().editSketch(sketch)
     // A tool picked up and a drawing begun and taken back are no change.
     s().setSketchTool('rectangle')
@@ -459,14 +489,14 @@ describe('a feature reopened for editing', () => {
     expect(s().sketchDraft).toBeNull()
     expect(s().features).toBe(features)
     expect(featuresToBuild(s())).toBe(features)
-    expect(s().past).toHaveLength(past)
+    expect(h().past).toHaveLength(past)
     expect(s().buildVersion).toBeGreaterThan(opened)
     // A new name is a change, and so is a piece drawn.
     s().editSketch(sketch)
     s().setSketchName('Base')
     s().commitSketch()
     expect(s().features[0].name).toBe('Base')
-    expect(s().past).toHaveLength(past + 1)
+    expect(h().past).toHaveLength(past + 1)
     s().editSketch(sketch)
     s().setSketchTool('rectangle')
     s().sketchClick([20, 0], 0.5, false, { off: true })
@@ -474,7 +504,7 @@ describe('a feature reopened for editing', () => {
     s().commitSketch()
     const kept = s().features[0]
     expect(kept.kind === 'sketch' && kept.sketch.entities.length).toBe(8)
-    expect(s().past).toHaveLength(past + 2)
+    expect(h().past).toHaveLength(past + 2)
   })
 
   it('does not roll back while a new feature is set up', () => {
@@ -792,7 +822,7 @@ describe('a sketch on a body’s face after a build', () => {
     expect(sketch.kind === 'sketch' && sketch.frame).toEqual(at12)
     expect(sketch.kind === 'sketch' && sketch.plane.kind === 'bodyFace' && sketch.plane.frame).toEqual(at12)
     expect(s().buildVersion).toBe(7)
-    expect(s().past).toEqual([])
+    expect(h().past).toEqual([])
     // The same frame again changes nothing.
     const before = s().features
     s().finishBuild([{ id: 4, status: 'ok', sketchFrame: { sketchId: 3, frame: at12 } }], [])
@@ -808,14 +838,13 @@ describe('a sketch on a body’s face after a build', () => {
     useReverse.setState({
       features: [{ id: 3, kind: 'sketch', name: 'Sketch 3', plane: { kind: 'world', axis: 'z', offset: 10 }, frame: at10, sketch: drawn, visible: true }],
       buildVersion: 7,
-      past: [],
     })
     s().finishBuild([{ id: 3, status: 'ok', sketch: solved }], [])
     const sketch = s().features[0]
     expect(sketch.kind === 'sketch' && sketch.sketch).toBe(solved)
     expect(sketch.kind === 'sketch' && sketch.frame).toBe(at10)
     expect(s().buildVersion).toBe(7)
-    expect(s().past).toEqual([])
+    expect(h().past).toEqual([])
   })
 })
 
@@ -856,6 +885,19 @@ describe('the body list', () => {
     // A new scan starts from the stage's own say again.
     s().reset()
     expect(s().planesShown).toEqual({})
+  })
+
+  it('starts a new scan’s names from one and its switches as the workspace opens', () => {
+    finishSquare()
+    s().setScanSeeThrough(false)
+    s().setBodiesSeeThrough(true)
+    s().setElementsShown(false)
+    s().reset()
+    expect(s().nextFeatureId).toBe(1)
+    expect(s().nextOfKind).toEqual({})
+    expect([s().scanSeeThrough, s().bodiesSeeThrough, s().elementsShown]).toEqual([null, false, true])
+    expect(finishSquare()).toBe(1)
+    expect(s().features[0].name).toBe('Sketch 1')
   })
 })
 

@@ -16,6 +16,7 @@ import { buildBinaryStl } from '../../../src/core/exportStl'
 import { wantedSpacing } from '../../../src/core/deviation/onReference'
 import { meshDeflection } from './buildTypes'
 import type { KernelMesh } from './kernel'
+import { mergeMeshes } from './move'
 
 /** The name the reference carries in the Deviation workspace and in the
  *  report. */
@@ -50,30 +51,10 @@ export function mapChord(tolerance: number): number {
 export const VIEW_MESH_MAP_TOLERANCE = meshDeflection(Infinity) / MAP_CHORD_PER_TOLERANCE
 export const VIEW_MESH_MAP_SPACING = wantedSpacing(VIEW_MESH_MAP_TOLERANCE)
 
-/** Several meshes as one, the indices moved along. */
-export function mergeMeshes(meshes: readonly Pick<KernelMesh, 'positions' | 'indices'>[]): { positions: Float32Array; indices: Uint32Array } {
-  let vertices = 0
-  let corners = 0
-  for (const m of meshes) {
-    vertices += m.positions.length / 3
-    corners += m.indices.length
-  }
-  const positions = new Float32Array(vertices * 3)
-  const indices = new Uint32Array(corners)
-  let v = 0
-  let c = 0
-  for (const m of meshes) {
-    positions.set(m.positions, v * 3)
-    for (let i = 0; i < m.indices.length; i++) indices[c + i] = m.indices[i] + v
-    v += m.positions.length / 3
-    c += m.indices.length
-  }
-  return { positions, indices }
-}
 
 /** The bodies' meshes as the bytes of a binary STL, or null with no
  *  triangle among them. */
-export function compareReferenceStl(meshes: readonly Pick<KernelMesh, 'positions' | 'indices'>[]): ArrayBuffer | null {
+export function compareReferenceStl(meshes: readonly KernelMesh[]): ArrayBuffer | null {
   const merged = mergeMeshes(meshes)
   if (merged.indices.length < 3) return null
   return buildBinaryStl(merged.positions, merged.indices, null, 'ScanRuler - bodies from Reverse engineer')

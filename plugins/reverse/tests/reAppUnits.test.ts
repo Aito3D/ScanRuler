@@ -22,7 +22,7 @@ function finishSquare(size = 10): number {
 }
 
 beforeEach(() => {
-  useReverse.setState({ features: [], rolledBack: [], featureDraft: null, nextFeatureId: 1, nextOfKind: {}, results: {}, bodies: [], sketchDraft: null, extrudeDraft: null, revolveDraft: null, past: [] })
+  useReverse.setState({ features: [], rolledBack: [], featureDraft: null, nextFeatureId: 1, nextOfKind: {}, results: {}, bodies: [], sketchDraft: null, extrudeDraft: null, revolveDraft: null })
 })
 
 afterEach(() => usePrefs.setState({ units: 'mm' }))

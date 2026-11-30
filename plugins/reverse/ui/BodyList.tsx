@@ -468,6 +468,7 @@ function BodyRow({ body: b, depth, onPick, onMenu, rowEvents, ...m }: RowMarks &
   const [naming, setNaming] = useState(false)
   const [painting, setPainting] = useState(false)
   const name = (text: string) => {
+    // A name another body has is refused: the row keeps the one it had.
     re.getState().setBodyStyle(b.id, { name: text })
     setNaming(false)
   }

@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Vec3 } from '../../../src/core/types'
 import { Builder, type BuiltBody } from '../core/build'
-import { edgeSegments, edgeShares, outlineSegments, restSegments } from '../core/edgeLines'
+import { edgeShares, outlineSegments, restSegments } from '../core/edgeLines'
 import { onOneSurface } from '../core/topo'
 import { type ExtrudeFeature, type Feature, type SketchFeature } from '../core/features'
 import { resolveFeatures } from '../core/resolve'
@@ -59,7 +59,7 @@ function toPolyline(p: Float32Array, x: number, y: number, z: number): number {
   return best
 }
 
-const lines = (body: BuiltBody) => edgeSegments(body.mesh.positions, body.mesh.indices, body.mesh.faceHash!, body.topology.edges)
+const lines = (body: BuiltBody) => edgeShares(body.mesh.positions, null, body.mesh.indices, body.mesh.faceHash!, body.topology.edges).segments
 
 /** Whether two of a built body's faces lie on one surface, as the viewport
  *  asks it. */

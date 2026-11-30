@@ -17,6 +17,7 @@ import { addEntity, addRectangle, emptySketch, type Sketch } from '../core/sketc
 import { useRePrefs } from '../state/rePrefs'
 import { useReverse } from '../state/reStore'
 import { extrudeAll, XY } from './reKit'
+import { appHistory, history } from './reUndo'
 
 function sketchOf(id: number, draw: (s: Sketch) => void): SketchFeature {
   const sketch = emptySketch()
@@ -65,10 +66,11 @@ beforeEach(async () => {
   useRePrefs.setState({ playbackStepMs: 0, playbackSkipSketches: false })
   await session.settled()
 })
+// After the reset above, which puts the store's actions back unwrapped.
+appHistory()
 
 describe('the playback', () => {
   it('builds the part up from nothing a feature a step, each built before the next, and leaves the list as it was', async () => {
-    const past = re().past
     const landed: { at: number; bodies: number; volume: number }[] = []
     const unsub = useReverse.subscribe((s, prev) => {
       if (s.bodies !== prev.bodies && s.playback) landed.push({ at: s.features.length, bodies: s.bodies.length, volume: s.bodies[0]?.volume ?? 0 })
@@ -87,7 +89,7 @@ describe('the playback', () => {
     expect(re().features.map((f) => f.id)).toEqual([1, 2, 3, 4])
     expect(re().rolledBack).toEqual([])
     // Not a step of the undo history, and nothing left busy.
-    expect(re().past).toBe(past)
+    expect(history().past).toEqual([])
     expect(playbackBusy()).toBeNull()
   })
 

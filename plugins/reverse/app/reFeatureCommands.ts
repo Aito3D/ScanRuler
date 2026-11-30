@@ -158,9 +158,12 @@ export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; 
     try {
       await change(() => re().rollTo(at), { now: true })
       out = await addAll()
-    } finally {
-      await change(() => re().rollTo(null))
+    } catch (e) {
+      // The bar put back all the same; the add's own error is the one told.
+      await change(() => re().rollTo(null)).catch(() => {})
+      throw e
     }
+    await change(() => re().rollTo(null))
     if (detail === 'none') return none(out)
     // What failed while the bar stood higher is told again as it stands.
     const { failed: _then, ...added } = out

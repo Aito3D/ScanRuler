@@ -890,6 +890,7 @@ function finish(
   quick: boolean,
 ): SolveReport {
   // Write the parameters back.
+  const flipped = new Set<number>()
   sketch.entities = sketch.entities.map((e) => {
     const s = slots.get(e.id)!
     const out = withParams(e, x, s.offset)
@@ -904,6 +905,7 @@ function finish(
       if (out.sweep < 0) {
         out.start += out.sweep
         out.sweep = -out.sweep
+        flipped.add(e.id)
       }
       // An arc's end is periodic in its sweep, so the solver may have walked
       // the sweep round by whole turns on its way to the same end point; the
@@ -916,6 +918,17 @@ function finish(
     }
     return out
   })
+  // Turned the other way, the arc's ends trade names: what held its `a` must
+  // now hold its `b`, or the next solve drags the piece to the other end.
+  if (flipped.size > 0) {
+    const swap = <T,>(p: T): T => {
+      const a = p as Anchor
+      return 'entity' in a && flipped.has(a.entity) && (a.at === 'a' || a.at === 'b') ? ({ ...a, at: a.at === 'a' ? 'b' : 'a' } as T) : p
+    }
+    sketch.constraints = sketch.constraints.map((c) =>
+      'p' in c ? ({ ...c, p: swap(c.p), ...('q' in c ? { q: swap(c.q) } : {}) } as Constraint) : c,
+    )
+  }
 
   // The report: which hard equations were not met, how many said nothing
   // new, and how the soft data sits.

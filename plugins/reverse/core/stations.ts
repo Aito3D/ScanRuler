@@ -16,7 +16,7 @@ import { FitError } from '../../../src/core/fit/errors'
 import type { Vec2 } from '../../../src/core/flat/types'
 import { cross2, dot2, len2, mid2, normalize2, perp2, scale2, signedArea2, sub2, add2 } from '../../../src/core/flat/vec2'
 import { type DatumTrace, traceLine, traceOf, traceOffset } from './datums'
-import { findRegions } from './regions'
+import { findRegions, pointInPolygon } from './regions'
 import { chainStatistics, kindsOfChain, placeSegments } from './segment'
 import { type Anchor, type AnchorAt, anchorPoint, arcAngleOf, arcPoint, type Constraint, constraintEntities, endsOf, entityOf, entityPolyline, isDimension, type Sketch, type SketchArc, type SketchCircle, type SketchEntity, type SketchLine, TOUCH_MM, unwindAngle } from './sketch'
 import { measureDimension } from './solver'
@@ -853,16 +853,6 @@ function chainsOf(sketch: Pick<Sketch, 'entities'>): SketchEntity[][] {
   return [...out.values()]
 }
 
-/** Whether a point lies inside a closed outline. */
-function insidePolygon(poly: readonly Vec2[], p: Vec2): boolean {
-  let inn = false
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [a, b] = [poly[i], poly[j]]
-    if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) inn = !inn
-  }
-  return inn
-}
-
 /** Whether two chains' outlines cross, read on their polylines. */
 function outlinesCross(a: readonly (readonly Vec2[])[], b: readonly (readonly Vec2[])[]): boolean {
   for (const la of a)
@@ -968,7 +958,7 @@ export function insetChains(sketch: Sketch, ask: InsetChainsAsk): ChainsInset | 
   // Each chain's outline before the move: how deep it lies among the others.
   const outlineOf = (s: Pick<Sketch, 'entities'>, r: Read) => r.pieces.map((e) => entityPolyline(entityOf(s, e.id)!, 48))
   const before = read.map((r) => outlineOf(sketch, r))
-  const depthOf = (i: number) => before.filter((o, k) => k !== i && insidePolygon(joinedOutline(read[k], o), before[i][0][0])).length
+  const depthOf = (i: number) => before.filter((o, k) => k !== i && pointInPolygon(before[i][0][0], joinedOutline(read[k], o))).length
   let out = sketch
   const moved: number[] = []
   const chainsOut: ChainInset[] = []

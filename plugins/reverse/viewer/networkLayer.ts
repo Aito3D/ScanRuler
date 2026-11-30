@@ -224,6 +224,8 @@ export class NetworkLayer {
   private hovered: NetworkHit | null = null
   private lastClick: { t: number; x: number; y: number } | null = null
   private dragging: { hit: NetworkHit; before: NetworkData } | null = null
+  /** The drag under way let go without a step — the layer taken away mid-drag. */
+  private stopDrag: (() => void) | null = null
   /** An edge being dragged out: the curve, where it was pressed, and where
    *  the cursor is on the scan now. */
   private extending: { curve: number; from: Vec3; to: Vec3 } | null = null
@@ -1048,15 +1050,29 @@ export class NetworkLayer {
       }
     }
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return
       // A drag once past the viewport's own click slack.
       if (!moved && Math.abs(ev.clientX - from.x) + Math.abs(ev.clientY - from.y) <= DRAG_SLACK_PX) return
       moved = true
       latest = ev
       if (!frame) frame = requestAnimationFrame(step)
     }
-    const up = (ev: PointerEvent) => {
+    const stop = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      try {
+        this.host.canvas.releasePointerCapture(e.pointerId)
+      } catch {
+        // The capture was already gone with the pointer.
+      }
+      this.stopDrag = null
+    }
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return
+      stop()
+      // A cancelled pointer (a touch taken by the browser) is no click and adds no patch.
+      const cancelled = ev.type === 'pointercancel'
       // The last move, if no frame took it yet.
       if (frame) {
         cancelAnimationFrame(frame)
@@ -1065,14 +1081,14 @@ export class NetworkLayer {
       this.dragging = null
       const h = hit
       if (h.kind === 'curve') {
-        const q = moved ? this.extension() : null
+        const q = moved && !cancelled ? this.extension() : null
         this.extending = null
         this.dressCurves()
         if (q && this.paths) {
           const outline = joined(q.sides)
           const seed = seedInside(this.paths, outline)
           this.edit((x) => this.waitFor(outline, x, addPatch(x, q.corners, { closed: true, seed, vias: q.vias })))
-        } else if (!moved) this.click(ev.clientX, ev.clientY, modHeld(ev))
+        } else if (!moved && !cancelled) this.click(ev.clientX, ev.clientY, modHeld(ev))
         this.drawPreview(null)
         this.host.invalidate()
         return
@@ -1089,10 +1105,23 @@ export class NetworkLayer {
       }
       // The press was taken, so the viewport makes no click of it: one that
       // never moved is a click on what it pressed — a corner there.
-      else this.click(ev.clientX, ev.clientY, modHeld(ev))
+      else if (!cancelled) this.click(ev.clientX, ev.clientY, modHeld(ev))
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    try {
+      this.host.canvas.setPointerCapture(e.pointerId)
+    } catch {
+      // No capture: the window's listeners still follow the drag.
+    }
+    this.stopDrag = () => {
+      cancelAnimationFrame(frame)
+      frame = 0
+      stop()
+      this.dragging = null
+      this.extending = null
+    }
     return true
   }
 
@@ -1185,6 +1214,7 @@ export class NetworkLayer {
   }
 
   private teardown(): void {
+    this.stopDrag?.()
     this.clearAll()
     this.stopWheel()
     this.host.partGroup.remove(this.group)

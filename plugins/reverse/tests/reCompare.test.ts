@@ -6,7 +6,8 @@ import { identityRigid } from '../../../src/core/deviation/rigid'
 import { NominalSurface } from '../../../src/core/deviation/surface'
 import { weldTriangleSoup } from '../../../src/core/geometry/weld'
 import { parseSTL } from '../../../src/core/parsers/stl'
-import { builtAlignment, COMPARE_CHORD_MM, COMPARE_REFERENCE_NAME, compareReferenceStl, mapChord, mergeMeshes, VIEW_MESH_MAP_SPACING, VIEW_MESH_MAP_TOLERANCE } from '../core/compare'
+import { builtAlignment, COMPARE_CHORD_MM, COMPARE_REFERENCE_NAME, compareReferenceStl, mapChord, VIEW_MESH_MAP_SPACING, VIEW_MESH_MAP_TOLERANCE } from '../core/compare'
+import { mergeMeshes } from '../core/move'
 import { readReference, referenceCoverage, subdivideForMap } from '../../../src/core/deviation/onReference'
 import { buildSamplePart, SAMPLE_DEPTH, SAMPLE_VOLUME } from '../../../src/core/geometry/samplePart'
 import { symmetryAccepted, symmetryPlaneRef, SYMMETRY_LABEL } from '../core/symmetryPlane'
@@ -64,8 +65,8 @@ describe('the sample part of the guided first project', () => {
 
 describe('compare in Deviation', () => {
   it('merges meshes with the indices moved along', () => {
-    const a = { positions: Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: Uint32Array.from([0, 1, 2]) }
-    const b = { positions: Float32Array.from([0, 0, 5, 1, 0, 5, 0, 1, 5]), indices: Uint32Array.from([2, 1, 0]) }
+    const a = { positions: Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]), normals: new Float32Array(9), indices: Uint32Array.from([0, 1, 2]) }
+    const b = { positions: Float32Array.from([0, 0, 5, 1, 0, 5, 0, 1, 5]), normals: new Float32Array(9), indices: Uint32Array.from([2, 1, 0]) }
     const m = mergeMeshes([a, b])
     expect(m.positions.length).toBe(18)
     expect(Array.from(m.indices)).toEqual([0, 1, 2, 5, 4, 3])
@@ -74,7 +75,7 @@ describe('compare in Deviation', () => {
 
   it('writes a reference the app’s own reader takes back, and the scan it was made of reads zero against it', () => {
     const part = buildSamplePart()
-    const stl = compareReferenceStl([part])!
+    const stl = compareReferenceStl([{ ...part, normals: new Float32Array(part.positions.length) }])!
     expect(COMPARE_REFERENCE_NAME.endsWith('.stl')).toBe(true)
     // The reader's way in: a soup, welded on exact bit patterns — which is
     // what makes the reference closed and its sign trustworthy.

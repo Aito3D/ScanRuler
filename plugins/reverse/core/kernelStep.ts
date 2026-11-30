@@ -382,11 +382,11 @@ function curvePoles(file: StepFile, r: Arg): Ref[] | null {
 
 // ---- reading the file --------------------------------------------------------
 
-interface Ref {
+export interface Ref {
   ref: number
 }
-type Arg = number | string | boolean | null | Ref | Arg[]
-interface Entity {
+export type Arg = number | string | boolean | null | Ref | Arg[]
+export interface Entity {
   type: string
   args: Arg[]
 }
@@ -395,7 +395,7 @@ interface Entity {
 class NotUnrolled extends Error {}
 
 /** A STEP file's entities by id, each parsed when first asked for. */
-function stepEntities(step: string) {
+export function stepEntities(step: string) {
   const text = new Map<number, string>()
   for (const m of step.matchAll(/#(\d+)\s*=\s*([\s\S]*?);\s*(?:\r?\n|$)/g)) text.set(Number(m[1]), m[2].replace(/\s+/g, ' '))
   const parsed = new Map<number, Entity>()
@@ -413,7 +413,7 @@ function stepEntities(step: string) {
     },
   }
 }
-type StepFile = ReturnType<typeof stepEntities>
+export type StepFile = ReturnType<typeof stepEntities>
 
 /** One entity's text as its type and its arguments; a complex entity —
  *  a rational B-spline, a unit — as its parts, each a type of its own. */
@@ -623,19 +623,33 @@ function edgePoints(file: StepFile, r: Arg): Vec3[] {
   return Array.from({ length: EDGE_SAMPLES + 1 }, (_, s) => curve.at(t0 + ((t1 - t0) * s) / EDGE_SAMPLES))
 }
 
-/** The signed area of a torus face's loops unrolled onto the torus's own
- *  (u, v) — positive when they run anticlockwise about its normal, away
- *  from the tube's centre — or null when an edge is on a curve this does
- *  not unroll. */
-function loopArea(file: StepFile, bounds: Ref[], torus: Entity): number | null {
-  const f = placement(file, torus.args[1])
-  const major = torus.args[2] as number
-  const unroll = (p: Vec3): [number, number] => {
+/** A surface's own (u, v) at a point on it, the angles unwrapped later —
+ *  a plane's, a cylinder's, a cone's or a torus's; null for any other
+ *  (a sphere's loop through its pole has no u there). */
+function unroller(file: StepFile, s: Entity): ((p: Vec3) => [number, number]) | null {
+  if (s.type !== 'PLANE' && !/^(CYLINDRICAL|CONICAL|TOROIDAL)_SURFACE$/.test(s.type)) return null
+  const f = placement(file, s.args[1])
+  const major = s.args[2] as number
+  return (p) => {
     const d = sub(p, f.o)
     const x = dot(d, f.x)
     const y = dot(d, f.y)
-    return [Math.atan2(y, x), Math.atan2(dot(d, f.z), Math.hypot(x, y) - major)]
+    const z = dot(d, f.z)
+    if (s.type === 'PLANE') return [x, y]
+    if (s.type === 'TOROIDAL_SURFACE') return [Math.atan2(y, x), Math.atan2(z, Math.hypot(x, y) - major)]
+    return [Math.atan2(y, x), z]
   }
+}
+
+/** The signed area of a face's loops unrolled onto its surface's own
+ *  (u, v) — positive when they run anticlockwise about the surface's
+ *  normal (for a torus, away from the tube's centre) — or null for a
+ *  surface this does not unroll or an edge on a curve it does not follow. */
+export function loopArea(file: StepFile, bounds: Ref[], surface: Entity): number | null {
+  const unroll = unroller(file, surface)
+  if (!unroll) return null
+  const angularU = surface.type !== 'PLANE'
+  const angularV = surface.type === 'TOROIDAL_SURFACE'
   const near = (previous: number | undefined, a: number) => {
     if (previous === undefined) return a
     while (a - previous > Math.PI) a -= 2 * Math.PI
@@ -653,14 +667,14 @@ function loopArea(file: StepFile, bounds: Ref[], torus: Entity): number | null {
         points.push(...(edgeSense ? p : p.reverse()))
       }
       if (!boundSense) points = points.reverse()
-      // Both angles unwrapped along the loop, so a loop once round the
+      // The angles unwrapped along the loop, so a loop once round the
       // axis spans 2π in u rather than jumping back.
       let pu: number | undefined
       let pv: number | undefined
       const flat = points.map((p) => {
         const [u, v] = unroll(p)
-        pu = near(pu, u)
-        pv = near(pv, v)
+        pu = angularU ? near(pu, u) : u
+        pv = angularV ? near(pv, v) : v
         return [pu, pv]
       })
       for (let k = 0; k < flat.length; k++) {

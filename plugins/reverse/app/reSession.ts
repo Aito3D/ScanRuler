@@ -37,6 +37,7 @@ import { withStepsSaid } from '../core/stepWords'
 import { kernelUnavailableReason } from '../core/wasmSupport'
 import { bodyColor, featuresToBuild, useReverse } from '../state/reStore'
 import { regionOf } from './reSurfaceRegion'
+import { errorMessage } from '../../../src/commands/types'
 
 /** How many times a scan has been loaded or swapped for another version of
  *  itself. A smoothed or offset copy keeps the file's name and its triangle
@@ -48,7 +49,6 @@ onScan({
   swapped: () => void scanChanges++,
 })
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** How long builds stay held back (session.hold) after the last change
  *  that held them, at most. */
@@ -234,7 +234,7 @@ export function createReverseSession({
       })
       .catch((e) => {
         if (client !== next) return
-        const why = `The CAD kernel could not be loaded: ${message(e)}`
+        const why = `The CAD kernel could not be loaded: ${errorMessage(e)}`
         useReverse.getState().setKernel('unavailable', why)
         throw new Error(why)
       })
@@ -368,7 +368,7 @@ export function createReverseSession({
         // The store holds no bodies now: picks must not find the last build's.
         meshes.clear()
         topologies.clear()
-        useReverse.getState().failBuild(message(e))
+        useReverse.getState().failBuild(errorMessage(e))
       })
   }
 
@@ -392,7 +392,7 @@ export function createReverseSession({
         try {
           return { id: f.id, box, region: Uint32Array.from(await regionOf(f.regionBox!)) }
         } catch (e) {
-          return { id: f.id, box, why: message(e) }
+          return { id: f.id, box, why: errorMessage(e) }
         }
       }),
     ).then((read) => {
@@ -410,7 +410,7 @@ export function createReverseSession({
     })
       // Off the count whatever happened, or a wait for the build would wait
       // out its whole limit for a read that is over.
-      .catch((e) => useReverse.getState().failBuild(message(e)))
+      .catch((e) => useReverse.getState().failBuild(errorMessage(e)))
       .finally(() => running--)
   }
 

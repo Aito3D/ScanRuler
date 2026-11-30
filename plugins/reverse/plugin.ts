@@ -203,7 +203,7 @@ const plugin: ScanRulerPlugin = {
           apply: (value) =>
             useReverse.setState((s) => {
               const v = value as Partial<typeof s>
-              return { ...v, parameterTable: evaluateParameters(v.parameters ?? s.parameters), past: [], future: [], selection: null, buildVersion: s.buildVersion + 1 }
+              return { ...v, parameterTable: evaluateParameters(v.parameters ?? s.parameters), selection: null, buildVersion: s.buildVersion + 1 }
             }),
         },
       ],
@@ -211,13 +211,14 @@ const plugin: ScanRulerPlugin = {
         {
           store: useReverse,
           label: 'Reverse engineer',
-          names: ['commitSketch', 'commitExtrude', 'commitRevolve', 'commitFeature', 'removeFeature', 'toggleFeatureVisible', 'setSuppressed', 'setKeyParameter', 'rollTo', 'setScanSeeThrough', 'setBodiesSeeThrough', 'setOverlapsShown', 'setElementsShown', 'extrudeFace', 'addParameter', 'setParameter', 'removeParameter', 'addBodyFolder', 'renameBodyFolder', 'removeBodyFolder', 'moveToBodyFolder'],
+          names: ['commitSketch', 'commitExtrude', 'commitRevolve', 'commitFeature', 'removeFeature', 'toggleFeatureVisible', 'setSuppressed', 'setKeyParameter', 'rollTo', 'setScanSeeThrough', 'setBodiesSeeThrough', 'setOverlapsShown', 'setElementsShown', 'extrudeFace', 'addParameter', 'setParameter', 'removeParameter', 'addBodyFolder', 'renameBodyFolder', 'removeBodyFolder', 'moveToBodyFolder', 'setBodyStyle'],
           labels: {
             commitSketch: 'finish sketch', commitExtrude: 'save extrusion', commitRevolve: 'save revolution',
             commitFeature: 'save feature', rollTo: 'move rollback bar', setKeyParameter: 'edit feature parameter',
             addParameter: 'add parameter', setParameter: 'edit parameter', removeParameter: 'remove parameter',
             setSuppressed: 'suppress or build features',
             addBodyFolder: 'new component', renameBodyFolder: 'rename component', removeBodyFolder: 'remove component', moveToBodyFolder: 'move into a component',
+            setBodyStyle: 'name or colour body',
           },
         },
       ],

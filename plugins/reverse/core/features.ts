@@ -1188,9 +1188,10 @@ export function referencesOf(f: Feature): number[] {
 }
 
 /** Features that depend on the given one — what deleting it would orphan:
- *  a feature on a body it made counts, a further body of its step too. */
+ *  a feature on a body it made counts, a further body of its step too, and
+ *  one picking faces or edges it made (builtOn). */
 export function dependentsOf(id: number, features: readonly Feature[]): Feature[] {
-  return features.filter((f) => referencesOf(f).some((r) => bodyMaker(r) === id))
+  return features.filter((f) => builtOn(f).includes(id))
 }
 
 /** The features one builds on, by id, for its place in the list: what it

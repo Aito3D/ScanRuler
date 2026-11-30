@@ -11,8 +11,10 @@ import { gripFieldValue, useReverse } from '../state/reStore'
 import type { ExtrudeFeature, SketchFeature } from '../core/features'
 import { XY } from './reKit'
 import { drivenBy } from '../core/parameters'
+import { appHistory, history as h, redo, undo } from './reUndo'
 
 const s = () => useReverse.getState()
+appHistory()
 
 /** A sketch with one closed square, its bottom side dimensioned to `expr`
  *  (or a number), finished. Returns the feature id and the dimension's. */
@@ -101,7 +103,7 @@ describe('the parameter list', () => {
     expect(s().setParameter(id, { kind: 'angle' })).toContain('would leave “half” with no value')
     expect(s().parameters[0]).toMatchObject({ kind: 'length' })
     // A refused edit is no undo step: two adds and two edits.
-    expect(s().past).toHaveLength(4)
+    expect(h().past).toHaveLength(4)
   })
 
   it('refuses a remove while anything reads the parameter', () => {
@@ -117,7 +119,7 @@ describe('the parameter list', () => {
 })
 
 describe('a feature reading a parameter', () => {
-  it('follows the parameter, rebuilds, and comes back with it on undo', () => {
+  it('follows the parameter, rebuilds, and comes back with it on undo', async () => {
     const height = s().addParameter()
     s().setParameter(height, { name: 'height', expression: '20' })
     const { id: sketch } = finishSquare()
@@ -136,12 +138,12 @@ describe('a feature reading a parameter', () => {
     s().setParameter(height, { comment: 'the boss' })
     expect(s().buildVersion).toBe(built + 1)
     // Undo takes the parameter and the number back together; redo brings both.
-    s().undoFeatures()
-    s().undoFeatures()
+    await undo()
+    await undo()
     expect(s().parameters[0]).toMatchObject({ expression: '20' })
     expect(s().parameterTable.readings[0].value).toBe(20)
     expect(feature().extent).toEqual({ kind: 'distance', from: 0, to: 25 })
-    s().redoFeatures()
+    await redo()
     expect(feature().extent).toEqual({ kind: 'distance', from: 0, to: 35 })
     expect(s().parameterTable.readings[0].value).toBe(30)
   })
@@ -200,7 +202,7 @@ describe('a feature reading a parameter', () => {
 })
 
 describe('a sketch dimension reading a parameter', () => {
-  it('is solved again when the parameter changes, the features on the sketch keeping their regions', () => {
+  it('is solved again when the parameter changes, the features on the sketch keeping their regions', async () => {
     const width = s().addParameter()
     s().setParameter(width, { name: 'width', expression: '10' })
     const { id: sketchId, dim } = finishSquare(10, 'width')
@@ -217,7 +219,7 @@ describe('a sketch dimension reading a parameter', () => {
     expect(s().buildVersion).toBe(built + 1)
     expect((s().features.find((f) => f.id === extrude) as ExtrudeFeature).regions).toHaveLength(1)
     expect(s().removeParameter(width)).toContain('Sketch 1')
-    s().undoFeatures()
+    await undo()
     expect(bottomLength(sketch())).toBeCloseTo(10, 6)
   })
 
@@ -282,15 +284,15 @@ describe('what a parameter drives, and one marked important (issue 21)', () => {
   it('is marked important and back, a step each, and lit while pointed at without a step', () => {
     const a = s().addParameter()
     s().setParameter(a, { name: 'a', expression: '1' })
-    const past = s().past.length
+    const past = h().past.length
     expect(s().setParameter(a, { pinned: true })).toBeNull()
     expect(s().parameters[0].pinned).toBe(true)
-    expect(s().past.length).toBe(past + 1)
+    expect(h().past.length).toBe(past + 1)
     expect(s().setParameter(a, { pinned: false })).toBeNull()
     expect('pinned' in s().parameters[0]).toBe(false)
     s().setParameterLit(a)
     expect(s().parameterLit).toBe(a)
-    expect(s().past.length).toBe(past + 2)
+    expect(h().past.length).toBe(past + 2)
     s().setParameterLit(null)
     expect(s().parameterLit).toBeNull()
   })

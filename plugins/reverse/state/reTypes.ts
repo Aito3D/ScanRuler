@@ -9,12 +9,11 @@ import type { SectionFrame, WorldAxis } from '../../../src/core/section/frame'
 import type { SymmetryPlane } from '../../../src/core/symmetry'
 import type { Vec3 } from '../../../src/core/types'
 import type { ConstrainMode } from '../core/autoConstrain'
-import type { BodyFolder } from '../core/bodyFolders'
 import type { Diagnosis, EdgeInfo, FaceInfo, SurfaceReport, TrimReport } from '../core/build'
 import type { NetworkReport } from '../core/networkBody'
 import type { DimPick } from '../core/draw'
-import type { AxisRef, BodyOp, BooleanOp, ChamferMode, ExtrudeExtent, FaceProfile, Feature, HoleAxis, MirrorPlane, NetworkFeature, PlaneRef, RegionBox, SplitKeep, StepFileRef, SurfaceFitParams, SurfaceShape, ThickenSide, TrimTool } from '../core/features'
-import type { ExprMap, Parameter } from '../core/parameters'
+import type { AxisRef, BodyOp, BooleanOp, ChamferMode, ExtrudeExtent, FaceProfile, HoleAxis, MirrorPlane, NetworkFeature, PlaneRef, RegionBox, SplitKeep, StepFileRef, SurfaceFitParams, SurfaceShape, ThickenSide, TrimTool } from '../core/features'
+import type { ExprMap } from '../core/parameters'
 import type { Region } from '../core/regions'
 import type { PlacedSegment } from '../core/segment'
 import type { ShareReport } from '../core/shareFit'
@@ -93,25 +92,6 @@ export function selectionOf(items: PickedItem[], at: { x: number; y: number }): 
 export interface BodyPick {
   mode: 'faces' | 'edges'
   bodies: number[] | null
-}
-
-/** The feature list as it stood before a change — what Ctrl+Z goes back
- *  to. The names' counters travel with it, so a redone feature is the
- *  same feature, with the same id and name, that was undone. */
-export interface FeatureSnapshot {
-  features: Feature[]
-  /** The features below the rollback bar, as they stood — see `rolledBack`. */
-  rolledBack: Feature[]
-  nextFeatureId: number
-  nextOfKind: Record<string, number>
-  /** The parameters as they stood: a feature's numbers and the parameters
-   *  they read go back together. */
-  parameters: Parameter[]
-  nextParameterId: number
-  /** The bodies' names and colours as they stood. */
-  bodyStyles: BodyStyles
-  /** The body list's components as they stood. */
-  bodyFolders: BodyFolder[]
 }
 
 /** What a body is called and wears where it is given its own — by the
@@ -330,10 +310,8 @@ export interface ExtrudeDraft {
   face?: FaceProfile
   /** Set when the extrude was started from a flat face of a body: whether
    *  the result still follows the direction, joining outward and cutting
-   *  inward, as a pulled face does. `sketchId` names the sketch of the
-   *  face's outline an older pull made for it, taken back if the extrude
-   *  is cancelled; a pull made now takes the face itself and makes none. */
-  fromFace?: { sketchId?: number; opAuto: boolean }
+   *  inward, as a pulled face does. */
+  fromFace?: { opAuto: boolean }
 }
 
 export interface RevolveDraft {

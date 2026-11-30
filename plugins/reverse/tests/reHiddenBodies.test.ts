@@ -84,9 +84,11 @@ describe('a thickened sheet out of view', () => {
   it('lets an id go with the feature that made it', () => {
     s().setBodiesVisible([3], false)
     expect(s().hiddenBodies).toEqual([2, 3])
-    // The thicken undone: its id is free for the next feature, whose body
-    // must not open hidden.
-    s().undoFeatures()
+    // The thicken undone — the list put back as the undo history puts it —
+    // and built: its id is free for the next feature, whose body must not
+    // open hidden.
+    useReverse.setState({ features: [sketch, sheet], nextFeatureId: 3 })
+    s().finishBuild([], [body(2, true)])
     expect(s().hiddenBodies).toEqual([2])
   })
 })

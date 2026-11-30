@@ -32,7 +32,7 @@ import { fitSplineToPoints, splineScatter } from '../core/sketchSpline'
 import { levelImage, moveImage, scaleImage } from '../core/sketchImage'
 import { snapHold, type SnapHold, snapSketchPoint } from '../core/snap'
 import { measureDimension, type Pull } from '../core/solver'
-import { everyRegion, nameFor, remember } from './reFeatureHelpers'
+import { everyRegion, nameFor } from './reFeatureHelpers'
 import { useRePrefs } from './rePrefs'
 import { anchorNear, chainArcStart, chamferDraft, dimensionDone, dimensionPair, dragHandleAt, dropDimension, filletDraft, fitChain, fitChainShared, holdAt, holdDimension, holdSymmetric, isAnchor, MAX_HISTORY, nearestEnds, pieceNear, putDownDimension, seededSketch, settle, splineClosesAt, splineDraft, toolIdle } from './reSketchDraft'
 import type { ReState } from './reStore'
@@ -1203,7 +1203,6 @@ export const sketchSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'startS
       // matched to the region it names in the sketch as it is now (see
       // replaceSketch).
       set({
-        ...remember(s),
         features: replaceSketch(s.features, id, sketch, { name: d.name.trim() || stored?.name, plane: d.plane, frame: d.frame, exprs: d.exprs, image: d.image }),
         sketchDraft: null,
         buildVersion: s.buildVersion + 1,
@@ -1224,7 +1223,6 @@ export const sketchSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'startS
       visible: true,
     }
     set({
-      ...remember(s),
       features: [...s.features, feature],
       nextFeatureId: id + 1,
       nextOfKind,

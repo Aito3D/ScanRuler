@@ -571,17 +571,6 @@ export function isPlainNumber(src: string): boolean {
   }
 }
 
-/** The number a plain-number expression is, or null. */
-export function plainNumber(src: string): number | null {
-  try {
-    const tokens = tokenize(src)
-    return tokens.length === 2 && tokens[0].kind === 'number' ? tokens[0].value : null
-  } catch {
-    // What does not even read as tokens is no plain number.
-    return null
-  }
-}
-
 // ---- words ---------------------------------------------------------------------
 
 /** A number with no zeros carried behind it, to three places. */

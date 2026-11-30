@@ -413,11 +413,6 @@ export function taperLimit(loops: readonly (Loop2 | EdgeLoop)[], leanIn: number,
   return broke ? { reach: lo, broke: { ...broke, at: broke.edges.map((e) => middleOf(edgeLoops, e)) } } : { reach: lo }
 }
 
-/** How far a taper can run before the outline breaks — see taperLimit. */
-export function taperReach(loops: readonly (Loop2 | EdgeLoop)[], leanIn: number, length: number): number {
-  return taperLimit(loops, leanIn, length).reach
-}
-
 /** The middle of an edge of the loops, unmoved: its middle segment's. */
 function middleOf(loops: readonly EdgeLoop[], edge: number): Vec2 {
   for (const l of loops) {

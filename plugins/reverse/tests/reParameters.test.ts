@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 import type { Feature, SketchFeature } from '../core/features'
-import { applyParameters, applySketchExpressions, applySlots, evaluateParameters, featureExpressionErrors, nameProblem, renameInFeature, renameInParameters, replaceSketch, slotAt, slotsOf, unlinkSlot, usersOf, withSlot, type Parameter } from '../core/parameters'
+import { applyParameters, applySketchExpressions, applySlots, evaluateParameters, featureExpressionErrors, nameProblem, renameInFeature, renameInParameters, replaceSketch, slotAt, slotsOf, unlinkSlot, usersOf, type Parameter } from '../core/parameters'
 import { addConstraint, addEntity, addRectangle, emptySketch, isDimension, type Sketch } from '../core/sketch'
 import { lineLength } from '../core/sketch'
 import { XY } from './reKit'
@@ -123,21 +123,17 @@ describe('slots', () => {
 
   it('write an expression through, and let it go for a number', () => {
     const scope = evaluateParameters([param(1, 'height', '20')]).scope
-    const bound = withSlot(extrude, 'extent.to', 25, 'height + 5')
-    expect(bound).toMatchObject({ extent: { to: 25 }, exprs: { 'extent.to': 'height + 5' } })
+    const bound = { ...extrude, extent: { kind: 'distance' as const, from: 0, to: 25 }, exprs: { 'extent.to': 'height + 5' } }
     const { next, errors } = applySlots(bound, evaluateParameters([param(1, 'height', '30')]).scope)
     expect(errors).toEqual({})
     expect(next).toMatchObject({ extent: { to: 35 } })
     expect(applySlots(bound, scope).next).toBe(bound)
-    const typed = withSlot(bound, 'extent.to', 12, null)
-    expect(typed).toMatchObject({ extent: { to: 12 } })
-    expect('exprs' in typed).toBe(false)
     expect(unlinkSlot(bound, 'extent.to')).not.toHaveProperty('exprs')
     expect(unlinkSlot(extrude, 'extent.to')).toBe(extrude)
   })
 
   it('leave the number standing when the expression cannot be read, and drop one with no slot', () => {
-    const bound = withSlot(extrude, 'extent.to', 25, 'height + 5')
+    const bound = { ...extrude, extent: { kind: 'distance' as const, from: 0, to: 25 }, exprs: { 'extent.to': 'height + 5' } }
     const { next, errors } = applySlots(bound, () => undefined)
     expect(next).toBe(bound)
     expect(errors).toEqual({ 'extent.to': 'there is no parameter “height”' })

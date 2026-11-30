@@ -303,9 +303,3 @@ export function edgeShares(positions: ArrayLike<number>, normals: ArrayLike<numb
   }
   return { segments, joins: joinOf }
 }
-
-/** Each edge's share of the faces' outlines, as segments (XYZ XYZ each),
- *  by the edge's hash — edgeShares' segments. */
-export function edgeSegments(positions: ArrayLike<number>, indices: ArrayLike<number>, faceHash: ArrayLike<number>, edges: readonly OutlinedEdge[]): Map<number, Float32Array> {
-  return edgeShares(positions, null, indices, faceHash, edges).segments
-}

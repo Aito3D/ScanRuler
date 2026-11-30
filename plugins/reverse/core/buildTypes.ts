@@ -474,13 +474,28 @@ export interface KeptBuild {
   reads: StepReads[]
 }
 
+/** A typed array as its type, length and two 32-bit hashes of its bytes:
+ *  a scan region's hundred thousand indices spelled out in every key made
+ *  each build, and held in the builder's tree, cost more than the step. */
+function bytesKey(v: ArrayBufferView): string {
+  const b = new Uint8Array(v.buffer, v.byteOffset, v.byteLength)
+  let h1 = 0x811c9dc5
+  let h2 = 0x9747b28c
+  for (let i = 0; i < b.length; i++) {
+    h1 = Math.imul(h1 ^ b[i], 0x01000193)
+    h2 = Math.imul(h2 ^ b[i], 0x5bd1e995)
+    h2 ^= h2 >>> 15
+  }
+  return `#${v.constructor.name}:${b.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`
+}
+
 /** A value as one string, telling apart what JSON alone would not. */
 function keyOf(value: unknown): string {
   return JSON.stringify(value, (_, v: unknown) => {
     // What JSON would lose or confuse: ±Infinity and NaN all write as
     // null, a typed array as an object of its indices, a map as {}.
     if (typeof v === 'number') return Number.isFinite(v) ? v : `#${v}`
-    if (ArrayBuffer.isView(v)) return Array.from(v as unknown as ArrayLike<number>)
+    if (ArrayBuffer.isView(v)) return bytesKey(v)
     if (v instanceof Map) return ['#map', ...v]
     if (v instanceof Set) return ['#set', ...v]
     return v

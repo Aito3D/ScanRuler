@@ -7,11 +7,11 @@ import { dot, sub } from '../../../src/core/vec'
 import { fmtLen } from '../../../src/core/units'
 import { usePrefs } from '../../../src/state/prefsStore'
 import { useStore } from '../../../src/state/store'
-import { dependentsOf, extentEndsOnPart, FULL_TURN_DEG, revolveMaxDeg, type SketchFeature } from '../core/features'
+import { extentEndsOnPart, FULL_TURN_DEG, revolveMaxDeg, type SketchFeature } from '../core/features'
 import { extentThroughPoint } from '../core/preview'
 import { findRegions } from '../core/regions'
 import { extrudeDraftReady, extrudePickEnd, revolveDraftReady, startingPitch } from './reDrafts'
-import { autoRegions, CLOSE_OTHERS, coilOf, hideSketches, nameFor, remember, sketchesTakenOn, withExprs, withoutCoil, withoutTarget } from './reFeatureHelpers'
+import { autoRegions, CLOSE_OTHERS, coilOf, hideSketches, nameFor, sketchesTakenOn, withExprs, withoutCoil, withoutTarget } from './reFeatureHelpers'
 import { faceExtrudeOp } from './reSketchDraft'
 import type { ReState } from './reStore'
 import type { PreviewInfo } from './reTypes'
@@ -119,15 +119,7 @@ export const solidSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'extrude
       return { extrudeDraft: faceExtrudeOp({ ...d, extent: { ...d.extent, from: neg(d.extent.from), to: neg(d.extent.to) } }) }
     }),
   cancelExtrude: () =>
-    set((s) => {
-      const closed = { extrudeDraft: null, preview: { status: 'idle' } as PreviewInfo, gripField: null, ...(s.extrudeDraft?.featureId !== undefined ? { buildVersion: s.buildVersion + 1 } : {}) }
-      // The sketch made for a pulled face goes with the pull that was not
-      // made — nothing else can have built on it while the box was open.
-      const made = s.extrudeDraft?.featureId === undefined ? s.extrudeDraft?.fromFace?.sketchId : undefined
-      if (made === undefined || dependentsOf(made, s.features).length > 0) return closed
-      const before = s.past[s.past.length - 1]
-      return { ...closed, features: s.features.filter((f) => f.id !== made), ...(before ? { past: s.past.slice(0, -1), nextFeatureId: before.nextFeatureId, nextOfKind: before.nextOfKind } : {}), buildVersion: s.buildVersion + 1 }
-    }),
+    set((s) => ({ extrudeDraft: null, preview: { status: 'idle' } as PreviewInfo, gripField: null, ...(s.extrudeDraft?.featureId !== undefined ? { buildVersion: s.buildVersion + 1 } : {}) })),
   extrudeFace: (bodyId, face) => {
     if (face.fingerprint.kind !== 'plane') return 'Only a flat face can be pulled.'
     set({
@@ -144,7 +136,6 @@ export const solidSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'extrude
       const id = d.featureId
       const taken = d.face ? [] : sketchesTakenOn(s.features.find((f) => f.id === id), { kind: 'extrude', sketchId: d.sketchId })
       set({
-        ...remember(s),
         features: hideSketches(s.features, taken).map((f) => {
           if (f.id !== id || f.kind !== 'extrude') return f
           const { face: _face, direction: _direction, ...kept } = withoutTarget(f)
@@ -162,7 +153,6 @@ export const solidSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'extrude
     const id = s.nextFeatureId
     const { name, nextOfKind } = nameFor(s, 'extrude')
     set({
-      ...remember(s),
       features: [
         ...hideSketches(s.features, d.face ? [] : [d.sketchId!]),
         { id, kind: 'extrude', name: d.name?.trim() || name, sketchId: d.face ? 0 : d.sketchId!, regions: d.face ? [] : [...d.regions], ...(d.face ? { face: d.face } : {}), extent: d.extent, draftDeg: d.draftDeg, ...(d.direction ? { direction: d.direction } : {}), op: d.op, ...(d.exprs ? { exprs: d.exprs } : {}), visible: true },
@@ -248,7 +238,6 @@ export const solidSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'extrude
       const id = d.featureId
       const taken = sketchesTakenOn(s.features.find((f) => f.id === id), { kind: 'revolve', sketchId: d.sketchId })
       set({
-        ...remember(s),
         features: hideSketches(s.features, taken).map((f) =>
           f.id === id && f.kind === 'revolve'
             ? withExprs({ ...withoutCoil(withoutTarget(f)), name: d.name?.trim() || f.name, sketchId: d.sketchId!, regions: [...d.regions], axis: d.axis!, angleDeg: d.angleDeg, ...coilOf(d), op: d.op }, d.exprs)
@@ -264,7 +253,6 @@ export const solidSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'extrude
     const id = s.nextFeatureId
     const { name, nextOfKind } = nameFor(s, d.pitch ? 'coil' : 'revolve')
     set({
-      ...remember(s),
       features: [
         ...hideSketches(s.features, [d.sketchId!]),
         { id, kind: 'revolve', name: d.name?.trim() || name, sketchId: d.sketchId!, regions: [...d.regions], axis: d.axis!, angleDeg: d.angleDeg, ...coilOf(d), op: d.op, ...(d.exprs ? { exprs: d.exprs } : {}), visible: true },

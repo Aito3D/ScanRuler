@@ -15,6 +15,7 @@ import type { FaceFingerprint } from '../core/topo'
 import type { PlaneFit } from '../../../src/core/types'
 import { dot, sub } from '../../../src/core/vec'
 import { snapDraftOf, useReverse, type FeatureDraft } from '../state/reStore'
+import { appHistory, undo } from './reUndo'
 import { build, XY } from './reKit'
 
 const kernelPromise = ReKernel.load()
@@ -78,12 +79,13 @@ describe('a snapped face drafted onto the scan', () => {
 
 describe('the store committing a snap with its draft', () => {
   const s = () => useReverse.getState()
+  appHistory()
   beforeEach(() => {
     const { sketch, extrude } = block()
-    useReverse.setState({ features: [sketch, extrude], rolledBack: [], featureDraft: null, nextFeatureId: 3, nextOfKind: { sketch: 1, extrude: 1 }, results: {}, bodies: [], sketchDraft: null, extrudeDraft: null, revolveDraft: null, past: [], future: [], selection: null, gripField: null, buildVersion: 0 })
+    useReverse.setState({ features: [sketch, extrude], rolledBack: [], featureDraft: null, nextFeatureId: 3, nextOfKind: { sketch: 1, extrude: 1 }, results: {}, bodies: [], sketchDraft: null, extrudeDraft: null, revolveDraft: null, selection: null, gripField: null, buildVersion: 0 })
   })
 
-  it('edits the extrude and adds Draft 1 after it, one undo taking both back', () => {
+  it('edits the extrude and adds Draft 1 after it, one undo taking both back', async () => {
     const top: FaceFingerprint = { kind: 'plane', centroid: [20, 10, 10], dir: [0, 0, 1], area: 800, origin: 2 }
     useReverse.setState({ featureDraft: moveDraft(top, true) })
     s().commitFeature()
@@ -95,7 +97,7 @@ describe('the store committing a snap with its draft', () => {
     expect(draft.name).toBe('Draft 1')
     expect(draft.kind === 'draft' ? draft.angleDeg : NaN).toBeCloseTo(3, 2)
     expect(s().nextFeatureId).toBe(4)
-    s().undoFeatures()
+    await undo()
     expect(s().features.map((f) => f.kind)).toEqual(['sketch', 'extrude'])
     expect((s().features[1] as ExtrudeFeature).extent).toEqual({ kind: 'distance', from: 0, to: 10 })
   })

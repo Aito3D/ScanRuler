@@ -30,7 +30,7 @@
 // Env: APP_URL, CHROME, OUT_DIR.
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { check, fail, finish, launchAgent, launchApp, OUT_DIR, repoFile, shotPath, sleep } from '../../../scripts/e2e-lib.mjs'
 import { reverseHelpers } from './lib.mjs'
 
@@ -371,8 +371,9 @@ try {
   await sleep(200)
 
   // ---- two projects of the part --------------------------------------------------------
-  // Saved under the scan's name, each in a folder of its own.
-  const saveIn = async () => (await ok('project_save', { path: mkdtempSync(join(tmpdir(), 'scanruler-notes-project-')) })).json?.file?.path
+  // Saved under the scan's name, each in a folder of its own beside the scan:
+  // the server writes only where a scan or project was opened from.
+  const saveIn = async () => (await ok('project_save', { path: mkdtempSync(join(dirname(scanPath), 'project-')) })).json?.file?.path
   const withNotes = await saveIn()
   await re(() => window.__reNotes.getState().load([]))
   const without = await saveIn()

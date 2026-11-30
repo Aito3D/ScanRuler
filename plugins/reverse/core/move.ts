@@ -78,16 +78,6 @@ export function matrix4Of(m: Affine): number[] {
   return [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0, m[3], m[7], m[11], 1]
 }
 
-/** A point carried by a move. */
-export function movePoint(m: Affine, p: Vec3): Vec3 {
-  return [m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7], m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]]
-}
-
-/** A direction turned by a move — the carry leaves it alone. */
-export function moveDir(m: Affine, d: Vec3): Vec3 {
-  return [m[0] * d[0] + m[1] * d[1] + m[2] * d[2], m[4] * d[0] + m[5] * d[1] + m[6] * d[2], m[8] * d[0] + m[9] * d[1] + m[10] * d[2]]
-}
-
 /** Whether a placement leaves everything where it was. */
 export function movesNothing(p: Pick<Placement, 'translate' | 'rotate'>): boolean {
   return p.translate.every((v) => Math.abs(v) < 1e-9) && p.rotate.every((v) => Math.abs(v % 360) < 1e-9)

@@ -428,18 +428,6 @@ function withoutExprs<T extends { exprs?: ExprMap }>(x: T): T {
   return rest as T
 }
 
-/** A feature or a draft with one slot's number set — and its expression,
- *  or none: a plain number typed over an expression unlinks it. */
-export function withSlot<T extends Slotted & { exprs?: ExprMap }>(x: T, path: string, value: number, expr: string | null, kind?: string): T {
-  const slot = slotAt(x, path, kind)
-  let next = slot ? slot.set(x, value) : x
-  const exprs: ExprMap = { ...(x.exprs ?? {}) }
-  if (expr) exprs[path] = expr
-  else delete exprs[path]
-  next = Object.keys(exprs).length > 0 ? { ...next, exprs } : withoutExprs(next)
-  return next
-}
-
 /** A feature or a draft with a slot's expression let go — a grip dragged,
  *  a number typed. */
 export function unlinkSlot<T extends Slotted & { exprs?: ExprMap }>(x: T, path: string): T {

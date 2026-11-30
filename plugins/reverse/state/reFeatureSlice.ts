@@ -11,7 +11,7 @@ import { findRegions } from '../core/regions'
 import { DEFAULT_SURFACE_FIT } from '../core/surfaceFit'
 import { emptyNetworkDraft, networkDraftOf } from './reNetworkDraft'
 import { DEFAULT_DRAFT_DEG, DEFAULT_FILLET_MM, DEFAULT_SPLIT_OVERLAP, DEFAULT_SPLIT_TOLERANCE_MM, DEFAULT_WALL_MM, featureDraftReady, featureOfDraft, historyEditOf, movePivot, roundFaceLength, trimToleranceFor, withMoveBodies } from './reDrafts'
-import { CLOSE_OTHERS, hideElement, hideSection, hideSketches, KIND_LABELS, lastSolid, leanAfterSnap, nameFor, remember, sketchesTakenOn, sketchesUsedBy, withExprs } from './reFeatureHelpers'
+import { CLOSE_OTHERS, hideElement, hideSection, hideSketches, KIND_LABELS, lastSolid, leanAfterSnap, nameFor, sketchesTakenOn, sketchesUsedBy, withExprs } from './reFeatureHelpers'
 import { unplacedEdge } from './reSketchDraft'
 import type { ReState } from './reStore'
 import { DEFAULT_FLOOD_DEG, type DraftEdge, type FeatureDraft } from './reTypes'
@@ -63,7 +63,6 @@ export const featureSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'featu
       // the default only when there is nothing else.
       const solid = lastSolid(s.bodies)
       const body = solid ?? s.bodies[s.bodies.length - 1]?.id ?? null
-      const base = { body, ...CLOSE_OTHERS }
       let draft: FeatureDraft
       switch (kind) {
         case 'shell':
@@ -162,7 +161,6 @@ export const featureSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'featu
           break
         }
       }
-      void base
       // A Move's bodies were taken as asked above, its pivot with them.
       const given = kind === 'moveBody' && init ? (({ bodies: _b, ...rest }) => (void _b, rest))(init as { bodies?: number[] }) : init
       return { ...CLOSE_OTHERS, featureDraft: { ...draft, ...(given as object) } as FeatureDraft }
@@ -269,7 +267,7 @@ export const featureSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'featu
     // wall. Unticked, it is a Move face like any feature.
     const plan = historyEditOf(d, s.features, s.elementRefs)
     if (plan) {
-      set({ ...remember(s), ...leanAfterSnap(s, plan.features, d), featureDraft: null, preview: { status: 'idle' }, gripField: null, bodyPick: null, hint: null, buildVersion: s.buildVersion + 1 })
+      set({ ...leanAfterSnap(s, plan.features, d), featureDraft: null, preview: { status: 'idle' }, gripField: null, bodyPick: null, hint: null, buildVersion: s.buildVersion + 1 })
       return d.kind === 'moveFace' ? (d.faces[0]?.fingerprint.origin ?? null) : null
     }
     if (d.featureId !== undefined) {
@@ -278,7 +276,6 @@ export const featureSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'featu
       const next = withExprs(featureOfDraft(d, id, d.name?.trim() || old?.name || KIND_LABELS[d.kind]), d.exprs)
       if (!next || !old) return null
       set({
-        ...remember(s),
         features: hideSketches(
           s.features.map((f) => (f.id === id ? { ...withKeptQueries(old, next), visible: old.visible, ...(old.suppressed ? { suppressed: true } : {}) } : f)),
           sketchesTakenOn(old, next),
@@ -297,7 +294,6 @@ export const featureSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'featu
     const next = withExprs(featureOfDraft(d, id, d.name?.trim() || name), d.exprs)
     if (!next) return null
     set({
-      ...remember(s),
       ...leanAfterSnap({ nextFeatureId: id + 1, nextOfKind }, [...hideSketches(s.features, sketchesUsedBy(next)), next], d),
       featureDraft: null,
       preview: { status: 'idle' },

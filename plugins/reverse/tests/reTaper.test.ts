@@ -15,7 +15,9 @@ import { ReKernel, rectangleLoop } from '../core/kernel'
 import { findRegions } from '../core/regions'
 import { addEntity, type Sketch } from '../core/sketch'
 import { signedArea2 as signedArea } from '../../../src/core/flat/vec2'
-import { faceOutline, insetHolds, taperReach, type Loop2 } from '../core/taper'
+import { faceOutline, insetHolds, taperLimit, type Loop2 } from '../core/taper'
+
+const taperReach = (loops: Loop2[], leanIn: number, length: number) => taperLimit(loops, leanIn, length).reach
 import type { PlaneFit } from '../../../src/core/types'
 import { rectangleSketch, XY } from './reKit'
 

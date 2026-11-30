@@ -32,9 +32,9 @@ import {
 } from '../core/sketch'
 import { evaluateParameters, featureReads, nameProblem, renameInParameters, unlinkSlot, usersOf, type ExprMap, type Parameter, type ParameterKind, type ParameterTable } from '../core/parameters'
 import { frameKey, type SectionFrame, type WorldAxis } from '../../../src/core/section/frame'
-import { type BodyHover, type BodyInfo, type BodyPick, type BodyStyle, type BodyStyles, type ExtrudeDraft, type FeatureDraft, type FeatureDraftKind, type FeatureSnapshot, type ImagePickMode, type KernelStatus, type MapReport, type Playback, type PreviewInfo, type ReSelection, type RevolveDraft, selectionItems, selectionOf, type SketchDraft, type SketchTool, type ViewHint } from './reTypes'
+import { type BodyHover, type BodyInfo, type BodyPick, type BodyStyle, type BodyStyles, type ExtrudeDraft, type FeatureDraft, type FeatureDraftKind, type ImagePickMode, type KernelStatus, type MapReport, type Playback, type PreviewInfo, type ReSelection, type RevolveDraft, selectionItems, selectionOf, type SketchDraft, type SketchTool, type ViewHint } from './reTypes'
 import { reEditorOpen, withKeyParameter } from './reDrafts'
-import { CLOSE_OTHERS, followParameters, keyParameterPaths, nameBodies, remember, restored, snapshotOf, unlinkSlots } from './reFeatureHelpers'
+import { CLOSE_OTHERS, followParameters, keyParameterPaths, nameBodies, unlinkSlots } from './reFeatureHelpers'
 import { featureSlice } from './reFeatureSlice'
 import { gripSlice } from './reGripSlice'
 import { solidSlice } from './reSolidSlice'
@@ -75,8 +75,9 @@ export interface ReState {
    *  the reference an Import holds it by. */
   addStepFile: (name: string, text: string) => StepFileRef
   /** Name a body or colour it — null takes the name or the colour back to
-   *  the one it had. One step of the undo history; nothing is rebuilt. */
-  setBodyStyle: (id: number, patch: { name?: string | null; color?: string | null }) => void
+   *  the one it had. One step of the undo history; nothing is rebuilt.
+   *  Refused, with why, for a name another body goes by. */
+  setBodyStyle: (id: number, patch: { name?: string | null; color?: string | null }) => string | null
   /** The components the body list sorts the bodies into (core/bodyFolders)
    *  — saved, undone with the features. */
   bodyFolders: BodyFolder[]
@@ -125,7 +126,8 @@ export interface ReState {
   /** Features moved, in the order they stand, to just after `after` (null:
    *  the top of the list) — one undo step, their ids, names and picks kept;
    *  the rollback bar stays between the features it stood between, a
-   *  feature moved to just after the last above it going above it too.
+   *  feature moved to just after the last above it going above it too —
+   *  and, every feature above it moved, just under them.
    *  Null when moved, or why not (features.ts movedList). */
   moveFeatures: (ids: readonly number[], after: number | null) => string | null
   /** Every feature taken out of the list, those below the rollback bar too
@@ -187,15 +189,6 @@ export interface ReState {
    *  (core/parameters.ts slotsOf), or none — a plain number typed over an
    *  expression lets it go. The number itself the box sets as ever. */
   setDraftExpr: (path: string, expr: string | null) => void
-  /** The feature list before each change and after each undo: Ctrl+Z and
-   *  Ctrl+Shift+Z over the features, the way a sketch has its own history
-   *  inside. A discarded new sketch is Finish then Undo. */
-  past: FeatureSnapshot[]
-  future: FeatureSnapshot[]
-  undoFeatures: () => void
-  redoFeatures: () => void
-  canUndo: () => boolean
-  canRedo: () => boolean
   /** Everything gone — a new scan. */
   reset: () => void
   /** The scan put away — the click on the view bar's Scan key. */
@@ -581,30 +574,34 @@ export const useReverse = create<ReState>()((set, get) => ({
     if (!Object.hasOwn(get().stepFiles, file.key)) set((s) => ({ stepFiles: { ...s.stepFiles, [file.key]: text } }))
     return file
   },
-  setBodyStyle: (id, patch) =>
-    set((s) => {
-      const was = s.bodyStyles[id] ?? {}
-      const next: BodyStyle = { ...was }
-      if (patch.name !== undefined) {
-        if (patch.name && patch.name.trim()) next.name = patch.name.trim()
-        else delete next.name
-      }
-      if (patch.color !== undefined) {
-        if (patch.color) next.color = patch.color
-        else delete next.color
-      }
-      if (next.name === was.name && next.color === was.color) return {}
-      const bodyStyles = { ...s.bodyStyles }
-      if (next.name === undefined && next.color === undefined) delete bodyStyles[id]
-      else bodyStyles[id] = next
-      return { ...remember(s), bodyStyles, bodies: nameBodies(s.bodies, s.features, bodyStyles) }
-    }),
+  setBodyStyle: (id, patch) => {
+    const s = get()
+    const was = s.bodyStyles[id] ?? {}
+    const next: BodyStyle = { ...was }
+    if (patch.name !== undefined) {
+      const name = patch.name?.trim()
+      // Bodies go by their names in the commands and in a STEP file.
+      if (name && s.bodies.some((x) => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) return `Another body is called “${name}” — bodies go by their names in the commands and in a STEP file; give it another.`
+      if (name) next.name = name
+      else delete next.name
+    }
+    if (patch.color !== undefined) {
+      if (patch.color) next.color = patch.color
+      else delete next.color
+    }
+    if (next.name === was.name && next.color === was.color) return null
+    const bodyStyles = { ...s.bodyStyles }
+    if (next.name === undefined && next.color === undefined) delete bodyStyles[id]
+    else bodyStyles[id] = next
+    set({ bodyStyles, bodies: nameBodies(s.bodies, s.features, bodyStyles) })
+    return null
+  },
   bodyFolders: [],
   addBodyFolder: (parent, what) => {
     const s = get()
     const id = nextFolderId(s.bodyFolders)
     const made = [...s.bodyFolders, { id, name: nextFolderName(s.bodyFolders), parent: parent !== null && s.bodyFolders.some((f) => f.id === parent) ? parent : null, bodies: [] }]
-    set({ ...remember(s), bodyFolders: (what && moveInto(made, what, id)) || made })
+    set({ bodyFolders: (what && moveInto(made, what, id)) || made })
     return id
   },
   renameBodyFolder: (id, name) =>
@@ -612,18 +609,18 @@ export const useReverse = create<ReState>()((set, get) => ({
       const f = s.bodyFolders.find((g) => g.id === id)
       const text = name.trim()
       if (!f || !text || text === f.name) return {}
-      return { ...remember(s), bodyFolders: s.bodyFolders.map((g) => (g.id === id ? { ...g, name: text } : g)) }
+      return { bodyFolders: s.bodyFolders.map((g) => (g.id === id ? { ...g, name: text } : g)) }
     }),
   removeBodyFolder: (id) =>
     set((s) => {
       if (!s.bodyFolders.some((f) => f.id === id)) return {}
-      return { ...remember(s), bodyFolders: withoutFolder(s.bodyFolders, id), closedFolders: s.closedFolders.filter((c) => c !== id) }
+      return { bodyFolders: withoutFolder(s.bodyFolders, id), closedFolders: s.closedFolders.filter((c) => c !== id) }
     }),
   moveToBodyFolder: (what, folder) => {
     const s = get()
     const next = moveInto(s.bodyFolders, what, folder)
     if (!next) return false
-    if (next !== s.bodyFolders) set({ ...remember(s), bodyFolders: next })
+    if (next !== s.bodyFolders) set({ bodyFolders: next })
     return true
   },
   closedFolders: [],
@@ -696,14 +693,16 @@ export const useReverse = create<ReState>()((set, get) => ({
       if (s.features.length + s.rolledBack.length === 0) return {}
       // Every feature, those below the bar too; the parameters and the
       // counters the names run on stay.
-      return { ...remember(s), features: [], rolledBack: [], buildVersion: s.buildVersion + 1, extrudeDraft: null, revolveDraft: null, featureDraft: null, sketchDraft: null, selection: null }
+      return { features: [], rolledBack: [], buildVersion: s.buildVersion + 1, extrudeDraft: null, revolveDraft: null, featureDraft: null, sketchDraft: null, selection: null }
     }),
   removeFeature: (id) =>
     set((s) => {
       // A feature others build on stays — like an element with dependents.
       if (dependentsOf(id, [...s.features, ...s.rolledBack]).length > 0) return {}
+      // An editor open on the feature closes as Cancel closes it.
+      const open = [s.extrudeDraft, s.revolveDraft, s.featureDraft, s.sketchDraft].some((d) => d?.featureId === id)
       return {
-        ...remember(s),
+        ...(open ? { preview: { status: 'idle' } as PreviewInfo, gripField: null, bodyPick: null, hint: null } : {}),
         features: s.features.filter((f) => f.id !== id),
         rolledBack: s.rolledBack.filter((f) => f.id !== id),
         buildVersion: s.buildVersion + 1,
@@ -722,9 +721,12 @@ export const useReverse = create<ReState>()((set, get) => ({
     // The bar after the last feature above it that stays — and after the
     // features moved to just below that one.
     const above = s.features.filter((f) => !ids.includes(f.id))
-    const last = above.length > 0 ? above[above.length - 1].id : null
-    const k = (last === null ? 0 : order.findIndex((f) => f.id === last) + 1) + (last === after ? order.filter((f) => ids.includes(f.id)).length : 0)
-    set({ ...remember(s), features: order.slice(0, k), rolledBack: order.slice(k), buildVersion: s.buildVersion + 1, selection: null })
+    const moved = order.filter((f) => ids.includes(f.id)).length
+    const end = (id: number | null) => (id === null ? 0 : order.findIndex((f) => f.id === id) + 1)
+    // Every feature above the bar moved: they stay above it, the bar just
+    // after them — the whole list is not rolled back.
+    const k = above.length > 0 ? end(above[above.length - 1].id) + (above[above.length - 1].id === after ? moved : 0) : s.features.length > 0 ? end(after) + moved : 0
+    set({ features: order.slice(0, k), rolledBack: order.slice(k), buildVersion: s.buildVersion + 1, selection: null })
     return null
   },
   rolledBack: [],
@@ -755,7 +757,7 @@ export const useReverse = create<ReState>()((set, get) => ({
       return { playback: null, features: all.slice(0, at), rolledBack: all.slice(at), buildVersion: s.buildVersion + 1 }
     }),
   toggleFeatureVisible: (id) =>
-    set((s) => ({ ...remember(s), features: s.features.map((f) => (f.id === id ? { ...f, visible: !f.visible } : f)) })),
+    set((s) => ({ features: s.features.map((f) => (f.id === id ? { ...f, visible: !f.visible } : f)) })),
   setSuppressed: (ids, on) => {
     const s = get()
     const changed = [...s.features, ...s.rolledBack].filter((f) => ids.includes(f.id) && Boolean(f.suppressed) !== on).map((f) => f.id)
@@ -766,7 +768,7 @@ export const useReverse = create<ReState>()((set, get) => ({
       void _was
       return (on ? { ...rest, suppressed: true } : rest) as Feature
     }
-    set({ ...remember(s), features: s.features.map(flip), rolledBack: s.rolledBack.map(flip), buildVersion: s.buildVersion + 1 })
+    set({ features: s.features.map(flip), rolledBack: s.rolledBack.map(flip), buildVersion: s.buildVersion + 1 })
     return changed
   },
   setKeyParameter: (id, value) =>
@@ -777,7 +779,7 @@ export const useReverse = create<ReState>()((set, get) => ({
       if (!next || next === f) return {}
       // A number typed over the row stands on its own: the expression
       // behind it, if any, is let go.
-      return { ...remember(s), features: s.features.map((x) => (x.id === id ? unlinkSlots(next, keyParameterPaths(next)) : x)), buildVersion: s.buildVersion + 1 }
+      return { features: s.features.map((x) => (x.id === id ? unlinkSlots(next, keyParameterPaths(next)) : x)), buildVersion: s.buildVersion + 1 }
     }),
 
   parameters: [],
@@ -792,7 +794,7 @@ export const useReverse = create<ReState>()((set, get) => ({
     let n = 1
     while (taken.has(`p${n}`)) n++
     const parameters = [...s.parameters, { id, name: `p${n}`, kind, expression: '0' }]
-    set({ ...remember(s), parameters, nextParameterId: id + 1, parameterTable: evaluateParameters(parameters) })
+    set({ parameters, nextParameterId: id + 1, parameterTable: evaluateParameters(parameters) })
     return id
   },
   setParameter: (id, patch) => {
@@ -826,7 +828,7 @@ export const useReverse = create<ReState>()((set, get) => ({
     const was = new Map(s.parameterTable.readings.map((r) => [r.id, r.error]))
     const broke = table.readings.find((r) => r.error && !was.get(r.id))
     if (broke) return `would leave “${broke.name}” with no value: ${broke.error}`
-    set({ ...remember(s), ...followParameters(s, parameters, table, renamed) })
+    set({ ...followParameters(s, parameters, table, renamed) })
     return null
   },
   removeParameter: (id) => {
@@ -838,7 +840,7 @@ export const useReverse = create<ReState>()((set, get) => ({
     if (s.sketchDraft && featureReads(s.sketchDraft, p.name)) users.push('the sketch being drawn')
     if (users.length > 0) return `${p.name} is read by ${users.join(', ')} — take it out of those first.`
     const parameters = s.parameters.filter((x) => x.id !== id)
-    set({ ...remember(s), parameters, parameterTable: evaluateParameters(parameters) })
+    set({ parameters, parameterTable: evaluateParameters(parameters) })
     return null
   },
   setDraftExpr: (path, expr) =>
@@ -849,54 +851,6 @@ export const useReverse = create<ReState>()((set, get) => ({
       if (s.featureDraft) return { featureDraft: put(s.featureDraft) }
       return {}
     }),
-
-  past: [],
-  future: [],
-  undoFeatures: () =>
-    set((s) => {
-      const prev = s.past[s.past.length - 1]
-      if (!prev) return {}
-      return {
-        past: s.past.slice(0, -1),
-        future: [...s.future, snapshotOf(s)],
-        ...restored(prev),
-        // A feature the undo takes away lets its id go to the next one made:
-        // its bodies' eyes go with it.
-        hiddenBodies: hiddenOf(s.hiddenBodies, [...prev.features, ...prev.rolledBack]),
-        // An editor open on the list that just changed under it closes; a
-        // sketch being drawn stays unless the feature it edits is gone.
-        extrudeDraft: null,
-        revolveDraft: null,
-        featureDraft: null,
-        bodyPick: null,
-        preview: { status: 'idle' },
-        gripField: null,
-        selection: null,
-        sketchDraft: s.sketchDraft?.featureId !== undefined && !prev.features.some((f) => f.id === s.sketchDraft!.featureId) ? null : s.sketchDraft,
-        buildVersion: s.buildVersion + 1,
-      }
-    }),
-  redoFeatures: () =>
-    set((s) => {
-      const next = s.future[s.future.length - 1]
-      if (!next) return {}
-      return {
-        future: s.future.slice(0, -1),
-        past: [...s.past, snapshotOf(s)],
-        ...restored(next),
-        hiddenBodies: hiddenOf(s.hiddenBodies, [...next.features, ...next.rolledBack]),
-        extrudeDraft: null,
-        revolveDraft: null,
-        featureDraft: null,
-        bodyPick: null,
-        preview: { status: 'idle' },
-        gripField: null,
-        selection: null,
-        buildVersion: s.buildVersion + 1,
-      }
-    }),
-  canUndo: () => get().past.length > 0,
-  canRedo: () => get().future.length > 0,
 
   scanHidden: false,
   setScanHidden: (scanHidden) => set({ scanHidden }),
@@ -939,6 +893,8 @@ export const useReverse = create<ReState>()((set, get) => ({
     set((s) => ({
       features: [],
       rolledBack: [],
+      nextFeatureId: 1,
+      nextOfKind: {},
       playback: null,
       parameters: [],
       nextParameterId: 1,
@@ -959,8 +915,6 @@ export const useReverse = create<ReState>()((set, get) => ({
       featureDraft: null,
       bodyPick: null,
       buildError: null,
-      past: [],
-      future: [],
       selection: null,
       gripField: null,
       preview: { status: 'idle' },
@@ -968,6 +922,9 @@ export const useReverse = create<ReState>()((set, get) => ({
       planesShown: {},
       bodiesHidden: false,
       overlapsShown: true,
+      scanSeeThrough: null,
+      bodiesSeeThrough: false,
+      elementsShown: true,
     })),
 
   // ---- the sketch editor ---------------------------------------------------------

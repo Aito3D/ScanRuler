@@ -5,6 +5,7 @@
 // the feature itself holds the number, as one typed.
 
 import { create } from 'zustand'
+import { useReverse } from '../state/reStore'
 import type { FitReading } from './reFit'
 
 /** Moves on whenever a number is marked fitted or forgotten — for the
@@ -29,23 +30,33 @@ function numberAt(feature: unknown, field: string): unknown {
 
 /** What was fitted of a feature this session, by field — null for none.
  *  With the feature as it stands, a field whose number is no longer the
- *  one fitted (set by hand, undone, another project's feature under the
- *  same id) is forgotten. */
+ *  one fitted (set by hand, undone) is left out; the mark itself stays, for
+ *  a redo that brings the number back. Called while rendering: reads only. */
 export function fittedOf(id: number, feature?: unknown): Record<string, FitReading> | null {
   const m = marks.get(id)
   if (!m) return null
-  if (feature !== undefined) {
-    for (const [field, mark] of Object.entries(m)) {
-      const now = numberAt(feature, field)
-      if (typeof now !== 'number' || Math.abs(now - mark.value) > 1e-6) delete m[field]
-    }
-    if (Object.keys(m).length === 0) {
-      marks.delete(id)
-      return null
-    }
-  }
-  return m
+  if (feature === undefined) return m
+  const kept = Object.entries(m).filter(([field, mark]) => {
+    const now = numberAt(feature, field)
+    return typeof now === 'number' && Math.abs(now - mark.value) <= 1e-6
+  })
+  return kept.length > 0 ? Object.fromEntries(kept) : null
 }
+
+// A feature gone from the list — removed, undone, another project opened —
+// takes its marks with it, so an id handed on to the next feature starts
+// with none.
+useReverse.subscribe((s, was) => {
+  if (s.features === was.features && s.rolledBack === was.rolledBack) return
+  const ids = new Set([...s.features, ...s.rolledBack].map((f) => f.id))
+  let gone = false
+  for (const id of marks.keys()) {
+    if (ids.has(id)) continue
+    marks.delete(id)
+    gone = true
+  }
+  if (gone) changed()
+})
 
 /** Remember what a feature's numbers were fitted from. */
 export function markFitted(id: number, fitted: Record<string, FitMark>): void {

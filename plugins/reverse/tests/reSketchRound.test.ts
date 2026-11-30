@@ -282,7 +282,7 @@ describe('tracking lines (issue 107)', () => {
 describe('the panel’s tools', () => {
   const s = () => useReverse.getState()
   const start = () => {
-    useReverse.setState({ features: [], nextFeatureId: 1, nextOfKind: {}, results: {}, bodies: [], sketchDraft: null, extrudeDraft: null, revolveDraft: null, past: [], future: [], selection: null, gripField: null, buildVersion: 0 })
+    useReverse.setState({ features: [], nextFeatureId: 1, nextOfKind: {}, results: {}, bodies: [], sketchDraft: null, extrudeDraft: null, revolveDraft: null, selection: null, gripField: null, buildVersion: 0 })
     s().startSketch({ kind: 'world', axis: 'z', offset: 0 }, XY)
   }
   const RAW = { off: true }

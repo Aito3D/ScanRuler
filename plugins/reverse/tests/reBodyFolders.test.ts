@@ -7,8 +7,10 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { bodiesOfPick, bodiesWithin, commonFolder, folderOf, folderPath, foldersWithin, moveInto, nextFolderName, NO_PICK, outermost, validateFolders, withoutFolder, type BodyFolder } from '../core/bodyFolders'
 import { applyReversePart, collectReversePart, validateReversePart } from '../app/projectSection'
 import { useReverse, type BodyInfo } from '../state/reStore'
+import { appHistory, history as h, redo, undo } from './reUndo'
 
 const s = () => useReverse.getState()
+appHistory()
 
 /** Housing › Motor, and Fasteners beside Housing. */
 const TREE: BodyFolder[] = [
@@ -100,7 +102,7 @@ describe('the components in the store', () => {
     })
   })
 
-  it('makes, fills, renames and takes away components, each an undo step', () => {
+  it('makes, fills, renames and takes away components, each an undo step', async () => {
     const a = s().addBodyFolder(null, { bodies: [1, 2] })
     expect(s().bodyFolders).toEqual([{ id: a, name: 'Component 1', parent: null, bodies: [1, 2] }])
     const b = s().addBodyFolder(a)
@@ -108,10 +110,10 @@ describe('the components in the store', () => {
     expect(s().moveToBodyFolder({ bodies: [2] }, b)).toBe(true)
     expect(s().bodyFolders.find((f) => f.id === a)!.bodies).toEqual([1])
     // Into itself: refused, nothing kept on the undo history.
-    const steps = s().past.length
+    const steps = h().past.length
     expect(s().moveToBodyFolder({ folders: [a] }, b)).toBe(false)
     expect(s().moveToBodyFolder({ bodies: [2] }, b)).toBe(true)
-    expect(s().past.length).toBe(steps)
+    expect(h().past.length).toBe(steps)
     s().renameBodyFolder(a, '  Motor ')
     s().renameBodyFolder(a, '   ')
     expect(s().bodyFolders.find((f) => f.id === a)!.name).toBe('Motor')
@@ -121,10 +123,31 @@ describe('the components in the store', () => {
     expect(s().bodyFolders).toEqual([{ id: b, name: 'Component 2', parent: null, bodies: [2] }])
     expect(s().closedFolders).toEqual([])
     // Back through every step to none.
-    for (let i = 0; i < 5; i++) s().undoFeatures()
+    for (let i = 0; i < 5; i++) await undo()
     expect(s().bodyFolders).toEqual([])
-    s().redoFeatures()
+    await redo()
     expect(s().bodyFolders).toHaveLength(1)
+  })
+
+  it('names a body in one undo step of its own, and refuses a name another body has', async () => {
+    s().addBodyFolder(null)
+    s().setBodyStyle(2, { name: ' Lid ' })
+    expect(s().bodies.find((b) => b.id === 2)!.name).toBe('Lid')
+    expect(h().past).toHaveLength(2)
+    // Taken back alone: the component made before stays.
+    await undo()
+    expect(s().bodyStyles).toEqual({})
+    expect(s().bodyFolders).toHaveLength(1)
+    await redo()
+    expect(s().bodyStyles[2]).toEqual({ name: 'Lid' })
+    expect(s().bodyFolders).toHaveLength(1)
+    // Another body's name, in any case: refused, nothing changed, no step.
+    expect(s().setBodyStyle(3, { name: 'lid' })).toMatch(/Another body is called/)
+    expect(s().bodyStyles[3]).toBeUndefined()
+    expect(h().past).toHaveLength(2)
+    // Its own name again, or a colour, is no clash.
+    expect(s().setBodyStyle(2, { name: 'LID', color: '#ff0000' })).toBeNull()
+    expect(s().bodyStyles[2]).toEqual({ name: 'LID', color: '#ff0000' })
   })
 
   it('lets the rows picked in the list go as an editor opens, on a plain click on the part and with a new scan', () => {

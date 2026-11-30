@@ -19,6 +19,12 @@ export function reverseHelpers(page) {
   const re = (fn, ...args) => page.evaluate(fn, ...args)
   return {
     re,
+    /** Undo `times` steps of the app's history, as Ctrl+Z does. */
+    undo: (times = 1) =>
+      page.evaluate(async (n) => {
+        const { undo } = await import('/src/state/historyStore.ts')
+        for (let i = 0; i < n; i++) await undo()
+      }, times),
     /** Wait for a build to end with at least one body. */
     built: () => page.waitForFunction(() => !window.__re.store.getState().building && window.__re.store.getState().bodies.length > 0, { timeout: 60_000 }),
     /** Wait, up to three minutes, for the kernel. */

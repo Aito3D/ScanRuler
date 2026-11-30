@@ -12,7 +12,9 @@ import { Builder } from '../core/build'
 import { islandId, stepFileKey, type ExtrudeFeature, type Feature, type ResolveContext, type SketchFeature } from '../core/features'
 import { resolveFeatures } from '../core/resolve'
 import { ReKernel } from '../core/kernel'
-import { matrix4Of, mergeMeshes, moveMatrix, movedMesh, movePoint, movesNothing, pivotOf, ringAxes, rotationOf } from '../core/move'
+import { type Affine, matrix4Of, mergeMeshes, moveMatrix, movedMesh, movesNothing, pivotOf, ringAxes, rotationOf } from '../core/move'
+
+const movePoint = (m: Affine, p: Vec3): Vec3 => [m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7], m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]]
 import { moveGrips } from '../core/preview'
 import { findRegions } from '../core/regions'
 import { type Sketch } from '../core/sketch'
@@ -255,7 +257,7 @@ describe('the Move box', () => {
   const body = (id: number, min: Vec3, max: Vec3): BodyInfo => ({ id, name: `Solid ${id}`, visible: true, volume: 1, faces: 6, closed: true, triangles: 12, box: { min, max } })
   const s = () => useReverse.getState()
   beforeEach(() => {
-    useReverse.setState({ features: [], rolledBack: [], featureDraft: null, nextFeatureId: 5, nextOfKind: {}, bodies: [body(2, [0, 0, 0], [10, 10, 10]), body(3, [20, 0, 0], [30, 10, 10])], past: [], future: [], stepFiles: {} })
+    useReverse.setState({ features: [], rolledBack: [], featureDraft: null, nextFeatureId: 5, nextOfKind: {}, bodies: [body(2, [0, 0, 0], [10, 10, 10]), body(3, [20, 0, 0], [30, 10, 10])], stepFiles: {} })
   })
 
   it('opens on the bodies given, about their middle, and follows the bodies clicked', () => {

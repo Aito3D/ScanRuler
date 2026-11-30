@@ -16,7 +16,7 @@ import { ReKernel, type Shape } from '../core/kernel'
 import { findRegions } from '../core/regions'
 import { addEntity, emptySketch, type Sketch } from '../core/sketch'
 import { featureDraftReady, useReverse } from '../state/reStore'
-import { chamferRadius, faceAgainstThread, fillRadius, maxThreadOffset, minorDiameter, pitchDiameter, roundFaceIsBoss, sizeForFace, sizeOf, THREAD_STANDARDS, threadDepth, threadDesignation, threadName, threadProblem, threadSizes, threadSpan, toothOutline, type ThreadCut, type ThreadSpec, type ToothPoint } from '../core/thread'
+import { chamferRadius, faceAgainstThread, fillRadius, maxThreadOffset, minorDiameter, roundFaceIsBoss, sizeForFace, sizeOf, THREAD_STANDARDS, threadDepth, threadDesignation, threadName, threadProblem, threadSizes, threadSpan, toothOutline, type ThreadCut, type ThreadSpec, type ToothPoint } from '../core/thread'
 import { polygonLoop } from '../core/loops'
 import { tick } from '../../../tests/helpers'
 import { ctx, XY } from './reKit'
@@ -175,15 +175,13 @@ describe('the thread tables and the basic profile', () => {
   })
 
   it('reads the profile’s diameters off the pitch, as ISO 68-1 has them', () => {
-    // M16×2: minor 13.835, pitch diameter 14.701.
+    // M16×2: minor 13.835.
     expect(minorDiameter(16, 2, 'metric')).toBeCloseTo(13.835, 3)
-    expect(pitchDiameter(16, 2, 'metric')).toBeCloseTo(14.701, 3)
     expect(threadDepth(1, 'metric')).toBeCloseTo(0.5413, 4)
     expect(maxThreadOffset(2, 'metric')).toBeCloseTo((Math.sqrt(3) / 8) * 2, 12)
-    // The 45° form: 0.3 of the pitch deep, the pitch diameter halfway down.
+    // The 45° form: 0.3 of the pitch deep.
     expect(threadDepth(1, 'print45')).toBeCloseTo(0.3, 12)
     expect(minorDiameter(10, 2.75, 'print45')).toBeCloseTo(10 - 0.6 * 2.75, 12)
-    expect(pitchDiameter(10, 2.75, 'print45')).toBeCloseTo(10 - 0.3 * 2.75, 12)
     expect(maxThreadOffset(2.75, 'print45')).toBeCloseTo((Math.SQRT2 / 8) * 2.75, 12)
   })
 
@@ -380,7 +378,8 @@ describe('the thread tables and the basic profile', () => {
     // four fifths wide there — and half the pitch at the pitch diameter.
     expect(widthAt(bolt.points, 5)).toBeCloseTo(P / 5, 12)
     expect(widthAt(bolt.points, bolt.root)).toBeCloseTo((4 * P) / 5, 12)
-    expect(widthAt(bolt.points, pitchDiameter(10, P, 'print45') / 2)).toBeCloseTo(P / 2, 12)
+    // The 45° form's pitch diameter: halfway down its 0.3 P depth.
+    expect(widthAt(bolt.points, (10 - 0.3 * P) / 2)).toBeCloseTo(P / 2, 12)
     // The flanks at exactly 45°: from the crest's corner to the bend past
     // the root, as far along the axis as across it.
     const slope = (a: ToothPoint, b: ToothPoint) => Math.abs((b[1] - a[1]) / (b[0] - a[0]))

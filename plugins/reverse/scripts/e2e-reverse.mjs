@@ -759,7 +759,10 @@ await page.waitForFunction(() => !document.querySelector('[data-test=revolve-edi
 // with their names.
 const rowsBeforeUndo = await featureRows()
 await page.evaluate(() => document.activeElement?.blur())
-const undoStack = () => page.evaluate(() => ({ past: window.__re.store.getState().past.length, future: window.__re.store.getState().future.length }))
+const undoStack = () => page.evaluate(async () => {
+  const { useHistory } = await import('/src/state/historyStore.ts')
+  return { past: useHistory.getState().past.length, future: useHistory.getState().future.length }
+})
 const bodyVolume = async () => Number((/([\d.]+) mm³/.exec((await bodyRows())[0]) ?? [])[1])
 const bodySettles = (v) =>
   page
@@ -869,7 +872,7 @@ if (await page.$('[data-test=sketch-editor]')) {
   await page.waitForFunction(() => !document.querySelector('[data-test=sketch-editor]'), { timeout: 10_000 }).catch(() => {})
   // The outline is a sketch now, and its region would take the click
   // meant for the scan below: taken back.
-  await page.evaluate(() => window.__re.store.getState().undoFeatures())
+  await page.evaluate(async () => (await import('/src/state/historyStore.ts')).undo())
   await sleep(600)
 }
 

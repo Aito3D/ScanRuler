@@ -254,14 +254,6 @@ export function minorDiameter(diameter: number, pitch: number, standard: ThreadS
   return diameter - 2 * threadDepth(pitch, standard)
 }
 
-/** The diameter the flanks are half tooth and half gap at, where the
- *  threads bear on each other: as far in from the major diameter as the
- *  flank takes to widen a bolt's crest to half the pitch. */
-export function pitchDiameter(diameter: number, pitch: number, standard: ThreadStandard): number {
-  const form = FORMS[standard]
-  return diameter - (pitch / 2 - form.crest * pitch) / form.tan
-}
-
 /** A round face's diameter as drawn against the one its thread is cut to —
  *  a boss's against the major, a bore's against the minor: wider or
  *  narrower by more than the thread's depth, half of it a side, a scan's or

@@ -15,7 +15,7 @@
 
 import type { FlatSplineFit, Vec2 } from '../../../src/core/flat/types'
 import { cross2, len2, sub2 } from '../../../src/core/flat/vec2'
-import { arcPoint, type Sketch } from './sketch'
+import { arcPoint, type Sketch, TOUCH_MM } from './sketch'
 import { isClosed, nearestOnSpline, splineAt, splineCurve, splineDerivAt, splineEnd, splineSamples, splineStretch } from './sketchSpline'
 import { makeUnionFind } from '../../../src/core/geometry/unionFind'
 import { signedArea2 } from '../../../src/core/flat/vec2'
@@ -63,10 +63,8 @@ export type ProfilePiece2 =
 const ARC_SAMPLES_PER_TURN = 72
 /** Where a spline is sampled before any split, per segment. */
 const SPLINE_SAMPLES_PER_SEGMENT = 16
-/** Vertices this close are one vertex: two microns, a hundred times what a
- *  solved coincidence leaves between two ends and far under anything a
- *  sketch would mean as two different points. */
-const SNAP = 2e-3
+/** Vertices this close are one vertex — the sketch's own corner rule. */
+const SNAP = TOUCH_MM
 /** How far off a line the far end of one only touching it end to end may
  *  be and still lie along it: a solver's hair, a twentieth of SNAP. */
 const TOUCH_HAIR = 1e-4

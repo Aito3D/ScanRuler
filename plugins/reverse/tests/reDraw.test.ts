@@ -17,7 +17,7 @@ const s = () => useReverse.getState()
 const RAW = { off: true }
 
 beforeEach(() => {
-  useReverse.setState({ features: [], nextFeatureId: 1, nextOfKind: {}, results: {}, bodies: [], sketchDraft: null, extrudeDraft: null, revolveDraft: null, past: [], future: [], selection: null, gripField: null, buildVersion: 0 })
+  useReverse.setState({ features: [], nextFeatureId: 1, nextOfKind: {}, results: {}, bodies: [], sketchDraft: null, extrudeDraft: null, revolveDraft: null, selection: null, gripField: null, buildVersion: 0 })
   s().startSketch({ kind: 'world', axis: 'z', offset: 0 }, XY)
 })
 

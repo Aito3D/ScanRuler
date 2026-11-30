@@ -32,7 +32,7 @@ import { matchEdge, matchFace, matchTolerance, movedFingerprints, splitEdges, ta
 import { PreviewFailure } from '../core/reClient'
 import { symmetryPlaneRef } from '../core/symmetryPlane'
 import type { SymmetryPlane } from '../../../src/core/symmetry'
-import { COMPARE_CHORD_MM, COMPARE_REFERENCE_NAME, compareReferenceStl, mergeMeshes as mergeCompared } from '../core/compare'
+import { COMPARE_CHORD_MM, COMPARE_REFERENCE_NAME, compareReferenceStl } from '../core/compare'
 import { entityPolyline, type EntityInput, type Sketch } from '../core/sketch'
 import { threadFaceReading } from '../core/thread'
 import { frameKey, transformFrame, WORLD_AXES, type SectionFrame } from '../../../src/core/section/frame'
@@ -60,6 +60,7 @@ import { drivenBy } from '../core/parameters'
 import { onScan } from '../../../src/app/scanEvents'
 import { createReverseSession, installReverseSession, meshDiagonal, stepFilesFor } from './reSession'
 import { offerSolids } from '../../../src/app/solids'
+import { errorMessage } from '../../../src/commands/types'
 
 /** The slice chains on the sketch plane, as points and as the flat edge
  *  chains the sheet draws. */
@@ -83,7 +84,6 @@ const PREVIEW_ID = -1
  *  big scan, so the map waits for the hand to pause rather than queueing
  *  behind every ghost in the worker. */
 const MAP_DEBOUNCE_MS = 120
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export function useReverseWorkspace({
   sceneRef,
@@ -139,7 +139,8 @@ export function useReverseWorkspace({
       chainsRef.current = null
       return
     }
-    const key = draftPlaneKey!
+    // A section cut again — a new scan, the plane moved — is new chains on the same plane.
+    const key = `${draftPlaneKey!}|${sectionCutKey}`
     if (chainsRef.current?.key === key) return
     const land = (edges: EdgeChains) => {
       if (useReverse.getState().sketchDraft === null) return
@@ -681,10 +682,13 @@ export function useReverseWorkspace({
   // with nothing open, the faces of every body — a click selects one and
   // the chips by it say what it can become. Not under a sketch: the sheet
   // lies over the part then.
+  // Nor during a playback: its arrow keys step it, and the bodies' pick mode
+  // would let the app's cycle under the cursor take them first.
+  const playing = useReverse((s) => s.playback !== null)
   useEffect(() => {
     const scene = sceneRef.current
     if (!scene) return
-    if (!onReverse || sketchOpen) {
+    if (!onReverse || sketchOpen || playing) {
       reSceneOf(scene).setBodyPickMode(null, null)
       return
     }
@@ -694,7 +698,7 @@ export function useReverseWorkspace({
     else reSceneOf(scene).setBodyPickMode(editorOpen ? null : 'all', null)
     return () => reSceneOf(scene).setBodyPickMode(null, null)
     // Runs on the listed dependencies only, not on everything it reads.
-  }, [onReverse, sketchOpen, editorOpen, draftPickKey, toFaceOpen, bodiesVersion, sceneRef])
+  }, [onReverse, sketchOpen, playing, editorOpen, draftPickKey, toFaceOpen, bodiesVersion, sceneRef])
   useEffect(() => {
     const scene = sceneRef.current
     if (!scene) return
@@ -973,7 +977,7 @@ export function useReverseWorkspace({
           if (previewSession.current !== asked || previewNext.current !== null) return
           ghostBase.current = null
           if (useReverse.getState().featureDraft?.kind !== 'moveBody') reScene()?.setBodyPreview(null, '#ffffff')
-          useReverse.getState().setPreview({ status: 'failed', message: message(e), ...(e instanceof PreviewFailure && e.where.length > 0 ? { where: e.where } : {}) })
+          useReverse.getState().setPreview({ status: 'failed', message: errorMessage(e), ...(e instanceof PreviewFailure && e.where.length > 0 ? { where: e.where } : {}) })
         })
         .finally(() => {
           previewBusy.current = false
@@ -1256,7 +1260,10 @@ export function useReverseWorkspace({
             const re = useReverse.getState()
             re.setMapReport({ source: source === 'preview' ? 'ghost' : 'bodies', ...sparseSummary(field, liveMapRange), range: liveMapRange, tick: ++mapTick.current })
           })
-          .catch(() => {})
+          // A map that failed lays none: the last one's colours and legend would read as this one's.
+          .catch(() => {
+            if (!stale) lift()
+          })
       },
       source === 'preview' ? MAP_DEBOUNCE_MS : 0,
     )
@@ -1388,7 +1395,7 @@ export function useReverseWorkspace({
       saveFile(name, new Blob([text], { type: 'model/step' }))
       useStore.getState().setStatus(`${ids.length} bod${ids.length === 1 ? 'y' : 'ies'} exported to ${name} as a STEP solid.`)
     } catch (e) {
-      useStore.getState().setError(`STEP export failed: ${message(e)}`)
+      useStore.getState().setError(`STEP export failed: ${errorMessage(e)}`)
     }
   }
 
@@ -1426,7 +1433,7 @@ export function useReverseWorkspace({
       if (tiny) useStore.getState().setError(`${said} ${tiny}`)
       else useStore.getState().setStatus(said)
     } catch (e) {
-      useStore.getState().setError(`Mesh export failed: ${message(e)}`)
+      useStore.getState().setError(`Mesh export failed: ${errorMessage(e)}`)
     }
   }
 
@@ -1453,10 +1460,10 @@ export function useReverseWorkspace({
         return null
       }
       const shown = ids.flatMap((id) => session.meshes.get(id) ?? [])
-      const mapMesh = shown.length === ids.length ? mergeCompared(shown) : null
+      const mapMesh = shown.length === ids.length ? mergeMeshes(shown) : null
       return { file: new File([stl], COMPARE_REFERENCE_NAME, { type: 'model/stl' }), mapMesh: mapMesh && mapMesh.indices.length >= 3 ? mapMesh : null }
     } catch (e) {
-      useStore.getState().setError(`The bodies could not be meshed for the comparison: ${message(e)}`)
+      useStore.getState().setError(`The bodies could not be meshed for the comparison: ${errorMessage(e)}`)
       return null
     }
   }

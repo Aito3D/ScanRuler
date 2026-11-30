@@ -292,6 +292,14 @@ export function useReversePlugin(host: PluginHost): PluginRuntime {
     useReverse.getState().gripDrag(side, delta, phase)
     return true
   }
+  // A frame still asked for when the workspace goes would run its drag on a store left behind.
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(gripFrame.current)
+      cancelAnimationFrame(sketchDragFrame.current)
+    },
+    [],
+  )
 
   // The viewport's picks of the workspace's own things: the sketches' regions
   // and lines, the bodies' faces, edges and corners, a window over the
