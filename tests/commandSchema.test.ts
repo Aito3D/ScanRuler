@@ -83,6 +83,19 @@ describe('command input schemas', () => {
     expect(validate(obj({ on: bool() }), { on: 'False' })).toEqual(['input.on: expected true or false'])
   })
 
+  it('takes a number sent as a string where only a number fits, and hands on the number', () => {
+    const schema = obj({ size: num(undefined, { minimum: 0 }), count: int(), at: arr(num()), to: oneOf([num(), enumOf(['fit'])]), ref: oneOf([int(), str()]) })
+    const input: Record<string, unknown> = { size: '50', count: ' 3 ', at: ['1.5', 2], to: '-4', ref: '12' }
+    expect(validate(schema, input)).toEqual([])
+    // A string the field takes as it is stays one: a name made of digits.
+    expect(input).toEqual({ size: 50, count: 3, at: [1.5, 2], to: -4, ref: '12' })
+    // Not a number, or a number the field refuses: refused as before.
+    expect(validate(schema, { size: 'abc' })).toEqual(['input.size: expected a finite number'])
+    expect(validate(schema, { size: '' })).toEqual(['input.size: expected a finite number'])
+    expect(validate(schema, { size: '-1' })).toEqual(['input.size: expected a finite number'])
+    expect(validate(schema, { count: '2.5' })).toEqual(['input.count: expected a finite number'])
+  })
+
   it('refuses a name given for a number another field takes it in, saying how to write it', () => {
     const schema = { ...obj({ radius: num(), count: int(), extent: obj({ to: oneOf([num(), enumOf(['fit'])]) }), exprs: obj({}) }, ['radius']), names: { field: 'exprs', slots: ['radius', 'extent.to'] } }
     expect(validate(schema, { radius: 'r' }, 'input.feature')).toEqual(['input.feature.radius: "r" is a name or an expression, and this field takes a number — give exprs: { radius: "r" }, with any number here (the expression sets it)'])
@@ -101,9 +114,9 @@ describe('command input schemas', () => {
     const errors = validate(obj({ plane }), { plane: { kind: 'plane', id: 'Key top' } })
     expect(errors.at(-1)).toBe('input.plane.id: "Key top" is a name, and id takes a number — a name goes in name: give name: "Key top" in place of id')
     expect(validate(obj({ plane }), { plane: { kind: 'plane', name: 'Key top' } })).toEqual([])
-    // A number written as a string, an id with no name beside it, or an id
-    // that takes a string itself: as before.
-    expect(validate(byIdOrName('plane'), { kind: 'plane', id: '12' })).toEqual(['input.id: expected a finite number'])
+    // A number written as a string is that number; an id with no name
+    // beside it, or an id that takes a string itself: as before.
+    expect(validate(byIdOrName('plane'), { kind: 'plane', id: '12' })).toEqual([])
     expect(validate(obj({ id: int() }), { id: 'Key top' })).toEqual(['input.id: expected a finite number'])
     expect(validate(obj({ id: oneOf([num(), str()]), name: str() }), { id: 'Key top' })).toEqual([])
   })

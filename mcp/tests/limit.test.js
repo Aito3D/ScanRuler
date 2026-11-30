@@ -75,12 +75,12 @@ after(async () => {
 })
 
 /** A copy of the server on its own port, the fake page connected to it. */
-async function copy({ answerWithinMs = LIMIT_MS, answers = answer } = {}) {
+async function copy({ answerWithinMs = LIMIT_MS, answers = answer, outDir = '.' } = {}) {
   const link = new PageLink({ token: TOKEN })
   const http = httpServer({})
   link.attach(http)
   await new Promise((resolve) => http.listen(0, '127.0.0.1', resolve))
-  const server = createMcpServer({ link, version: '0.0.0', cwd: '.', outDir: '.', connectHelp: () => 'Pair it.', serverInfo: () => ({}), pageTimeoutMs: 50, answerWithinMs })
+  const server = createMcpServer({ link, version: '0.0.0', cwd: '.', outDir, connectHelp: () => 'Pair it.', serverInfo: () => ({}), pageTimeoutMs: 50, answerWithinMs })
   const [a, b] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 'test', version: '0.0.0' })
   await Promise.all([server.connect(a), client.connect(b)])
@@ -205,7 +205,8 @@ test('a long read takes wait and runs as a job; the idle wait is held to the lim
 
 test('a long export takes wait, answers queued at once or at the limit, and still writes its file to path', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'scanruler-mcp-limit-'))
-  const one = await copy()
+  // Written into the output folder: a path elsewhere is refused.
+  const one = await copy({ outDir: dir })
   const schema = (await one.client.listTools()).tools.find((t) => t.name === 'demo_export').inputSchema
   assert.ok(schema.properties.wait, 'a long export takes wait')
   assert.ok(schema.properties.path, 'and its path as before')

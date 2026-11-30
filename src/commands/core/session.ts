@@ -11,7 +11,7 @@ import { commandHost, sceneOf } from '../host'
 import { reportJson, reportText, REPORT_WORKSPACES, type ReportWorkspace } from '../report'
 import { RECENT_KEPT, RECENT_RESULT_CHARS, recentOutcomes } from '../registry'
 import { enumOf, int, obj, str } from '../schema'
-import { internalWorkspace, publicWorkspace, sessionAfterStep, sessionState, workspaceNames } from '../state'
+import { internalWorkspace, publicWorkspace, sessionAfterStep, sessionBriefly, sessionState, workspaceNames } from '../state'
 import { CommandError, type Command } from '../types'
 import { discardSchema, lastError, mapSettledOrMeasuring, requireDiscardable, waitFor } from './common'
 
@@ -27,6 +27,17 @@ const state: Command = {
     await mapSettledOrMeasuring(sceneOf())
     return sessionState()
   },
+}
+
+const brief: Command = {
+  name: 'brief',
+  title: 'Read the session in brief',
+  description:
+    'What the session is at, at once, without waiting for a map to settle: busy (what it is busy with, or null), running (the change running, or null) and runningMs, scan.fileName, the project (name, unsaved, holds), and history (undo: the last step; steps: how many the history has recorded). For polling while waiting; session.state gives the whole.',
+  input: obj({}),
+  readOnly: true,
+  headless: true,
+  run: async () => sessionBriefly(),
 }
 
 const reset: Command<{ discard?: boolean }> = {
@@ -168,7 +179,7 @@ const recent: Command<{ job?: string; limit?: number }> = {
   },
 }
 
-export const sessionCommands = [state, reset, recent]
+export const sessionCommands = [state, brief, reset, recent]
 export const workspaceCommands = [workspace]
 export const reportCommands = [report]
 /** The history as a checkpoint found it: the step on top by itself, the

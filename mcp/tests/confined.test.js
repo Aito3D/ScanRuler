@@ -131,7 +131,7 @@ test('a returned file is not written where agents or tools take instructions fro
 
 test('a batch answer is not written to a tool’s file; one written anywhere else is read back by $file, another file outside the scan’s folder is not', async () => {
   const refused = await call('scanruler_batch', { calls: [{ tool: 'demo_read', arguments: { points: [1] }, to: join(scanDir, 'settings.json') }] })
-  assert.match(refused.json.failed.error.message, /is refused/)
+  assert.match(refused.text, /^invalid_input: calls\[0\]\.to: .*is refused.*Nothing was run\.$/)
   const answer = join(dir, 'answers', 'read.json')
   const wrote = await call('scanruler_batch', { calls: [{ tool: 'demo_read', arguments: { points: [4, 5] }, to: answer }, { tool: 'demo_read', arguments: { points: { $file: answer, $at: 'got' } } }] })
   assert.deepEqual(wrote.json.results[1].result.got, [4, 5])
@@ -150,6 +150,14 @@ test('a batch answer is not written to a tool’s file; one written anywhere els
   assert.match((await call('scanruler_read', { path: '.claude/settings.json' })).text, /is refused/)
   await writeFile(join(scanDir, 'stations.json'), '[3]')
   assert.deepEqual((await call('demo_read', { points: { $file: 'stations.json' } })).json.got, [3])
+})
+
+test('a batch of more calls than its schema takes is refused with nothing run; a file of them is the way to more', async () => {
+  const runs = page.runs.length
+  const r = await call('scanruler_batch', { calls: Array.from({ length: 201 }, () => ({ tool: 'demo_read', arguments: { points: [1] } })) })
+  assert.match(r.text, /^invalid_input: calls: at most 200 in one batch, not 201/)
+  assert.equal(page.runs.length, runs)
+  assert.equal((await call('scanruler_batch', { calls: Array.from({ length: 200 }, () => ({ tool: 'demo_read', arguments: { points: [1] } })) })).json.ran, 200)
 })
 
 test('a batch whose checkpoint failed says why it could not roll back', async () => {
@@ -190,12 +198,29 @@ test('a returned file goes under its own extension only, and nowhere hidden or r
   assert.equal((await call('export_stl', { path: job })).json.file.path, job)
 })
 
+test('a returned file or a batch answer is written only in the output folder or a folder a scan was opened from', async () => {
+  const elsewhere = await mkdtemp(join(tmpdir(), 'scanruler-elsewhere-'))
+  const r = await call('export_stl', { path: join(elsewhere, 'model.stl') })
+  assert.equal(r.error, true)
+  assert.match(r.text, /outside the folders this server writes into/)
+  const folder = await call('export_stl', { path: `${elsewhere}/` })
+  assert.match(folder.text, /outside the folders this server writes into/)
+  const batch = await call('scanruler_batch', { calls: [{ tool: 'demo_read', arguments: { points: [1] }, to: join(elsewhere, 'read.json') }] })
+  assert.match(batch.text, /outside the folders this server writes into/)
+  await assert.rejects(readFile(join(elsewhere, 'model.stl')))
+  await assert.rejects(readFile(join(elsewhere, 'read.json')))
+})
+
 test('a batch answer is not written over a file there unless overwrite is true', async () => {
   const answer = join(dir, 'answers', 'kept.json')
   await mkdir(join(dir, 'answers'), { recursive: true })
   await writeFile(answer, '{"theirs":1}')
-  const refused = await call('scanruler_batch', { calls: [{ tool: 'demo_read', arguments: { points: [1] }, to: answer }] })
-  assert.match(refused.json.failed.error.message, /already there .* overwrite: true/)
+  // Refused before anything runs: the change before it is not made and
+  // then rolled back.
+  const runs = page.runs.length
+  const refused = await call('scanruler_batch', { calls: [{ tool: 'demo_change' }, { tool: 'demo_read', arguments: { points: [1] }, to: answer }] })
+  assert.match(refused.text, /^invalid_input: calls\[1\]\.to: .*already there .* overwrite: true.*Nothing was run\.$/)
+  assert.equal(page.runs.length, runs)
   assert.equal(await readFile(answer, 'utf8'), '{"theirs":1}')
   const replaced = await call('scanruler_batch', { calls: [{ tool: 'demo_read', arguments: { points: [2] }, to: answer, overwrite: true }] })
   assert.equal(replaced.json.results[0].ok, true)

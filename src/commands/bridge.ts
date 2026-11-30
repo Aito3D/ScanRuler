@@ -36,6 +36,7 @@
 import { plugins } from '../plugins/registry'
 import { useStore } from '../state/store'
 import { APP_VERSION } from '../version'
+import { useCommandActivity } from './activity'
 import { useAgentLink } from './agentLink'
 import { decoder, encode, type Message } from './framing'
 import { sceneOf } from './host'
@@ -134,9 +135,13 @@ export function startBridge({ port, token, socket = (url) => new WebSocket(url),
     const id = message.id
     const reply = (answer: Message, binaryPath?: string) => send(answer, binaryPath, from)
     const progress = (text: string) => reply({ event: 'progress', id, text })
-    // What the status line says while the command runs, the agent hears too.
+    // What the status line says while the command runs, the agent hears too
+    // — while it is the change running, or while no change runs: another
+    // change's lines are its own caller's, not a read's run beside it.
     const quiet = useStore.subscribe((s, prev) => {
-      if (s.statusText && s.statusText !== prev.statusText) progress(s.statusText)
+      if (!s.statusText || s.statusText === prev.statusText) return
+      const running = useCommandActivity.getState().running
+      if (!running || running.name === message.name) progress(s.statusText)
     })
     try {
       const job = typeof message.job === 'string' && message.job ? message.job : undefined

@@ -17,7 +17,7 @@ import { fakePage } from './fakePage.js'
 
 const TOKEN = 'a-token-for-the-rollback-tests'
 const obj = (properties = {}) => ({ type: 'object', properties, additionalProperties: false })
-const change = (name, extra = {}) => ({ name, title: name, description: name, input: obj({ fail: { type: 'boolean' } }), readOnly: false, returnsFile: false, returnsImage: false, ...extra })
+const change = (name, extra = {}) => ({ name, title: name, description: name, input: obj({ fail: { type: 'boolean' }, same: { type: 'boolean' } }), readOnly: false, returnsFile: false, returnsImage: false, ...extra })
 const COMMANDS = [change('demo.change'), change('project.rename', { history: false }), change('history.checkpoint', { history: false }), change('history.restore', { history: false })]
 
 let link
@@ -85,4 +85,49 @@ test('each run carries the deadline its answer is waited for until', async () =>
   const sent = page.runs.at(-1)
   assert.equal(sent.name, 'demo.change')
   assert.ok(sent.deadline > before && sent.deadline <= Date.now() + 25 * 60_000, String(sent.deadline))
+})
+
+test('with the history’s steps counted (session.brief), a change that recorded no step is not marked undone, and a refused change’s own step is not counted for another', async () => {
+  const counted = new PageLink({ token: TOKEN })
+  const server = httpServer({})
+  counted.attach(server)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const dir = await mkdtemp(join(tmpdir(), 'scanruler-rollback-counted-'))
+  const mcp = createMcpServer({ link: counted, version: '0.0.0', cwd: dir, outDir: dir, connectHelp: () => 'Pair it.', serverInfo: () => ({}), pageTimeoutMs: 50 })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  const c = new Client({ name: 'test', version: '0.0.0' })
+  await Promise.all([mcp.connect(a), c.connect(b)])
+  const past = []
+  const brief = { name: 'session.brief', title: 'Brief', description: 'Brief.', input: obj(), readOnly: true, returnsFile: false, returnsImage: false }
+  const { page: p } = await fakePage(server.address().port, {
+    token: TOKEN,
+    commands: [...COMMANDS, brief],
+    answer: async (name, input) => {
+      if (name === 'session.brief') return { busy: null, running: null, history: { steps: past.length } }
+      if (name === 'history.checkpoint') return { checkpoint: 'cp1', steps: past.length }
+      if (name === 'history.restore') return { undone: past.splice(0).reverse() }
+      // A change that changed nothing records no step; a refused one may
+      // have recorded its own before it failed.
+      if (input.same) return { ok: true }
+      past.push(input.fail ? 'failed half way' : 'demo')
+      if (input.fail) throw { code: 'invalid_state', message: 'Not now.' }
+      return { ok: true }
+    },
+  })
+  try {
+    const run = async (calls) => JSON.parse((await c.callTool({ name: 'scanruler_batch', arguments: { calls } })).content[0].text)
+    const r = await run([{ tool: 'demo_change' }, { tool: 'demo_change', arguments: { same: true } }, { tool: 'demo_change', arguments: { fail: true } }])
+    assert.deepEqual(r.undone, ['failed half way', 'demo'])
+    assert.equal(r.callsUndone, 1)
+    assert.deepEqual(r.results.map((x) => x.undone ?? false), [true, false, false])
+    assert.equal(r.results[1].ok, true, 'the call that changed nothing stands')
+    // Waited for idle before the rollback by the brief, not the whole session.
+    assert.ok(p.runs.some((m) => m.name === 'session.brief'))
+    assert.ok(!p.runs.some((m) => m.name === 'session.state'))
+  } finally {
+    await c.close()
+    p.close()
+    counted.close()
+    server.close()
+  }
 })

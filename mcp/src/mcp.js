@@ -29,7 +29,8 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { absolute, agentJson, batchedPicture, fileKind, handsFile, imageContent, inputFor, relativeFrom, replacesSession, saveFileResult, TEXT_FILES, toolFor, toolName, waitIn, withFiles, wholeUtf8, writeNew } from './tools.js'
-import { jsonBytes, replyHead, replyMeasure } from './trace.js'
+import { jsonBytes, REFUSAL, replyHead, replyMeasure } from './trace.js'
+import { newer } from './update.js'
 
 /** The app's own commands as of this release, so the tools are there before
  *  a page connects — unless a page has connected before whose list was kept
@@ -40,18 +41,6 @@ import { jsonBytes, replyHead, replyMeasure } from './trace.js'
 const SNAPSHOT_FILE = JSON.parse(readFileSync(new URL('./commands.json', import.meta.url), 'utf8'))
 export const SNAPSHOT = Array.isArray(SNAPSHOT_FILE) ? SNAPSHOT_FILE : SNAPSHOT_FILE.commands
 export const SNAPSHOT_OF = { version: SNAPSHOT_FILE.app ?? null, saved: SNAPSHOT_FILE.saved ?? null }
-
-/** -1, 0 or 1 as version `a` is older than, the same as or newer than `b`,
- *  by their numbers in order — 0.6.10 after 0.6.9. */
-export function compareVersions(a, b) {
-  const pa = String(a).split(/[^0-9]+/).filter(Boolean).map(Number)
-  const pb = String(b).split(/[^0-9]+/).filter(Boolean).map(Number)
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (d) return Math.sign(d)
-  }
-  return 0
-}
 
 /** The list to give before a page connects, from the one kept from the
  *  last page (`{ commands, version, plugins, saved }`, or a bare list) and
@@ -64,7 +53,7 @@ export function listBeforePage(kept, snapshot = SNAPSHOT, of = SNAPSHOT_OF) {
   if (!kept) return null
   const record = Array.isArray(kept) ? { commands: kept } : kept
   if (!record.commands?.length) return null
-  const order = record.version && of.version ? compareVersions(record.version, of.version) : record.version ? 1 : -1
+  const order = record.version && of.version ? (newer(record.version, of.version) ? 1 : newer(of.version, record.version) ? -1 : 0) : record.version ? 1 : -1
   const keptNewer = order > 0 || (order === 0 && !(record.saved && of.saved && record.saved < of.saved))
   const page = `ScanRuler ${record.version ?? 'of no version'}`
   if (keptNewer) return { commands: record.commands, from: `the list kept from the last page that connected (${page})` }
@@ -118,6 +107,10 @@ export function parseToolMode(given, flag = '--tools') {
   const exclude = out.length > 0
   return { text, compact: false, named, lists: (ns) => named.has(ns) !== exclude }
 }
+
+/** The most calls scanruler_batch takes in `calls`; a file of them takes
+ *  any number. */
+const MAX_BATCH_CALLS = 200
 
 /** The most definitions scanruler_tools gives in one answer: twenty are
  *  some ten thousand tokens, a small window's fair share. */
@@ -451,8 +444,10 @@ const text = (value, exact = false) => ({ content: [{ type: 'text', text: typeof
 const failure = (e) => {
   const code = e?.code ?? 'failed'
   const message = e?.message ?? String(e)
-  return { ...text(`${code}: ${message}`), isError: true }
+  return { ...text(`${code}: ${message}`), isError: true, [REFUSAL]: { code, message } }
 }
+/** A refusal's `{ code, message }`, as failure made it. */
+const errorOf = (reply) => reply[REFUSAL] ?? { code: 'failed', message: reply.content.find((x) => x.type === 'text')?.text ?? '' }
 
 /** Whether `target` lies in `folder` — or is it, with `orSame`. A name that
  *  merely starts with two dots, such as "..notes.md", is in it; only a
@@ -681,11 +676,8 @@ export function createMcpServer({
    *  under result, or its refusal under error. */
   const jobAnswer = (j) => {
     if (!j.reply) return jobBrief(j)
+    if (j.reply.isError) return { ...jobBrief(j), error: errorOf(j.reply) }
     const body = j.reply.content.find((x) => x.type === 'text')?.text ?? ''
-    if (j.reply.isError) {
-      const m = /^([a-z_]+): ([\s\S]*)$/.exec(body)
-      return { ...jobBrief(j), error: m ? { code: m[1], message: m[2] } : { code: 'failed', message: body } }
-    }
     let result
     try {
       result = JSON.parse(body)
@@ -721,6 +713,13 @@ export function createMcpServer({
    *  sentence (a build's step in play and how long it has run, say), and
    *  the change running and for how long — or null. */
   let pageBusy = null
+  /** The page's session in brief, asked within `ms`: session.brief —
+   *  busy, running, the scan's name, the project, the history's steps, in
+   *  session.state's shape — or, from a page before it, session.state, read
+   *  whole (and after waiting for a map to settle). `deferred`: no rebuild
+   *  held for later is finished for it. */
+  const readBrief = (ms, deferred = false) =>
+    link.run(link.page?.commands?.some((c) => c.name === 'session.brief') ? 'session.brief' : 'session.state', {}, undefined, undefined, undefined, deferred, ms)
   /** Whether the page is done with what it is busy with — polled until
    *  `until` (ms since the epoch). A page that does not say is taken as
    *  idle. */
@@ -730,7 +729,7 @@ export function createMcpServer({
       // there to answer — and a page that does not answer by then is not
       // taken as idle.
       let silent = false
-      const state = await link.run('session.state', {}, undefined, undefined, undefined, false, Math.max(IDLE_ASK_MS, until - Date.now())).catch((e) => {
+      const state = await readBrief(Math.max(IDLE_ASK_MS, until - Date.now())).catch((e) => {
         silent = e?.code === 'timeout'
         return null
       })
@@ -803,11 +802,11 @@ export function createMcpServer({
   const startedAt = new Date().toISOString()
   const noJobs = `None asked of this server copy, which started at ${startedAt}. A change asked of an earlier copy is not known here: session_state says what the page holds.`
 
-  /** The page's session.state, or null when there is no page or it does
-   *  not answer soon. */
+  /** The page's session in brief (readBrief), or null when there is no
+   *  page or it does not answer soon. */
   const sessionRead = async () => {
     if (!link.connected) return null
-    const state = await link.run('session.state', {}, undefined, undefined, undefined, false, SESSION_WITHIN_MS).catch(() => null)
+    const state = await readBrief(SESSION_WITHIN_MS).catch(() => null)
     return state && typeof state === 'object' ? state : null
   }
   /** Whether a session holds work: a scan, or anything counted. */
@@ -1027,12 +1026,19 @@ export function createMcpServer({
   const outside = (target, folders) => ({ code: 'invalid_input', message: `path: ${target} is outside the folders a scan or a project was opened from — ${folders.join(', ')}.` })
 
   /** A file the agent named for this server to write — a returned file's
-   *  path, a session kept (saveTo), a batch call's answer (to): refused
-   *  wherever it lies for what scanruler_write refuses (refusalOf), so no
-   *  call writes an agent's instructions or a tool's settings. */
+   *  path, a picture's, a session kept (saveTo), a batch call's answer
+   *  (to): only in outDir or a folder a scan or a project was opened from,
+   *  as written and with links followed (holding), as scanruler_write is
+   *  kept to those; and refused there for what scanruler_write refuses
+   *  (refusalOf), so no call writes an agent's instructions or a tool's
+   *  settings. */
   const writableAt = async (target) => {
     const refusal = await refusalOf(target)
     if (refusal) throw { code: 'invalid_input', message: `path: ${target} is refused: ${refusal}. Give it another name, in an ordinary folder.` }
+    const known = knownFolders()
+    if ((await holding([resolve(outDir), ...known], target)).length === 0) {
+      throw { code: 'invalid_input', message: `path: ${target} is outside the folders this server writes into — its output folder, ${outDir}${known.length ? `, and the folders a scan or a project was opened from: ${known.join(', ')}` : ''}. Give a path in one of them.` }
+    }
   }
 
   /** A file the agent named for this server to read — scanruler_read, a
@@ -1101,30 +1107,35 @@ export function createMcpServer({
     return { jobs: listed.map(jobBrief), ...(more > 0 ? { jobsMore: more } : {}) }
   }
 
-  const status = () => ({
-    backend: headless ? 'headless' : 'page',
-    connected: link.connected,
-    page: link.page
-      ? {
-          app: link.page.app,
-          version: link.page.version,
-          origin: link.page.origin,
-          plugins: link.page.plugins ?? [],
-          viewport: link.page.viewport ?? null,
-          hidden: link.page.hidden ?? null,
-          commands: link.page.commands.length,
-          ...(typeof link.page.since === 'string' ? { since: link.page.since } : {}),
-          ...(pageSeen?.stale ? { stale: true, staleNote: pageSeen.stale } : {}),
-        }
-      : null,
-    server: { ...serverInfo(), now: localTime(), cwd, relativeTo: pathBase(), answerWithin: holdS },
-    ...(link.connected || headless ? {} : { howToConnect: connectHelp() }),
-    ...(link.page?.hidden ? { hiddenNote: 'The ScanRuler tab is hidden — in the background, its window covered or minimised, or the screen locked. Changes still run; pictures and anything that waits on the screen are slower, and a browser that unloads background tabs (Chrome’s Memory Saver) may close it: add the site to "Always keep these sites active".' } : {}),
-    ...(jobs.size > 0 ? jobsListed() : { jobsNote: noJobs }),
-    ...(!headless && knownFolders().length ? { folders: knownFolders() } : {}),
-    ...(!headless && knownProject() ? { lastProject: knownProject() } : {}),
-    ...staleTools(),
-  })
+  const status = () => {
+    // folders.json read once for the whole answer.
+    const known = knownFolders()
+    const project = knownProject()
+    return {
+      backend: headless ? 'headless' : 'page',
+      connected: link.connected,
+      page: link.page
+        ? {
+            app: link.page.app,
+            version: link.page.version,
+            origin: link.page.origin,
+            plugins: link.page.plugins ?? [],
+            viewport: link.page.viewport ?? null,
+            hidden: link.page.hidden ?? null,
+            commands: link.page.commands.length,
+            ...(typeof link.page.since === 'string' ? { since: link.page.since } : {}),
+            ...(pageSeen?.stale ? { stale: true, staleNote: pageSeen.stale } : {}),
+          }
+        : null,
+      server: { ...serverInfo(), now: localTime(), cwd, relativeTo: known[0] ?? cwd, answerWithin: holdS },
+      ...(link.connected || headless ? {} : { howToConnect: connectHelp() }),
+      ...(link.page?.hidden ? { hiddenNote: 'The ScanRuler tab is hidden — in the background, its window covered or minimised, or the screen locked. Changes still run; pictures and anything that waits on the screen are slower, and a browser that unloads background tabs (Chrome’s Memory Saver) may close it: add the site to "Always keep these sites active".' } : {}),
+      ...(jobs.size > 0 ? jobsListed() : { jobsNote: noJobs }),
+      ...(!headless && known.length ? { folders: known } : {}),
+      ...(!headless && project ? { lastProject: project } : {}),
+      ...staleTools(),
+    }
+  }
 
   const own = [
     {
@@ -1423,7 +1434,18 @@ export function createMcpServer({
   // directly; scanruler_tools reads commands() when it is called. With
   // namespaces, the server's own and the page's of the namespaces listed.
   const shown = (c) => (compact ? Boolean(c.returnsImage) : !leftOut(c))
-  const listNow = () => [...own.map(definition), ...commands().filter(shown).map((c) => toolFor(c, { outDir, cwd }))]
+  /** The tools as a list would give them now, and each one's JSON — made
+   *  again only when the commands they come from change, not at every
+   *  status and wait that compares them with the list given. */
+  let toolsCache = null
+  const listNow = () => {
+    const from = commands()
+    if (toolsCache?.from !== from) {
+      const tools = [...own.map(definition), ...from.filter(shown).map((c) => toolFor(c, { outDir, cwd }))]
+      toolsCache = { from, tools, json: new Map(tools.map((t) => [t.name, JSON.stringify(t)])) }
+    }
+    return toolsCache
+  }
   const listSource = () =>
     link.page?.commands?.length ? `the page, ScanRuler ${link.page.version ?? 'of no version'}` : lastPage ? lastPage.from : `this server’s own list (scanruler-mcp ${version})`
 
@@ -1431,8 +1453,8 @@ export function createMcpServer({
     // A tab that was paired before is likely open and on its way back: a
     // client that lists once, at its start, gets its list if it comes soon.
     if (!headless && !link.connected && lastPage && listWaitMs > 0) await link.waitForPage(listWaitMs)
-    const tools = listNow()
-    listed = new Map(tools.map((t) => [t.name, JSON.stringify(t)]))
+    const { tools, json } = listNow()
+    listed = json
     listedFrom = listSource()
     staleNamed = null
     trace?.write({ ev: 'list', t: trace.now(), tools: tools.length, bytes: Buffer.byteLength(JSON.stringify(tools), 'utf8') })
@@ -1444,7 +1466,7 @@ export function createMcpServer({
    *  nothing was listed yet. */
   const listDiff = () => {
     if (!listed) return null
-    const now = new Map(listNow().map((t) => [t.name, JSON.stringify(t)]))
+    const now = listNow().json
     const added = [...now.keys()].filter((n) => !listed.has(n))
     const removed = [...listed.keys()].filter((n) => !now.has(n))
     const changed = [...now.keys()].filter((n) => listed.has(n) && listed.get(n) !== now.get(n))
@@ -1629,14 +1651,14 @@ export function createMcpServer({
         calls: {
           type: 'array',
           minItems: 1,
-          maxItems: 200,
+          maxItems: MAX_BATCH_CALLS,
           description: 'The calls, in order — or give file instead.',
           items: {
             type: 'object',
             properties: {
               tool: { type: 'string', minLength: 1, description: 'A tool’s name, as listed — scan_nearest, element_fit.' },
               arguments: { type: 'object', description: 'Its arguments, as the tool takes them; {} for none.' },
-              to: { type: 'string', minLength: 1, description: 'A .json file its answer is written to, whole, in place of carrying it here — a long reading (outlines, a grid, a description) a later call takes as { "$file": to, "$at": "loops.0.points" }. The result then says where (written: { path, bytes }) and what the answer holds (keys, a list’s length). A file there already is left as it was, and the call refused, unless overwrite is true.' },
+              to: { type: 'string', minLength: 1, description: 'A .json file its answer is written to, whole, in place of carrying it here — a long reading (outlines, a grid, a description) a later call takes as { "$file": to, "$at": "loops.0.points" }. The result then says where (written: { path, bytes }) and what the answer holds (keys, a list’s length). A file there already is left as it was, and the call refused, unless overwrite is true. It must lie in the output folder (scanruler_status: server.outDir) or in a folder a scan or a project was opened from (folders); anywhere else refuses the batch before any call runs.' },
               overwrite: { type: 'boolean', description: 'true: a file already at to is replaced by the answer.' },
             },
             required: ['tool'],
@@ -1656,6 +1678,9 @@ export function createMcpServer({
     call: async (args, ctx) => {
       const given = callsGiven(args?.calls)
       if (given.error) return failure({ code: 'invalid_input', message: given.error })
+      // The schema's maxItems, which the SDK does not check; a file of calls
+      // is the way to more.
+      if (given.calls.length > MAX_BATCH_CALLS) return failure({ code: 'invalid_input', message: `calls: at most ${MAX_BATCH_CALLS} in one batch, not ${given.calls.length} — split them, or write them to a JSON file and give file. Nothing was run.` })
       let calls = given.calls
       if (args?.file !== undefined) {
         if (calls.length > 0) return failure({ code: 'invalid_input', message: 'Give calls or file, not both.' })
@@ -1669,7 +1694,18 @@ export function createMcpServer({
       // second, over every good change before it: refused before any runs.
       const clash = nameClash(calls, (tool) => commands().find((c) => toolName(c) === tool))
       if (clash) return failure({ code: 'invalid_input', message: clash })
-      const job = startJob('scanruler_batch', (id) => runBatch(calls, args, ctx, id), ctx, args?.wait === false)
+      // Every to checked, and taken from where relative paths are now, before
+      // any call runs.
+      const toPaths = []
+      for (let i = 0; i < calls.length; i++) {
+        if (calls[i]?.to === undefined) continue
+        try {
+          toPaths[i] = await answerPath(calls[i].to, calls[i].overwrite === true)
+        } catch (e) {
+          return failure({ code: 'invalid_input', message: `calls[${i}].to: ${e?.message ?? String(e)} Nothing was run.` })
+        }
+      }
+      const job = startJob('scanruler_batch', (id) => runBatch(calls, args, ctx, id, toPaths), ctx, args?.wait === false)
       return args?.wait === false ? queuedReply(job) : answerFor(job, ctx)
     },
   })
@@ -1699,13 +1735,23 @@ export function createMcpServer({
     return { calls }
   }
 
-  /** A call's answer written whole to `to` (a .json file, a relative one
-   *  taken from where every relative path is): where, and what it holds —
-   *  its keys, a list's length — for the batch's result in its place. */
-  const answerTo = async (to, answer, overwrite = false) => {
-    if (typeof to !== 'string' || !to) return { error: 'give a .json file.' }
-    if (extname(to).toLowerCase() !== '.json') return { error: `"${to}" is no .json file — the answer is written as JSON.` }
+  /** Where a call's `to` writes (a .json file, a relative one taken from
+   *  where every relative path is) — checked before the batch runs, so a
+   *  typo refuses it with nothing run rather than roll it back after the
+   *  call ran. Throws `{ code, message }` saying why it may not. */
+  const answerPath = async (to, overwrite = false) => {
+    if (typeof to !== 'string' || !to) throw { code: 'invalid_input', message: 'give a .json file.' }
+    if (extname(to).toLowerCase() !== '.json') throw { code: 'invalid_input', message: `"${to}" is no .json file — the answer is written as JSON.` }
     const path = resolve(absolute(to, pathBase()))
+    await writableAt(path)
+    if (!overwrite && (await stat(path).catch(() => null))) throw { code: 'invalid_input', message: `${path} is already there and was left as it was — give overwrite: true to replace it, or another path.` }
+    return path
+  }
+
+  /** A call's answer written whole to `path` (answerPath's): where, and
+   *  what it holds — its keys, a list's length — for the batch's result in
+   *  its place. */
+  const answerTo = async (path, answer, overwrite = false) => {
     await writableAt(path)
     const body = JSON.stringify(answer)
     await mkdir(dirname(path), { recursive: true })
@@ -1724,7 +1770,7 @@ export function createMcpServer({
 
   /** The batch's calls run in order — see scanruler_batch. `job` is the
    *  batch's, sent with each of its calls for the page to keep. */
-  const runBatch = async (calls, args, ctx = null, job = undefined) => {
+  const runBatch = async (calls, args, ctx = null, job = undefined, toPaths = []) => {
     const stopOnError = args?.stopOnError !== false
     const timings = args?.timings === true
     // Built at the end: every call but the last sent deferred.
@@ -1752,6 +1798,15 @@ export function createMcpServer({
         noCheckpoint = `${e?.code ?? 'failed'}: ${e?.message ?? String(e)}`
       }
     }
+    // How many steps the history has recorded, read after each change while
+    // a rollback may come: a change records one step or none — none when it
+    // changed nothing — so this says which calls a rollback takes back.
+    // Null from a page without session.brief.
+    const counted = checkpoint !== null && link.page?.commands?.some((c) => c.name === 'session.brief')
+    const historySteps = () => readBrief(SESSION_WITHIN_MS, true).then((b) => (typeof b?.history?.steps === 'number' ? b.history.steps : null), () => null)
+    let steps = counted ? await historySteps() : null
+    /** Whether each call recorded a step, by its index: a change's, once counted. */
+    const recorded = []
     const results = []
     let stopped
     let failed
@@ -1759,11 +1814,6 @@ export function createMcpServer({
     // every answer exact: the rounding is one pass over the whole.
     let exact = false
     const started = Date.now()
-    const errorOf = (reply) => {
-      const body = reply.content.find((x) => x.type === 'text')?.text ?? ''
-      const m = /^([a-z_]+): ([\s\S]*)$/.exec(body)
-      return m ? { code: m[1], message: m[2] } : { code: 'failed', message: body }
-    }
     for (let i = 0; i < calls.length; i++) {
       const c = calls[i] ?? {}
       const tool = String(c.tool ?? '')
@@ -1785,6 +1835,11 @@ export function createMcpServer({
       if (ctx && trace) {
         trace.write({ ev: 'entry', call: ctx.call, index: i, t: at, tool, ms: Date.now() - at, in: jsonBytes(callArgs), ...replyMeasure(one), hidden: [hiddenAt, hiddenNow()], ...(retried ? { retried } : {}), ...(trace.args ? { args: callArgs, head: replyHead(one) } : {}) })
       }
+      if (counted && changes(tool) && commandOf(tool).history !== false) {
+        const now = await historySteps()
+        if (now !== null && steps !== null) recorded[i] = now > steps
+        steps = now
+      }
       const ms = timings ? { ms: Date.now() - at } : {}
       const again = retried ? { retried } : {}
       if (!one.isError && commandOf(tool)?.exact) exact = true
@@ -1805,7 +1860,7 @@ export function createMcpServer({
           parsed = body
         }
         if (c.to !== undefined) {
-          const written = await answerTo(c.to, parsed, c.overwrite === true).catch((e) => ({ error: e?.message ?? String(e) }))
+          const written = await answerTo(toPaths[i], parsed, c.overwrite === true).catch((e) => ({ error: e?.message ?? String(e) }))
           if (written.error) {
             const error = { code: 'invalid_input', message: `calls[${i}].to: ${written.error} The call ran; its answer is not kept.` }
             results.push({ tool, ok: false, error, ...again, ...ms })
@@ -1840,12 +1895,21 @@ export function createMcpServer({
     // Each change taken back says so: its result is what it did before the
     // rollback, which no longer stands. A change that is no step of the
     // history (history: false — a rename of the project) stands, and no
-    // more calls are marked than the page undid steps, newest first.
+    // more calls are marked than the page undid steps, newest first. With
+    // every change's step counted, the steps undone are those calls'
+    // that recorded one — the refused call's own among them, when it
+    // recorded one before it failed; else each change before the refused
+    // call is taken to have recorded one.
     let callsUndone = 0
     if (rollback && undone !== undefined) {
-      for (let i = results.length - 2; i >= 0 && callsUndone < undone.length; i--) {
+      const stepOf = (i) => changes(results[i].tool) && commandOf(results[i].tool).history !== false
+      const exact = results.every((_, i) => !stepOf(i) || recorded[i] !== undefined)
+      let left = undone.length
+      for (let i = results.length - (exact ? 1 : 2); i >= 0 && left > 0; i--) {
         const { tool, ok, ...rest } = results[i]
-        if (!ok || !changes(tool) || commandOf(tool).history === false) continue
+        if (!stepOf(i) || (exact ? !recorded[i] : !ok)) continue
+        left--
+        if (!ok) continue
         results[i] = { tool, ok: false, undone: true, ...rest }
         callsUndone++
       }
@@ -2000,7 +2064,7 @@ export function createMcpServer({
       name,
       async (id) => {
         const first = await runOnce(id)
-        if (replyMeasure(first).error !== 'busy') return first
+        if (!first.isError || errorOf(first).code !== 'busy') return first
         await pageIdle(Date.now() + IDLE_WAIT_MS)
         return runOnce(id)
       },

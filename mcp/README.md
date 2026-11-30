@@ -387,6 +387,10 @@ namespaces, only the tab's tools of those namespaces, or all but those — see
   the server reads it and streams it to the tab. The exports and
   `project_save` take an optional `path` — a file, or a folder for the name
   ScanRuler gives it — and the server writes the file there and returns where.
+  A file the server writes for a call — an export, a picture's `path`, a
+  `saveTo`, a batch call's `to` — goes only into the output folder (`--out`)
+  or a folder a scan or a project was opened from; a path anywhere else is
+  refused, as `scanruler_write` is kept to those folders.
   `scan_open` and `project_load` take a folder too, and open the one mesh,
   or the one `.scanruler`, in it; with none or several the answer lists what
   is there.
@@ -403,7 +407,10 @@ namespaces, only the tab's tools of those namespaces, or all but those — see
   answer to that file, whole, and the batch's result says where and what the
   answer holds — a long reading (an outline's loops, a height grid) fed on to
   a later call by `$file` and `$at`, never carried through the conversation.
-  A file already there is replaced.
+  A file already there is left as it was, and the call refused, unless the
+  call gives `overwrite: true`. Every `to` is checked — and a relative one
+  taken from where relative paths are — before any call of the batch runs,
+  so a bad one refuses the batch with nothing run.
 - **Relative paths** — a batch's `file`, `$file`, a call's `to`, a file to
   open, an output's `path` — are taken from the open scan's folder, or from the folder
   the server was started in while no scan is open; `scanruler_status` gives

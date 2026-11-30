@@ -10,6 +10,7 @@ import { CommandError } from '../src/commands/types'
 import { BROWSER_ASKING, nothingAnswers, startBridge } from '../src/commands/bridge'
 import { decoder, encode, type Message } from '../src/commands/framing'
 import { usePrefs } from '../src/state/prefsStore'
+import { useStore } from '../src/state/store'
 import { boxMesh } from './helpers'
 import { startHeadless, stlBytes, type Headless } from './commandKit'
 
@@ -303,6 +304,39 @@ describe('the agent bridge', () => {
     usePrefs.getState().setAgentLink(true)
     expect(usePrefs.getState()).toMatchObject({ agentLink: true, agentDataAsking: false })
   })
+  it('passes the status line on to the change running, not to a read run beside it', async () => {
+    let letRead!: () => void
+    let letChange!: () => void
+    registerCommands('lines', [
+      {
+        name: 'read', title: 'Read', description: 'Reads, slowly.', input: { type: 'object', properties: {} }, readOnly: true,
+        run: () => new Promise((resolve) => (letRead = () => resolve({ read: true }))),
+      },
+      {
+        name: 'change', title: 'Change', description: 'Changes, saying so.', input: { type: 'object', properties: {} }, history: false,
+        run: async () => {
+          useStore.setState({ statusText: 'Changing the probe…' })
+          await new Promise<void>((resolve) => (letChange = resolve))
+          useStore.setState({ statusText: '' })
+          return { changed: true }
+        },
+      },
+    ] as never)
+    const socket = await connect()
+    socket.say({ welcome: {} })
+    socket.say({ id: 1, method: 'run', name: 'lines.read', input: {} })
+    await until(() => letRead, 'the read to start')
+    socket.say({ id: 2, method: 'run', name: 'lines.change', input: {} })
+    await until(() => letChange, 'the change to start')
+    letChange()
+    await until(() => answerTo(socket, 2), 'the change')
+    letRead()
+    await until(() => answerTo(socket, 1), 'the read')
+    const lines = (id: number) => socket.messages().filter((m) => m.event === 'progress' && m.id === id).map((m) => m.text)
+    expect(lines(2)).toContain('Changing the probe…')
+    expect(lines(1)).not.toContain('Changing the probe…')
+  })
+
   it('answers a command on the connection it came on, not on the one after', async () => {
     let finish!: () => void
     registerCommands('test', [{

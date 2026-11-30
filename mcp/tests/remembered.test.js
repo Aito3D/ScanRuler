@@ -15,7 +15,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import { loadRemembered, saveRemembered } from '../src/config.js'
 import { PageLink } from '../src/link.js'
-import { compareVersions, createMcpServer, listBeforePage, SNAPSHOT, SNAPSHOT_OF } from '../src/mcp.js'
+import { createMcpServer, listBeforePage, SNAPSHOT, SNAPSHOT_OF } from '../src/mcp.js'
 import { httpServer } from '../src/serve.js'
 import { fakePage } from './fakePage.js'
 
@@ -70,9 +70,12 @@ test('the kept list is read back with its page’s version and plugins, and noth
 test('this server’s own list has the app’s version, and versions compare by their numbers', () => {
   assert.match(String(SNAPSHOT_OF.version), /^\d+\.\d+\.\d+/)
   assert.match(String(SNAPSHOT_OF.saved), /^\d{4}-\d\d-\d\dT/)
-  assert.equal(compareVersions('0.6.10', '0.6.9'), 1)
-  assert.equal(compareVersions('0.6.3', '0.6.3'), 0)
-  assert.equal(compareVersions('0.5.2', '0.6.0'), -1)
+  const own = [{ name: 'scan.open' }]
+  const kept = [{ name: 'scan.open', title: 'kept' }]
+  const keptOf = (version) => listBeforePage({ commands: kept, version }, own, { version: '0.6.9', saved: null }).commands
+  assert.deepEqual(keptOf('0.6.10'), kept, '0.6.10 after 0.6.9')
+  assert.deepEqual(keptOf('0.6.9'), kept, 'the same version, kept')
+  assert.deepEqual(keptOf('0.5.12'), own)
 })
 
 test('the newer of the kept list and the server’s own is listed before a page: same version by date, plugin commands kept', () => {

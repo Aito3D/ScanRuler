@@ -44,6 +44,18 @@ describe('what the session holds', () => {
     expect(e.message).toContain('discard: true')
   })
 
+  it('says what it is at in brief, as session.state has it, and counts each step the history records', async () => {
+    type Brief = Project & { busy: string | null; running: string | null; scan: { fileName: string } | null; history: { undo: string | null; steps: number } }
+    const before = await run<Brief>('session.brief')
+    const state = await run<Project & { busy: unknown; running: unknown; history: { undo: string | null } }>('session.state')
+    expect(before).toMatchObject({ busy: null, running: null, scan: { fileName: 'box.stl' }, project: state.project, history: { undo: state.history.undo } })
+    await run('element.fit', { kind: 'plane', at: { point: [0, 0, 20] } })
+    const after = await run<Brief>('session.brief')
+    expect(after.history.steps).toBe(before.history.steps + 1)
+    expect(after.history.undo).toBe((await run<{ history: { undo: string } }>('session.state')).history.undo)
+    expect(after.project.holds).toEqual({ elements: 1 })
+  })
+
   it('says whether the work is saved, as the page’s watcher has it', async () => {
     let unsaved = true
     const stop = watchUnsaved(() => unsaved)

@@ -161,3 +161,24 @@ test('headless and compact: the server’s own tools listed, the engine’s read
     compactLink.close()
   }
 })
+
+test('the engine link passes a run’s job, deferred and deadline on, and gives a run up past its time', async () => {
+  const runs = []
+  const slow = {
+    ...standIn(),
+    run: (name, input, onProgress, job, deferred, deadline) => {
+      runs.push({ name, job, deferred, deadline })
+      return name === 'demo.slow' ? new Promise(() => {}) : Promise.resolve({ ok: true })
+    },
+  }
+  const l = new EngineLink(slow, '/where/engine.mjs')
+  const before = Date.now()
+  assert.deepEqual(await l.run('demo.parameter_add', { name: 'a' }, undefined, undefined, 'j1-ab', true, 5_000), { ok: true })
+  assert.equal(runs[0].job, 'j1-ab')
+  assert.equal(runs[0].deferred, true)
+  assert.ok(runs[0].deadline >= before + 5_000 && runs[0].deadline <= Date.now() + 5_000, String(runs[0].deadline))
+  await assert.rejects(l.run('demo.slow', {}, undefined, undefined, undefined, false, 50), { code: 'timeout' })
+  // Without a time of its own, it is waited for as the page's are.
+  await l.run('session.state', {})
+  assert.ok(runs.at(-1).deadline > Date.now() + 20 * 60_000)
+})

@@ -46,7 +46,7 @@ before(async () => {
   ;({ page } = await fakePage(holder.port, {
     token: TOKEN,
     answer: (name) => {
-      if (name === 'session.state') return { scan: null, project: {}, serverTooOld: TOO_OLD }
+      if (name === 'session.state' || name === 'session.brief') return { scan: null, project: {}, serverTooOld: TOO_OLD }
       throw { code: 'unknown_command', message: name }
     },
   }))

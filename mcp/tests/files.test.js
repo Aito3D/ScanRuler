@@ -105,6 +105,13 @@ test('a folder in place of a file: the one mesh in it opens; none, or several, i
   assert.equal(read.input.name, 'Part.STL')
   assert.equal(read.input.bytes.byteLength, 84)
 
+  // A GLB is a mesh the app opens; a STEP beside the scan is its CAD, not picked.
+  const glb = join(dir, 'glb')
+  await mkdir(glb, { recursive: true })
+  await writeFile(join(glb, 'part.step'), 'ISO-10303-21;')
+  await writeFile(join(glb, 'scan.glb'), Buffer.alloc(12))
+  assert.equal((await inputFor(scanOpen, { path: glb }, { cwd: dir })).file, join(glb, 'scan.glb'))
+
   const two = join(dir, 'two')
   await mkdir(two, { recursive: true })
   await writeFile(join(two, 'a.stl'), Buffer.alloc(84))
@@ -113,7 +120,7 @@ test('a folder in place of a file: the one mesh in it opens; none, or several, i
   const none = join(dir, 'none')
   await mkdir(none, { recursive: true })
   await writeFile(join(none, 'readme.txt'), 'x')
-  await assert.rejects(inputFor(scanOpen, { path: none }, { cwd: dir }), (e) => /no mesh file in it \(\.stl, \.ply, \.obj, \.3mf\) — it holds readme\.txt\. Give the file’s path\.$/.test(e.message))
+  await assert.rejects(inputFor(scanOpen, { path: none }, { cwd: dir }), (e) => /no mesh file in it \(\.stl, \.ply, \.obj, \.3mf, \.glb\) — it holds readme\.txt\. Give the file’s path\.$/.test(e.message))
   // A command that takes no folder says so, with what is there.
   const reference = SNAPSHOT.find((c) => c.name === 'deviation.open_reference')
   await assert.rejects(inputFor(reference, { path: one }, { cwd: dir }), (e) => /is a folder — give a file in it: /.test(e.message))
@@ -250,7 +257,7 @@ test('scan_open and project_load with a folder, the folders kept for a copy star
   const missed = await second.call('demo_echo', { value: { $file: 'readings/outline.json', $at: 'loops.3' } })
   assert.match(missed.text, /^invalid_input: \$at: .* has nothing at "loops\.3" — "loops" holds a list of 1\.$/)
   const notJson = await second.call('scanruler_batch', { calls: [{ tool: 'demo_echo', arguments: {}, to: 'out.txt' }] })
-  assert.match(notJson.json.failed.error.message, /^calls\[0\]\.to: "out\.txt" is no \.json file/)
+  assert.match(notJson.text, /^invalid_input: calls\[0\]\.to: "out\.txt" is no \.json file/)
   await second.close()
 })
 

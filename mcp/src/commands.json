@@ -1,6 +1,6 @@
 {
   "app": "0.11.4",
-  "saved": "2026-11-30T07:04:16.813Z",
+  "saved": "2026-11-30T09:09:35.516Z",
   "commands": [
     {
       "name": "align.auto",
@@ -4628,6 +4628,19 @@
       "readOnly": true,
       "returnsFile": true,
       "returnsImage": true
+    },
+    {
+      "name": "session.brief",
+      "title": "Read the session in brief",
+      "description": "What the session is at, at once, without waiting for a map to settle: busy (what it is busy with, or null), running (the change running, or null) and runningMs, scan.fileName, the project (name, unsaved, holds), and history (undo: the last step; steps: how many the history has recorded). For polling while waiting; session.state gives the whole.",
+      "input": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "readOnly": true,
+      "returnsFile": false,
+      "returnsImage": false
     },
     {
       "name": "session.recent",

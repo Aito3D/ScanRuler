@@ -33,24 +33,29 @@ const inPath = (cwd) => ({
   description: `The file to read, on this computer: an absolute path, or a relative one. ${relativeFrom(cwd)}`,
 })
 
+/** Where a path the agent gives for a file to write may lie (mcp.js,
+ *  writableAt), as every such field says it. */
+export const writesIn = (outDir) =>
+  `It must lie in ${outDir ?? 'the output folder'}, the output folder, or in a folder a scan or a project was opened from (scanruler_status: folders); anywhere else is refused.`
+
 const outPath = (outDir, cwd) => ({
   type: 'string',
   minLength: 1,
-  description: `Where to write the file: a file path — one there already is replaced, but a mesh or a project only with overwrite: true — or a folder (one there, or a path ending in /) to write it into under the name ScanRuler gives it, numbered past a file of that name there (-2, -3 …). Without it, it goes into ${outDir} the same way. Hidden files, and the files and folders agents and tools take instructions or settings from (.claude, CLAUDE.md, settings.json and the like), are refused. ${relativeFrom(cwd)}`,
+  description: `Where to write the file: a file path — one there already is replaced, but a mesh or a project only with overwrite: true — or a folder (one there, or a path ending in /) to write it into under the name ScanRuler gives it, numbered past a file of that name there (-2, -3 …). Without it, it goes into ${outDir} the same way. Hidden files, and the files and folders agents and tools take instructions or settings from (.claude, CLAUDE.md, settings.json and the like), are refused. ${writesIn(outDir)} ${relativeFrom(cwd)}`,
 })
 
 const imagePath = (outDir, cwd) => ({
   type: 'string',
   minLength: 1,
-  description: `Also write the picture to a file: a file path — one there already is replaced — or a folder (one there, or a path ending in /) to write it into under the name ScanRuler gives it, numbered past a picture of that name there (-2, -3 …). Without it, it is only shown — but in scanruler_batch, which shows no picture, it is written under a new name into the folder of the scan or project last opened (the latest of scanruler_status folders), before any into ${outDir}. ${relativeFrom(cwd)}`,
+  description: `Also write the picture to a file: a new file path — a file already there is left as it was and the call refused — or a folder (one there, or a path ending in /) to write it into under the name ScanRuler gives it, numbered past a picture of that name there (-2, -3 …). Without it, it is only shown — but in scanruler_batch, which shows no picture, it is written under a new name into the folder of the scan or project last opened (the latest of scanruler_status folders), before any into ${outDir}. ${writesIn(outDir)} ${relativeFrom(cwd)}`,
 })
 
 /** The `saveTo` a command that replaces the session takes — one with
  *  `discard`: the session saved as a project file first (mcp.js). */
-const saveToIn = (cwd) => ({
+const saveToIn = (outDir, cwd) => ({
   type: 'string',
   minLength: 1,
-  description: `Save the session as a .scanruler project file here first — a file path, or a folder to save it into under its own name — then go on as with discard: true. If the save fails nothing is replaced. The answer says where it went (savedTo). ${relativeFrom(cwd)}`,
+  description: `Save the session as a .scanruler project file here first — a file path, or a folder to save it into under its own name — then go on as with discard: true. If the save fails nothing is replaced. The answer says where it went (savedTo). ${writesIn(outDir)} ${relativeFrom(cwd)}`,
 })
 
 /** Whether a command replaces the session, refusing to over work unless
@@ -139,7 +144,7 @@ export function toolFor(command, { outDir, cwd }) {
     description += ' The file is written to `path`; the result says where and how large it is, not its bytes.'
   }
   if (replacesSession(command)) {
-    input.properties.saveTo = saveToIn(cwd)
+    input.properties.saveTo = saveToIn(outDir, cwd)
     description += ' With `saveTo`, the session is saved as a project file there first (as project_save does), then replaced as with discard: true — one call to keep what a page holds and start anew.'
   }
   if (!command.readOnly) {
@@ -169,9 +174,12 @@ export const handsFile = (command) => Boolean(command.returnsFile) && !command.r
 export const absolute = (path, base) => (isAbsolute(path) ? path : resolve(base, path))
 
 /** What a folder given in place of a file opens, by command: the one file
- *  of its kind in it. Other commands take a file only. */
+ *  of its kind in it. Other commands take a file only. The meshes are those
+ *  the app opens (src/core/formats.ts, MESH_EXTENSIONS); a STEP, which it
+ *  opens too, is not picked: a part's folder often holds its CAD beside
+ *  the scan. */
 const FOLDER_PICKS = {
-  'scan.open': { what: 'mesh', kinds: ['.stl', '.ply', '.obj', '.3mf'] },
+  'scan.open': { what: 'mesh', kinds: ['.stl', '.ply', '.obj', '.3mf', '.glb'] },
   'project.load': { what: 'project', kinds: ['.scanruler'] },
 }
 
@@ -277,7 +285,8 @@ export async function inputFor(command, args, { cwd, check, listable }) {
     delete input.path
     let bytes
     try {
-      bytes = new Uint8Array(await readFile(file))
+      // A Buffer is a Uint8Array already: the file is not copied again.
+      bytes = await readFile(file)
     } catch (e) {
       if (e.code !== 'ENOENT') throw { code: 'invalid_input', message: `Could not read ${file}: ${e.message}.` }
       throw { code: 'invalid_input', message: `Could not read ${file}: there is no such file.${await nearNote(file, listable)}` }
@@ -345,7 +354,7 @@ function pickAt(data, at, path) {
 
 /** A file's kind by its extension, as scanruler_files lists it. */
 const KINDS = {
-  mesh: ['.stl', '.ply', '.obj', '.3mf', '.off'],
+  mesh: ['.stl', '.ply', '.obj', '.3mf', '.glb', '.off'],
   project: ['.scanruler'],
   step: ['.step', '.stp'],
   picture: ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'],

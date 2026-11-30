@@ -26,8 +26,11 @@ export interface HeadlessEngine {
    *  caller of one to use the page mode for. */
   pageCommands(): string[]
   /** Run a command; rejects with { code, message } as the page does. A
-   *  command that needs the page is refused `unavailable`. */
-  run(name: string, input: unknown, onProgress?: (text: string) => void): Promise<unknown>
+   *  command that needs the page is refused `unavailable`. `job`,
+   *  `deferred` and `deadline` as the page's bridge passes them on
+   *  (registry.runCommand): the run kept under its job, a change more
+   *  follow straight after, and when its caller stops waiting. */
+  run(name: string, input: unknown, onProgress?: (text: string) => void, job?: string, deferred?: boolean, deadline?: number): Promise<unknown>
   /** Every plugin stopped, the session let go. */
   stop(): Promise<void>
 }
@@ -93,11 +96,11 @@ async function start(): Promise<HeadlessEngine> {
     plugins: plugins.map((p) => p.id),
     listCommands: () => registry.listCommands().filter((c) => registry.runsHeadless(c.name)),
     pageCommands: () => registry.listCommands().flatMap((c) => (registry.runsHeadless(c.name) ? [] : [c.name])),
-    run: (name, input, onProgress) => {
+    run: (name, input, onProgress, job, deferred = false, deadline) => {
       if (registry.listCommands().some((c) => c.name === name) && !registry.runsHeadless(name)) {
         return Promise.reject(new CommandError('unavailable', `${name} needs the ScanRuler page — a scan, the viewport or the browser — and this session runs without one (headless). Use the page mode for it: the agent’s server started without an engine, paired with a ScanRuler tab.`))
       }
-      return registry.runCommand(name, input, onProgress)
+      return registry.runCommand(name, input, onProgress, job, deferred, deadline)
     },
     stop: async () => {
       for (const stop of stops.reverse()) stop()

@@ -13,6 +13,11 @@ import { join } from 'node:path'
 /** Bytes of a value as JSON, UTF-8. */
 export const jsonBytes = (value) => (value === undefined ? 0 : Buffer.byteLength(JSON.stringify(value), 'utf8'))
 
+/** Where a refusal's reply keeps its `{ code, message }` (mcp.js,
+ *  failure), so it is read as given, not parsed back out of its text. A
+ *  symbol: copied with the reply, never sent to the client. */
+export const REFUSAL = Symbol('refusal')
+
 /** What an MCP reply weighs: its text in UTF-8 bytes, a picture by its
  *  base64 — what the client is handed — and the error code of a refusal. */
 export function replyMeasure(reply) {
@@ -25,8 +30,7 @@ export function replyMeasure(reply) {
       images++
     }
   }
-  const text = reply?.content?.find((c) => c.type === 'text')?.text ?? ''
-  const error = reply?.isError ? (/^([a-z_]+): /.exec(text)?.[1] ?? 'failed') : null
+  const error = reply?.isError ? (reply[REFUSAL]?.code ?? 'failed') : null
   return { out, error, ...(images ? { images } : {}) }
 }
 

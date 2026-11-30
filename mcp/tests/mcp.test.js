@@ -98,7 +98,7 @@ test('with a page: tools run on it — files read from paths and written to path
     answer: (name, input) => {
       if (name === 'scan.open') return { scan: { fileName: input.name, bytes: input.bytes.byteLength } }
       if (name === 'export.step') return { file: { name: 'ballbar-elements.step', mimeType: 'model/step', bytes: new TextEncoder().encode('ISO-10303-21;') }, status: 'ok' }
-      if (name === 'session.state') return { busy: null, running: null }
+      if (name === 'session.state' || name === 'session.brief') return { busy: null, running: null }
       if (name === 'scan.nearest') return { vertex: 1234567, point: [0.9483828176573491, 12.000000000000002, -1.2e-17], normal: [0, -0.7071067811865476, 0.7071067811865475] }
       if (name === 'view.render') return { file: { name: 'ballbar-view.png', mimeType: 'image/png', bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) }, width: input.width ?? 640, height: 480 }
       throw { code: 'invalid_input', message: `${name} refused.` }
@@ -188,7 +188,7 @@ test('a session someone left: the status says what it holds, scan_open with save
   const page = await fakePage(own.port, {
     token: TOKEN,
     answer: (name, input) => {
-      if (name === 'session.state') return { busy: null, running: null, scan: held ? { fileName: 'other.stl' } : null, project: { name: held ? 'Their housing' : null, unsaved: held, holds: held ? { features: 12, notes: 3 } : {} } }
+      if (name === 'session.state' || name === 'session.brief') return { busy: null, running: null, scan: held ? { fileName: 'other.stl' } : null, project: { name: held ? 'Their housing' : null, unsaved: held, holds: held ? { features: 12, notes: 3 } : {} } }
       if (name === 'project.save') {
         if (!held) throw { code: 'failed', message: 'There is nothing to save yet — no scan, image or work.' }
         return { file: { name: 'Their housing.scanruler', mimeType: 'application/zip', bytes: new Uint8Array([0x50, 0x4b, 3, 4]) }, status: 'Project saved.' }

@@ -12,6 +12,7 @@
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { RUN_TIMEOUT_MS } from './link.js'
 import { toolName } from './tools.js'
 
 /** Where --headless looks: the engine built in the ScanRuler checkout this
@@ -30,7 +31,7 @@ export async function loadEngine(file) {
 /** The engine, as the page link is to the server (link.js): always
  *  connected, its commands what a page would say it has. */
 export class EngineLink extends EventEmitter {
-  /** @param {{ app: string, version: string, plugins: string[], listCommands(): object[], pageCommands(): string[], run(name: string, input: unknown, onProgress?: (text: string) => void): Promise<unknown>, stop(): Promise<void> }} engine */
+  /** @param {{ app: string, version: string, plugins: string[], listCommands(): object[], pageCommands(): string[], run(name: string, input: unknown, onProgress?: (text: string) => void, job?: string, deferred?: boolean, deadline?: number): Promise<unknown>, stop(): Promise<void> }} engine */
   constructor(engine, file) {
     super()
     this.engine = engine
@@ -46,9 +47,20 @@ export class EngineLink extends EventEmitter {
   }
 
   /** A command run in the engine; refused with { code, message } as the
-   *  page refuses one. */
-  run(name, input, _binaryKey, onProgress) {
-    return this.engine.run(name, input, onProgress).catch((e) => Promise.reject({ code: e?.code ?? 'failed', message: e?.message ?? String(e) }))
+   *  page refuses one. `job`, `deferred` and `timeoutMs` as the page link
+   *  takes them (link.js, Asker.run): the run kept under its job, its
+   *  rebuild left for the last of several changes, and given up on —
+   *  refused `timeout` — past its time, which goes to the engine as its
+   *  deadline too. An engine built before it took them ignores them. */
+  run(name, input, _binaryKey, onProgress, job, deferred = false, timeoutMs = RUN_TIMEOUT_MS) {
+    const ran = this.engine.run(name, input, onProgress, job, deferred, Date.now() + timeoutMs).catch((e) => Promise.reject({ code: e?.code ?? 'failed', message: e?.message ?? String(e) }))
+    let timer
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject({ code: 'timeout', message: `The ScanRuler engine did not answer within ${Math.round(timeoutMs / 100) / 10} s; it runs on, busy with something long.` }), Math.max(0, timeoutMs))
+    })
+    // Given up on, it may still fail later: heard here, not as an unhandled rejection.
+    ran.catch(() => {})
+    return Promise.race([ran, late]).finally(() => clearTimeout(timer))
   }
 
   /** The command behind a tool that needs the page, by the tool's name —

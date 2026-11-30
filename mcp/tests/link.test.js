@@ -159,6 +159,25 @@ test('another copy with the token is let in beside the page and relays through i
   assert.equal(link.peers.size, 0)
 })
 
+test('a relayed run is waited for until the deadline the other copy sent, not past it', async () => {
+  const page = await fakePage(port, { token: TOKEN, answer: () => new Promise(() => {}) })
+  const peer = new WebSocket(`ws://127.0.0.1:${port}/`)
+  await new Promise((resolve) => peer.once('open', resolve))
+  const replies = []
+  peer.on('message', (data) => replies.push(JSON.parse(data.toString('utf8'))))
+  peer.send(JSON.stringify({ peer: { token: TOKEN } }))
+  const asked = Date.now()
+  peer.send(JSON.stringify({ id: 1, method: 'run', name: 'demo.never', input: {}, deadline: asked + 100 }))
+  for (let i = 0; i < 100 && !replies.some((m) => m.id === 1); i++) await new Promise((resolve) => setTimeout(resolve, 20))
+  const reply = replies.find((m) => m.id === 1)
+  assert.equal(reply?.error?.code, 'timeout')
+  assert.ok(Date.now() - asked < 1500, 'given up on at the deadline')
+  assert.equal(link.pending.size, 0, 'and no longer waited for')
+  peer.close()
+  page.page.close()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+})
+
 test('before its hello a connection may send only so much; once taken in, a scan', async () => {
   const open = () =>
     new Promise((resolve, reject) => {

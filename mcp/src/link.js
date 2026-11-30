@@ -320,12 +320,6 @@ export class PageLink extends Asker {
       this.emit('visibility', this.page.hidden)
       return
     }
-    if (message.event === 'commands' && Array.isArray(message.commands)) {
-      this.page = { ...this.page, commands: message.commands }
-      this.#tellPeers()
-      this.emit('commands', message.commands)
-      return
-    }
     this.answer(message)
   }
 
@@ -346,7 +340,10 @@ export class PageLink extends Asker {
       return
     }
     const key = Object.keys(message.input ?? {}).find((k) => message.input[k] instanceof Uint8Array)
-    this.request(message, key ? `input.${key}` : undefined, (text) => send({ event: 'progress', text }), RUN_TIMEOUT_MS)
+    // Waited for as long as the copy that asked waits — its deadline, on
+    // this computer's clock — and no longer: past it nobody hears the answer.
+    const within = Number.isFinite(message.deadline) ? Math.max(0, message.deadline - Date.now()) : RUN_TIMEOUT_MS
+    this.request(message, key ? `input.${key}` : undefined, (text) => send({ event: 'progress', text }), within)
       .then((result) => send({ result }, resultBinary(result)))
       .catch((e) => send({ error: { code: e?.code ?? 'failed', message: e?.message ?? String(e) } }))
   }

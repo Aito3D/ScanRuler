@@ -24,7 +24,7 @@ import { colormapById, rampColor, UNMEASURED_RGB } from '../core/field/colormap'
 import { useFlat } from '../state/flatStore'
 import { evaluateFlatDimensions } from '../core/flat/dimensions'
 import { sheetFrame, sheetScale } from '../app/flatSheet'
-import { useHistory, historyBlocked } from '../state/historyStore'
+import { useHistory, historyBlocked, historyLedger } from '../state/historyStore'
 import { useShell, type Workspace } from '../state/shellStore'
 import { draftHolds, useStore, type Element, type Section } from '../state/store'
 import { dimensionRefsOf, shadowParams } from '../state/sectionModel'
@@ -446,6 +446,27 @@ export function sessionAfterStep() {
     history: { undo: history.past.at(-1)?.label ?? null, redo: history.future.at(-1)?.label ?? null },
     ...(historyBlocked() ? { held: 'a rebuild or an open panel still holds the history: the next undo is refused until it lets go, and what follows may change with it' } : {}),
     ...(Object.keys(plugins).length > 0 ? { plugins } : {}),
+  }
+}
+
+/** What the session is at, read at once — no box from the worker, no wait
+ *  for a map to settle: busy and the change running, the scan's name, the
+ *  project, and how many steps the history has recorded (past ones let go
+ *  counted too, so a step made shows however full it is). What an agent's
+ *  server polls while it waits (session.brief), in session.state's shape. */
+export function sessionBriefly() {
+  const s = useStore.getState()
+  const history = useHistory.getState()
+  const running = useCommandActivity.getState().running
+  return {
+    ...withServerTooOld(),
+    ...(pageStale() ? { stale: { since: pageStale(), note: STALE_PAGE } } : {}),
+    project: { name: s.projectName, unsaved: projectUnsaved(), holds: sessionHolds() },
+    busy: sessionBusy(),
+    running: running?.name ?? null,
+    ...(running ? { runningSince: new Date(running.since).toISOString(), runningMs: Date.now() - running.since } : {}),
+    scan: s.fileName ? { fileName: s.fileName } : null,
+    history: { undo: history.past.at(-1)?.label ?? null, steps: history.past.length + historyLedger().dropped },
   }
 }
 

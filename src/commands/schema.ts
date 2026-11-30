@@ -118,13 +118,16 @@ function saidAs(key: string, schema: JsonSchema, value: unknown): string {
 }
 
 /** `"true"` or `"false"` where a boolean fits and the string does not, as
- *  the boolean — some agents' clients send every value as a string. The
- *  value as it was otherwise. */
-function asBoolean(schema: JsonSchema, value: unknown): unknown {
-  if ((value !== 'true' && value !== 'false') || !takesBoolean(schema)) return value
+ *  the boolean, and a string of a number ("50") where a number fits and the
+ *  string does not, as the number — some agents' clients send every value
+ *  as a string. The value as it was otherwise. */
+function asMeant(schema: JsonSchema, value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const flag = value === 'true' ? true : value === 'false' ? false : undefined
+  const meant = flag !== undefined && takesBoolean(schema) ? flag : value.trim() !== '' && takesNumber(schema) ? Number(value) : undefined
+  if (meant === undefined || (typeof meant === 'number' && !Number.isFinite(meant))) return value
   if (validate(schema, value).length === 0) return value
-  const flag = value === 'true'
-  return validate(schema, flag).length === 0 ? flag : value
+  return validate(schema, meant).length === 0 ? meant : value
 }
 
 /**
@@ -133,7 +136,8 @@ function asBoolean(schema: JsonSchema, value: unknown): unknown {
  *
  * It mends one thing in place, so that the command gets what was meant: a
  * field or a list item given as `"true"` or `"false"` where only a boolean
- * fits becomes that boolean. A name given for an `id` that has a `name`
+ * fits becomes that boolean, and one given as a string of a number where
+ * only a number fits becomes that number. A name given for an `id` that has a `name`
  * beside it is refused saying where the name goes.
  */
 export function validate(schema: JsonSchema, value: unknown, path = 'input', within?: NamesAt): string[] {
@@ -196,7 +200,7 @@ export function validate(schema: JsonSchema, value: unknown, path = 'input', wit
       }
       if (!schema.items) return []
       return value.flatMap((item, i) => {
-        const meant = asBoolean(schema.items!, item)
+        const meant = asMeant(schema.items!, item)
         if (meant !== item) value[i] = meant
         return validate(schema.items!, meant, `${path}[${i}]`, names)
       })
@@ -213,7 +217,7 @@ export function validate(schema: JsonSchema, value: unknown, path = 'input', wit
         // prototype would slip past additionalProperties: false.
         const prop = schema.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined
         if (prop) {
-          const meant = asBoolean(prop, v)
+          const meant = asMeant(prop, v)
           if (meant !== v) value[key] = meant
           const named = nameGiven(names, `${path}.${key}`, prop, meant, !!schema.required?.includes(key)) ?? nameForId(schema, key, `${path}.${key}`, meant)
           if (named) errors.push(named)
