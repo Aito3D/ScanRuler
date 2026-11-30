@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { agentMayCall, agentTools, batchedTools, briefText, changesModel, majorPlaces, plannerInput, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { agentMayCall, agentTools, batchedTools, briefText, changesModel, majorPlaces, plannerInput, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -61,4 +64,23 @@ test('the brief reaches the planner, and nothing is said without one', () => {
 test('majorPlaces drops places too shallow to be a feature', () => {
   const review = { bodies: 1, byFeature: [], features: [], places: [{ kind: 'excess', mm3: 900, maxDepth: 4, maker: null }, { kind: 'off', mm3: 50, maxDepth: 0.15, maker: null }, { kind: 'missing', mm3: 20, maker: null }] }
   assert.deepEqual(majorPlaces(review, 0.1).map((p) => p.mm3), [900, 20])
+})
+
+test('a project export replaces the job’s earlier one whole, leaving no partial file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eitri-save-'))
+  const path = join(dir, 'part.scanruler')
+  writeFileSync(path, 'first run')
+  const asked: Record<string, unknown>[] = []
+  // As the app does: a project is never written over an existing file.
+  const up = {
+    call: async (_tool: string, args: Record<string, unknown>) => {
+      asked.push(args)
+      writeFileSync(String(args.path), 'correction pass', { flag: 'wx' })
+      return { file: { path: args.path } }
+    },
+  } as unknown as Upstream
+  assert.equal(await saveProject(up, path), path)
+  assert.equal(readFileSync(path, 'utf8'), 'correction pass')
+  assert.deepEqual(readdirSync(dir), ['part.scanruler'])
+  assert.match(String(asked[0].path), /part\.saving-\d+-\d+\.scanruler$/, 'saved under a fresh name, still a project file')
 })

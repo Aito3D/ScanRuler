@@ -136,3 +136,23 @@ test('stop halts the agent at its next call and keeps what was built for review'
     await pilot.close()
   }
 })
+
+test('a stop ends an agent that never makes another call, after the grace, instead of waiting on it', { skip, timeout: 300_000 }, async () => {
+  const { root, scan } = setup('block-40x20x12')
+  const pilot = await startPilotServer({ root, port: 0 })
+  try {
+    // Hangs after its checkpoint, as an agent deep in a long turn: the proxy never gets a call to answer with the stop.
+    const job = runJob(scan, { ...opts(root, { EITRI_MOCK_STALL: '1' }), stopGraceMs: 1000 })
+    const { jobId } = await waitFor(root, (ev) => snapshots(ev).some((s) => s.data.project), 'the checkpoint')
+    const asked = Date.now()
+    await send(pilot, jobId, 'control', { type: 'stop' })
+    const r = await job
+    assert.ok(Date.now() - asked < 30_000, `ended ${Date.now() - asked} ms after the stop`)
+    const events = readJournal(join(r.jobDir, 'journal.jsonl'))
+    const ended = events.find((e): e is JournalEvent<'agent.ended'> => e.type === 'agent.ended')
+    assert.ok(ended && !ended.data.ok, 'the agent was ended, not left to finish')
+    assert.ok(events.some((e) => e.type === 'job.finished' || e.type === 'job.failed'), 'the run reached its end')
+  } finally {
+    await pilot.close()
+  }
+})

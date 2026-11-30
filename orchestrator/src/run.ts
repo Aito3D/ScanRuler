@@ -63,6 +63,8 @@ export interface RunOptions {
   config?: Config
   /** Whether a parallel slot is free for a paused job to resume into (the queue's); always, by default. */
   mayResume?: () => boolean
+  /** How long a stopped agent may take to reach its next tool call before it is ended (tests); STOP_GRACE_MS by default. */
+  stopGraceMs?: number
 }
 
 export interface RunResult {
@@ -321,7 +323,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     if (mode !== 'fresh') journal.append('stage.finished', { stage: 'ingest', ok: true })
 
     const stop = new AbortController()
-    const armStop = () => (stopTimer ??= setTimeout(() => stop.abort(), STOP_GRACE_MS))
+    const armStop = () => (stopTimer ??= setTimeout(() => stop.abort(), o.stopGraceMs ?? STOP_GRACE_MS))
     if (live.stopRequested) armStop()
     offStop = journal.onEvent((e) => e.type === 'job.stop_requested' && armStop())
     // The agent was told to end; it gets a moment to say so, then it is ended.

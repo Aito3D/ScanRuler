@@ -66,6 +66,8 @@ export interface JobSummary {
   auth: 'subscription' | 'api_key' | null
   /** What the runs cost, as the claude CLI reckons it (an API equivalent when on the subscription). */
   costUsd: number | null
+  /** What the person asked of a live run that it is still carrying out: a stop, an acceptance, or a resume waiting for a slot. */
+  control: 'stopping' | 'accepted' | 'waiting' | null
 }
 
 /** What the window may ask of the queue, when `eitri serve` runs it. */
@@ -182,6 +184,7 @@ export async function startPilotServer({
       model: s.runModel ?? s.agentModel,
       auth: s.runAuth ?? s.agentAuth,
       costUsd: usage.some((e) => e.data.costUsd !== undefined) ? usage.reduce((n, e) => n + (e.data.costUsd ?? 0), 0) : null,
+      control: s.status !== 'running' && s.status !== 'paused' ? null : s.accepted ? 'accepted' : s.stopRequested ? 'stopping' : s.status === 'paused' && s.resumeWaiting ? 'waiting' : null,
       tokens: usage.reduce((n, e) => n + e.data.usage.input_tokens + e.data.usage.output_tokens + (e.data.usage.cache_read_input_tokens ?? 0) + (e.data.usage.cache_creation_input_tokens ?? 0), 0),
     }
   }

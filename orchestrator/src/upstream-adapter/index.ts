@@ -3,7 +3,7 @@
 // are, how a headless tab is paired, the tool names and the shape of their
 // answers. Everything else in Eitri talks to upstream through this module.
 import type { ReviewPlace } from '../core/criteria.ts'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -432,9 +432,13 @@ export async function exportStep(up: Upstream, path: string): Promise<StepExport
 }
 
 export async function saveProject(up: Upstream, path: string): Promise<string> {
-  // A re-run or correction pass saves to the same outbox name: the job's own file, replaced on purpose.
-  const r = await up.call('project_save', { path, overwrite: true })
-  return r?.file?.path ?? path
+  // A re-run or correction pass saves to the same outbox name. Written under a fresh name, then renamed over it:
+  // the outbox never holds half a project, and the app's own no-overwrite rule for projects never comes into play.
+  const fresh = path.replace(/(\.[^./]+)$/, `.saving-${process.pid}-${Date.now()}$1`)
+  const r = await up.call('project_save', { path: fresh })
+  const written = r?.file?.path ?? fresh
+  renameSync(written, path)
+  return path
 }
 
 /** How many solid bodies the model has: zero means the agent built nothing to export. */
