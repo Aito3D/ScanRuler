@@ -839,7 +839,11 @@ export function tileSnap(
   // the reach round it: a sparse grid, by sorted keys — the cell's key and
   // the triangle's number in one number each.
   const pairs = new Grow(new Float64Array(Math.max(16, triCount * 2)))
-  const TRI = 2 ** 31
+  // Exact in a double only while every key stays under 2^53: the triangle's
+  // number in as few bits as it needs, not 31 — a fine grid has hundreds of
+  // cells a side.
+  const TRI = 2 ** Math.ceil(Math.log2(triCount + 1))
+  if (nc ** 3 * TRI > 2 ** 53) throw new Error(`Wrap: a tile's search grid is too fine to key exactly (${nc} cells a side, ${triCount} triangles).`)
   const clampCell = (x: number) => (x < 0 ? 0 : x >= nc ? nc - 1 : x)
   for (let t = 0; t < triCount; t++) {
     const o = t * 9

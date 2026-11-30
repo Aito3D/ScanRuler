@@ -18,6 +18,7 @@ import { useStore } from '../../../src/state/store'
 import { boxMesh } from '../../../tests/helpers'
 import { refused, run, startHeadless, stlBytes, undoLabels, type Headless } from '../../../tests/commandKit'
 import { createMeshToolsSession, installMeshToolsSession } from '../app/meshToolsSession'
+import { meshToolsOf } from '../core/meshClient'
 import { reductionApplied, useMeshTools } from '../state/meshStore'
 import plugin from '../plugin'
 
@@ -583,6 +584,21 @@ describe('a wrap', () => {
     // The next wrap is not cancelled by it.
     expect((await session.wrap())?.shells).toBe(1)
     useMeshTools.getState().dropWrap()
+  }, 120_000)
+
+  it('stops showing a wrap running when the mesh changed under it, with none made before', async () => {
+    await open('box.stl', cuboid([-10, -10, -10], [10, 10, 10], 2))
+    useMeshTools.getState().dropWrap()
+    const client = meshToolsOf(headless.session.clientRef.current!)
+    // Worked out to the end, and cancelled, while the copy changed.
+    for (const cancel of [false, true]) {
+      const wrapping = session.wrap()
+      expect(useMeshTools.getState().wrapStatus).toBe('running')
+      client.editedVersion++
+      if (cancel) session.cancelWrap()
+      expect(await wrapping).toBeNull()
+      expect(useMeshTools.getState()).toMatchObject({ wrapStatus: 'idle', wrapMade: null, wrapMessage: null })
+    }
   }, 120_000)
 
   it('refuses an open sheet unless grown, and grow past the gap, leaving no step', async () => {

@@ -189,7 +189,9 @@ export function whyNotClosed(c: Closedness, fillHoles: string, flipNormals: stri
   const fix =
     c.open === 0 && shared === 0
       ? `some triangles face the wrong way — turn them over with ${flipNormals} first.`
-      : `close its holes with ${fillHoles} first.`
+      : c.open > 0 && c.misWound > 0
+        ? `close its holes with ${fillHoles} and turn the triangles facing the wrong way over with ${flipNormals} first.`
+        : `close its holes with ${fillHoles} first.`
   return { what: parts.join(' and '), fix }
 }
 

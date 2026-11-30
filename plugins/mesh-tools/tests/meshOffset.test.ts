@@ -249,6 +249,21 @@ describe('Shrink / expand', () => {
     }
   })
 
+  it('refuses to shrink a slab thinner than twice the distance — its skins would pass through each other', () => {
+    // 20 × 20 × 1 mm.
+    const flat = boxMesh(20, 10, 0)
+    for (let i = 2; i < flat.length; i += 3) flat[i] *= 0.05
+    const g = buildMeshGraph({ kind: 'soup', positions: flat })
+    const surface = new NominalSurface(g.positions.slice(0, g.vertexCount * 3), g.indices)
+    const shrink = (d: number) => offsetMesh(g.positions, g.indices, g.vertexCount, { distance: d }, undefined, () => surface)
+    // Shrunk 0.8 mm the skins cross and the slab comes out inside out;
+    // shrunk 2 mm they pass right through and it comes out flat.
+    for (const d of [-0.8, -2]) expect(() => shrink(d)).toThrow(/thinner than twice the distance here, \d/)
+    // Shrunk 0.3 mm it is 19.4 × 19.4 × 0.4.
+    const thin = shrink(-0.3)
+    expect(signedVolume(thin.positions, thin.indices)).toBeCloseTo(19.4 * 19.4 * 0.4, 1)
+  })
+
   it('refuses a distance of zero, and a region with no triangle marked all round', () => {
     const g = box(10, 4)
     expect(() => offsetMesh(g.positions, g.indices, g.vertexCount, { distance: 0 })).toThrow(/zero/)
@@ -429,6 +444,26 @@ describe('Shell on a closed part: hollowed', () => {
     expect(() => hollowMesh(g.positions, g.indices, g.vertexCount, 2, surface, null)).toThrow(/Nothing to hollow/)
     const s = sheet()
     expect(() => hollowMesh(s.positions, s.indices, s.vertexCount, 1, new NominalSurface(s.positions, s.indices), null)).toThrow(/not closed/)
+  })
+
+  it('refuses a wall thinner than twice the grid a large part is read on — it would reach past the outside', () => {
+    // 400 mm across: too many points for a grid a third of a 0.4 mm wall, so
+    // it is coarsened to nearly 2 mm. Refused before any of it is built.
+    const g = box(400, 2)
+    const surface = new NominalSurface(g.positions, g.indices)
+    expect(() => hollowMesh(g.positions, g.indices, g.vertexCount, 0.4, surface, null)).toThrow(
+      /too large for a 0\.4 mm wall: .* read on a 1\.9\d* mm grid, .* 4\.2\d* mm or more/,
+    )
+  })
+
+  it('refuses a mesh both open and turned over in places, and says to fill and to flip', () => {
+    const g = box(20, 8)
+    // One triangle turned over, and another taken out.
+    const indices = g.indices.slice(0, g.indices.length - 3)
+    ;[indices[1], indices[2]] = [indices[2], indices[1]]
+    expect(() => hollowMesh(g.positions, indices, g.vertexCount, 2, new NominalSurface(g.positions, indices), null)).toThrow(
+      /open edges? and .*walked the same way.*Fill holes and turn .*Flip normals/,
+    )
   })
 
   it('refuses a box with one triangle turned over, and says to flip it rather than fill a hole', () => {

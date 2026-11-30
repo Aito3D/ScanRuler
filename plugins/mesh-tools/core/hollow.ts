@@ -123,6 +123,16 @@ export function hollowMesh(
     h *= 1.1
     ;[nx, ny, nz] = dims(h)
   }
+  // A cube of the grid whose body diagonal is shorter than the wall never
+  // has the wall's two sides on its corners, so the wall never reaches past
+  // the outside. A grid coarsened further would put it there: refused. A wall
+  // 2.2 cells thick is one the coarsening reads on a grid fine enough.
+  if (h > thickness / 2) {
+    throw new Error(
+      // units-ok: built in the worker, also the agent's answer
+      `The part is too large for a ${thickness} mm wall: its distance field is read on a ${round(h)} mm grid, and the wall needs to be at least twice that — ${Math.ceil(2.2 * h * 100) / 100} mm or more.`,
+    )
+  }
   const ox = lx - h * (1 + JITTER[0])
   const oy = ly - h * (1 + JITTER[1])
   const oz = lz - h * (1 + JITTER[2])

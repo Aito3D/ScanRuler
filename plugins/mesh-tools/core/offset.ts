@@ -37,9 +37,10 @@
 // points around it are eased — each takes the mean move of its neighbours —
 // until none is.
 
+import { emptyHit } from '../../../src/core/deviation/surface'
 import { buildAdjacency } from '../../../src/core/geometry/adjacency'
 import { compactEdit, type EditedMesh } from './edit'
-import type { DistanceSurface } from './hollow'
+import { signedVolume, type DistanceSurface } from './hollow'
 import { meanEdgeLength, vertexNormals } from './smooth'
 import { across, cornersOf, faceGeometry, nextCorner, rimPoints } from './meshCorners'
 import { evenMove, normalPasses, smoothedNormals } from './evenMove'
@@ -298,12 +299,43 @@ export function offsetMesh(
   }
   // Never merged: a point the move leaves where it was, or one on a rim.
   const locked = new Uint8Array(total)
+  let closed = true
   {
     const { offsets: o, corners: c } = cornersOf(all, total)
     const rim = rimPoints(all, total, o, c)
-    for (let v = 0; v < total; v++) locked[v] = free[v] && !rim[v] ? 0 : 1
+    for (let v = 0; v < total; v++) {
+      locked[v] = free[v] && !rim[v] ? 0 : 1
+      if (rim[v]) closed = false
+    }
   }
   const mended = mendFolds(base, out, all, triangles, normals, free, locked, clearance)
+  // Where the part is thinner than twice the distance its opposite skins
+  // pass through each other, and no easing finds a place the distance from
+  // both: a point the folds were mended round ends far nearer the surface as
+  // it was than the distance, and a closed part shrunk through itself comes
+  // out inside out, or flat. Refused rather than handed back looking like
+  // any other move. (Not by the sign of the distance to the surface: on a
+  // scan's ragged rim it is wrong for points rightly the distance out.)
+  let through = false
+  if (clearance && mended.relaxed + mended.merged > 0) {
+    const near = clearance.distance / 2
+    const s = clearance.surface()
+    const hit = emptyHit()
+    for (let v = 0; v < total && !through; v++) {
+      through = clearance.points[v] === 1 && s.closest(out[v * 3], out[v * 3 + 1], out[v * 3 + 2], hit, near)
+    }
+  }
+  if (closed && !through) {
+    const before = signedVolume(positions, indices)
+    const after = signedVolume(out, mended.indices)
+    // A thousandth of what it enclosed is nothing left: the skins met.
+    through = before > 0 && !(after > 1e-3 * before)
+  }
+  if (through) {
+    const what = d < 0 ? 'the part is thinner than twice the distance here' : 'a gap in the part is narrower than twice the distance here'
+    // units-ok: built in the worker, also the agent's answer
+    throw new Error(`Cannot ${d < 0 ? 'shrink' : 'expand'} by ${Math.abs(d)} mm — ${what}, ${Number((2 * Math.abs(d)).toPrecision(3))} mm: its opposite faces would pass through each other. Take a smaller distance.`)
+  }
 
   let moved = 0
   let maxMove = 0

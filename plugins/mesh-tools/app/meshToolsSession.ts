@@ -227,7 +227,13 @@ export function createMeshToolsSession({
     const m = useMeshTools.getState()
     const settings = { gap: m.wrapGap, grow: m.wrapGrow, edges: m.wrapEdges, ...(tolerance !== undefined ? { tolerance } : {}) }
     const alignment = useStore.getState().appliedAlignment
-    const changed = () => scanVersion !== client.scanVersion || editedVersion !== client.editedVersion
+    // The mesh changed under it: a wrap made before went with the mesh, and
+    // the store must not go on showing this one running.
+    const changed = () => {
+      const moved = scanVersion !== client.scanVersion || editedVersion !== client.editedVersion
+      if (moved && useMeshTools.getState().wrapStatus === 'running') useMeshTools.getState().wrapFail(null)
+      return moved
+    }
     m.wrapBegin()
     useStore.getState().setStatus('Wrapping…')
     // The triangles first — the mesh worker answers in turn — then the
@@ -891,7 +897,7 @@ export function createMeshToolsSession({
             edit: { kind: 'shell', mode, thickness, triangles: h?.triangles ?? 0, cavities, volume: removed },
             status:
               `Hollowed with a ${wall} wall — ${count(cavities)} ${cavities === 1 ? 'cavity' : 'cavities'}, ${len.vol(removed, 1)} of material out` +
-              `${h ? ` (${((100 * removed) / h.volumeBefore).toFixed(0)} %)` : ''}, an inner wall of ${count(h?.triangles ?? 0)} triangles. ` +
+              `${h ? ` (${((100 * removed) / h.volumeBefore).toFixed(0)} %)` : ''}, an inner wall of ${count(h?.triangles ?? 0)} triangles${h ? ` placed on a ${len.fmt(h.cell, 3)} grid` : ''}. ` +
               `Where the part is thinner than ${typedLen(2 * thickness, len.units)} it stays solid. Cut shows the inside without cutting. Ctrl+Z fills it again.`,
           }
         },

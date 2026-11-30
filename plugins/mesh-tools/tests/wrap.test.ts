@@ -10,6 +10,7 @@ import { signedVolume } from '../core/hollow'
 import { loadSimplifier } from '../core/reduce'
 import { defaultWrapGap, WrapMemo, wrapMesh, type WrapResult, type WrapSettings } from '../core/wrap'
 import { runJob, type WrapRunner } from '../core/wrapJobs'
+import { tileSnap, type WrapPlan } from '../core/wrapTile'
 import { boxMesh, icosphere } from '../../../tests/helpers'
 
 vi.setConfig({ testTimeout: 180_000 })
@@ -324,5 +325,24 @@ describe('Wrap', () => {
   it('refuses a gap too fine for the part’s size, naming the smallest it can close', async () => {
     const soup = cuboid([0, 0, 0], [2000, 2000, 2000], 2)
     await expect(wrap(soup, { gap: 0.01 })).rejects.toThrow(/smallest gap that can be closed is/)
+  })
+
+  it('snaps to the right triangle on a fine search grid far from the origin', () => {
+    // Triangles 0.05 mm across, searched within half a 1 mm cell: about 400
+    // grid cells a side. Its cell and triangle numbers, keyed in one double,
+    // must stay exact — at z = 60 they once ran past 2^53.
+    const plan = { h: 1, ox: 0, oy: 0, oz: 0, tx: 1, ty: 1, tz: 1, rc: 3, lc: -3, dmaxS: 5, dmaxF: 5, hS: 6, hF: 6 } as unknown as WrapPlan
+    const e = 0.05, z = 60
+    const tris: number[] = []
+    for (let i = 0; i < 40; i++) {
+      for (let j = 0; j < 40; j++) {
+        const x = 10 + i * e, y = 10 + j * e
+        tris.push(x, y, z, x + e, y, z, x + e, y + e, z, x, y, z, x + e, y + e, z, x, y + e, z)
+      }
+    }
+    const above = [0.2, 0.1, 0.3]
+    const vertices = new Float32Array([11.013, 11.027, z + above[0], 10.5, 11.5, z + above[1], 11.9, 10.2, z + above[2]])
+    const { distance } = tileSnap(plan, 0, 0, 0, new Float32Array(tris), vertices, new Float32Array(9), 0.5, 0, 0)
+    for (let k = 0; k < 3; k++) expect(distance[k]).toBeCloseTo(above[k], 5)
   })
 })
