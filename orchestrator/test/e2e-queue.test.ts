@@ -14,10 +14,12 @@ import { startPilotServer, type PilotServer } from '../src/pilot-server.ts'
 import { Queue } from '../src/queue.ts'
 import { checkUpstreamBuilt, findChrome } from '../src/upstream-adapter/index.ts'
 import { loadConfig } from '../src/config.ts'
+/** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
+const NO_LOCAL = '/nonexistent/eitri/config.local.json'
 
 // config.local.json may run jobs side by side; these tests count on one at a time unless they say otherwise.
 const oneAtATime = () => {
-  const c = loadConfig()
+  const c = loadConfig(NO_LOCAL)
   return { ...c, queue: { ...c.queue, maxParallel: 1 } }
 }
 

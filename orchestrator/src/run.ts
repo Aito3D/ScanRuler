@@ -142,7 +142,8 @@ const readRuntime = (path: string): Runtime => {
 /** When a process started, as ps tells it; null when there is no such process. */
 export function startedAt(pid: number): string | null {
   try {
-    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' }).trim() || null
+    // One locale and zone: a start time written by one shell is compared with one read by another (serve, recover).
+    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).trim() || null
   } catch {
     return null
   }
@@ -198,6 +199,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   }
   ownPids([])
   if (!recovering) journal.append('job.started', { mode, attempt: state.attempts + 1, auth: o.auth, model: agentModel ?? null })
+  // A recovered run may bill otherwise than the run it carries on: its spend follows what it runs on.
+  else journal.append('agent.switched', { model: agentModel ?? null, auth: o.auth })
   const stopInbox = watchInbox(join(jobDir, 'inbox.jsonl'), journal, live, undefined, o.mayResume)
   journal.append('stage.started', { stage: 'ingest' })
   const up = await startUpstream({ outDir: jobDir }).catch((e) => {
@@ -248,7 +251,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     // What the person asked for, in the part frame: the model may differ from the scan there.
     const pose = await scanPoseOf(up)
     const toPart = ([x, y, z]: number[]) => (pose ? [0, 1, 2].map((i) => pose.r[3 * i] * x + pose.r[3 * i + 1] * y + pose.r[3 * i + 2] * z + pose.t[i]) : [x, y, z])
-    const asked = live.notes.filter((n) => n.status !== 'declined')
+    // Only what the agent says it applied: a note pending, read or declined excuses nothing yet.
+    const asked = live.notes.filter((n) => n.status === 'applied')
     const excuses = {
       regions: asked.flatMap((n) => (n.anchor.kind === 'region' ? [n.anchor, ...(n.anchor.also ?? [])].map((p) => ({ point: toPart(p.point), radius: p.radius, why: `note: ${n.text}` })) : [])),
       features: asked.flatMap((n) => (n.anchor.kind === 'feature' ? [{ feature: n.anchor.feature, why: `note: ${n.text}` }] : [])),
@@ -369,6 +373,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
             journal.append('agent.switched', current)
             log(`agent now on ${current.model ?? 'the default model'}, ${current.auth}`)
           }
+          if (!resume) proxy!.newSession()
           const swap = new AbortController()
           const agent = await runAgent({
             kind: o.agent,
@@ -427,17 +432,25 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     let v = await check('final', 0, 'final-0')
     journal.append('stage.finished', { stage: 'validate', ok: v.met })
     let iteration = 0
-    const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted
+    let correctionFailed = false
+    const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted && !correctionFailed
     while (mayGoOn() && iteration < budgets.maxCorrectionIterations) {
       iteration++
       journal.append('stage.started', { stage: 'correct' })
-      const kept = await numericCorrection(up, journal, v.review, criteria().tolerance)
-      if (kept) v = await check('final', iteration, `final-${iteration}-numeric`)
-      if (mayGoOn() && !overBudget()) {
-        log(`criteria not met after numeric correction: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
-        const fix = await session(structuralTask(v.failed, v.review, criteria()))
-        handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
-        v = await check('final', iteration, `final-${iteration}`)
+      let kept = 0
+      try {
+        kept = await numericCorrection(up, journal, v.review, criteria().tolerance)
+        if (kept) v = await check('final', iteration, `final-${iteration}-numeric`)
+        if (mayGoOn() && !overBudget()) {
+          log(`criteria not met after numeric correction: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
+          const fix = await session(structuralTask(v.failed, v.review, criteria()))
+          handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
+          v = await check('final', iteration, `final-${iteration}`)
+        }
+      } catch (e) {
+        // The model built so far is still worth exporting for review: the corrections stop, the job goes on.
+        correctionFailed = true
+        journal.append('progress.reported', { stage: 'correct', message: `correction failed: ${e instanceof Error ? e.message : e}` })
       }
       journal.append('stage.finished', { stage: 'correct', ok: v.met, info: { iteration, kept } })
     }
@@ -476,8 +489,12 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     log(`STEP written: ${step.path} (${step.bytes} bytes), status ${result.status}${reason ? ` (${reason})` : ''}`)
   } catch (e) {
     result.error = e instanceof Error ? e.message : String(e)
-    journal.append('job.failed', { error: result.error, durationMs: Date.now() - started })
-    log(`failed: ${result.error}`)
+    // Ended already, its STEP written (the report or the approval threw after): said, not turned into a failure.
+    if (live.status === 'done' || live.status === 'needs_review') log(`job ${live.status}, then: ${result.error}`)
+    else {
+      journal.append('job.failed', { error: result.error, durationMs: Date.now() - started })
+      log(`failed: ${result.error}`)
+    }
   } finally {
     clearTimeout(stopTimer)
     offStop()

@@ -70,7 +70,7 @@ async function setup(o: Partial<ProxyOptions> & { features?: string[]; failRaw?:
     await client.close()
     await proxy.close()
   }
-  return { proxy, server, journal, live, raw, call, of, close }
+  return { proxy, server, journal, live, raw, call, of, close, jobDir }
 }
 
 test('only /mcp with the bearer token is served', async () => {
@@ -115,17 +115,70 @@ test('blocked tools are refused, batched ones too, and nothing reaches upstream'
     const r = await p.call('scan_open', { path: '/etc/passwd' })
     assert.ok(r.isError)
     assert.match(r.text, /Not available in Eitri: scan_open/)
-    const b = await p.call('scanruler_batch', { calls: JSON.stringify([{ tool: 'reverse_feature_list' }, { tool: 'reverse_export_step' }, { tool: 'mesh_cut' }]) })
+    const b = await p.call('scanruler_batch', { calls: [{ tool: 'reverse_feature_list' }, { tool: 'reverse_export_step' }, { tool: 'mesh_cut' }] })
     assert.ok(b.isError)
-    assert.match(b.text, /reverse_export_step, mesh_cut/)
+    assert.match(b.text, /reverse_export_step; mesh_cut/)
     assert.doesNotMatch(b.text, /reverse_feature_list/)
     assert.equal((await p.call('mesh_cut')).isError, true, 'outside the agent namespaces')
+    // Forms whose inner tools Eitri cannot read are refused whatever they hold.
+    const asString = await p.call('scanruler_batch', { calls: JSON.stringify({ calls: [{ tool: 'session_reset' }] }) })
+    assert.match(asString.text, /Not available in Eitri: scanruler_batch unless calls is a list/)
+    const fromFile = await p.call('scanruler_batch', { file: join(p.jobDir, 'calls.json') })
+    assert.match(fromFile.text, /scanruler_batch unless calls is a list/)
+    assert.equal((await p.call('scanruler_batch', { calls: ['{"tool":"scan_open"}'] })).isError, true, 'a call as a string')
+    assert.equal((await p.call('scanruler_batch', { calls: [{ tool: 'reverse_feature_list', arguments: '{"path":"/tmp/x"}' }] })).isError, true, 'arguments as a string')
     assert.deepEqual(p.raw, [])
     const results = p.of('tool.result')
-    assert.equal(results.length, 3)
+    assert.equal(results.length, 7)
     assert.ok(results.every((e) => !e.data.ok))
-    assert.deepEqual(p.of('tool.called').map((e) => e.data.id), [1, 2, 3])
+    assert.deepEqual(p.of('tool.called').map((e) => e.data.id), [1, 2, 3, 4, 5, 6, 7])
     assert.equal(p.of('snapshot.created').length, 0)
+  } finally {
+    await p.close()
+  }
+})
+
+test('files the agent names are refused outside the job folder, at the top level and inside a batch', async () => {
+  const p = await setup()
+  try {
+    const inJob = join(p.jobDir, 'answers', 'list.json')
+    for (const [tool, args] of [
+      ['reverse_feature_list', { path: '/etc/x.json' }],
+      ['reverse_feature_list', { path: 'relative.json' }],
+      ['reverse_feature_list', { path: join(p.jobDir, '..', 'other', 'x.json') }],
+      ['reverse_feature_list', { saveTo: join(tmpdir(), 'kept.scanruler') }],
+      ['scanruler_batch', { calls: [{ tool: 'reverse_feature_list', arguments: { path: '/etc/x.json' } }] }],
+      ['scanruler_batch', { calls: [{ tool: 'reverse_feature_list', to: join(tmpdir(), 'x.json') }] }],
+      ['scanruler_batch', { to: inJob, calls: [{ tool: 'reverse_feature_list' }], file: inJob }],
+    ] as const) {
+      const r = await p.call(tool, args)
+      assert.ok(r.isError, JSON.stringify(args))
+      assert.match(r.text, /Not available in Eitri/)
+    }
+    assert.equal(p.raw.length, 0, 'none reached upstream')
+    assert.equal((await p.call('reverse_feature_list', { path: inJob })).isError, false)
+    assert.equal((await p.call('scanruler_batch', { calls: [{ tool: 'reverse_feature_list', arguments: { path: inJob }, to: inJob }] })).isError, false)
+    assert.deepEqual(p.raw.map(([t]) => t), ['reverse_feature_list', 'scanruler_batch'])
+  } finally {
+    await p.close()
+  }
+})
+
+test('a new agent session gets the open notes again with its first call, and its hand-over checked again', async () => {
+  const p = await setup({ features: ['Base', 'Hole'] })
+  try {
+    p.journal.append('note.created', { noteId: 'n9', text: 'chamfer', priority: 'info', anchor: { kind: 'part' } })
+    assert.match((await p.call('reverse_feature_list')).text, /"noteId":"n9"/)
+    assert.doesNotMatch((await p.call('reverse_feature_list')).text, /pilotNotes/)
+    p.journal.append('note.resolved', { noteId: 'n9', outcome: 'applied', reply: 'ok' })
+    const half = { summary: 's', features: [{ name: 'Base', support: 'measured' }], roundings: [] }
+    assert.equal((await p.call('finish_job', half)).isError, true, 'sent back once')
+    p.journal.append('note.created', { noteId: 'n10', text: 'wider', priority: 'info', anchor: { kind: 'part' } })
+    p.journal.append('note.read', { noteId: 'n10' })
+    p.proxy.newSession()
+    assert.match((await p.call('reverse_feature_list')).text, /"noteId":"n10"/, 'read by the last session, never resolved')
+    p.journal.append('note.resolved', { noteId: 'n10', outcome: 'declined', reply: 'no' })
+    assert.equal((await p.call('finish_job', half)).isError, true, 'the new session is checked too')
   } finally {
     await p.close()
   }

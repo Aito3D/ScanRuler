@@ -45,3 +45,51 @@ test('stepped shaft: two coaxial bosses Ø30 and Ø16 on one axis, end faces at 
   const heights = g.planes.filter((p) => Math.abs(p.normal[2]) > 0.99).map((p) => Math.round(Math.abs(p.offset))).sort((a, b) => a - b)
   assert.deepEqual(heights, [0, 10, 25])
 })
+
+/** A curved strip of a radius-5 cylinder on the z axis, centred at angle `deg`, spanning z0..z1;
+ *  inward: its normal looks at the axis (a hole), else away from it (a boss). */
+const strip = (id: number, deg: number, z0: number, z1: number, inward: boolean) => {
+  const [c, s] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)]
+  const edge = (d: number) => [5 * Math.cos(((deg + d) * Math.PI) / 180), 5 * Math.sin(((deg + d) * Math.PI) / 180)]
+  const xs = [edge(-30), edge(30), [5 * c, 5 * s]]
+  return {
+    id,
+    normal: inward ? [-c, -s, 0] : [c, s, 0],
+    point: [5 * c, 5 * s, (z0 + z1) / 2],
+    sigma: 0.01,
+    area: 50,
+    box: { min: [Math.min(...xs.map((p) => p[0])), Math.min(...xs.map((p) => p[1])), z0], max: [Math.max(...xs.map((p) => p[0])), Math.max(...xs.map((p) => p[1])), z1] },
+    curved: true,
+  }
+}
+const readings = (regions: ReturnType<typeof strip>[], runs: { regions: number[]; axis: number[] }[]) => ({
+  bounds: { min: [-10, -10, 0], max: [10, 10, 10] },
+  noise: null,
+  notes: [],
+  regions,
+  curvedRuns: runs.map((r) => ({ regions: r.regions, area: 50 * r.regions.length, cylinder: { radius: 5, axis: r.axis, sigma: 0.01 } })),
+})
+
+test('a single-strip round surface is a boss or a hole by the side its axis is on', () => {
+  for (const [inward, kind] of [[false, 'boss'], [true, 'hole']] as const) {
+    const [c] = buildFeatureGraph(readings([strip(1, 0, 0, 10, inward)], [{ regions: [1], axis: [0, 0, 1] }])).cylinders
+    assert.equal(c.kind, kind)
+    near(Math.hypot(c.point[0], c.point[1]), 0, 1e-6, `${kind} axis on the z axis, not 2R off`)
+  }
+})
+
+test('runs of one cylinder whose axes point opposite ways merge over their whole length', () => {
+  const g = buildFeatureGraph(
+    readings(
+      [strip(1, 0, 0, 4, true), strip(2, 180, 0, 4, true), strip(3, 0, 6, 10, true), strip(4, 180, 6, 10, true)],
+      [
+        { regions: [1, 2], axis: [0, 0, 1] },
+        { regions: [3, 4], axis: [0, 0, -1] },
+      ],
+    ),
+  )
+  assert.equal(g.cylinders.length, 1, JSON.stringify(g.cylinders))
+  const [h] = g.cylinders
+  assert.equal(h.kind, 'hole')
+  assert.deepEqual([h.from, h.to], [0, 10])
+})

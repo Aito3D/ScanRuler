@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Queue, queueOrder, settledFiles } from '../src/queue.ts'
 import { loadConfig, saveSettings } from '../src/config.ts'
+/** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
+const NO_LOCAL = '/nonexistent/eitri/config.local.json'
 import { Journal, readJournal } from '../src/journal.ts'
 import { jobState, keptSnapshots } from '../../shared/src/jobState.ts'
 import { emptyJobState, type JobState } from '../src/journal.ts'
@@ -34,7 +37,7 @@ test('a scan in the inbox is taken only once its size has held still', () => {
 
 test('deleting a job removes its folder, its deliverables and the scan the inbox took, never a live one', () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-del-'))
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   const taken = join(root, 'inbox', 'taken')
   mkdirSync(taken, { recursive: true })
   const scan = join(taken, 'part.stl')
@@ -49,7 +52,7 @@ test('deleting a job removes its folder, its deliverables and the scan the inbox
 
 test('only a result that needs review is approved, and it is then done', () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-review-'))
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   writeFileSync(join(root, 'part.stl'), 'solid')
   const id = q.add(join(root, 'part.stl'), 'part.stl')
   const path = join(root, 'jobs', id, 'journal.jsonl')
@@ -63,7 +66,7 @@ test('only a result that needs review is approved, and it is then done', () => {
 
 test('an earlier snapshot with its STEP and project becomes the result of an ended job', () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-choose-'))
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   writeFileSync(join(root, 'part.stl'), 'solid')
   const id = q.add(join(root, 'part.stl'), 'part.stl')
   const journal = new Journal(join(root, 'jobs', id, 'journal.jsonl'))
@@ -94,12 +97,12 @@ test('an earlier snapshot with its STEP and project becomes the result of an end
 
 test('a queued job put on hold keeps its place, is kept in queue.json, and only a queued job is held', () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-hold-'))
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   writeFileSync(join(root, 'part.stl'), 'solid')
   const [a, b] = [q.add(join(root, 'part.stl')), q.add(join(root, 'part.stl'))]
   q.hold(a)
   assert.deepEqual(q.order(), [a, b], 'held, still in its place')
-  assert.deepEqual([...new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() }).held], [a], 'kept across a restart')
+  assert.deepEqual([...new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) }).held], [a], 'kept across a restart')
   q.release(a)
   assert.equal(q.held.size, 0)
   new Journal(join(root, 'jobs', b, 'journal.jsonl')).append('job.failed', { error: 'x', durationMs: 0 })
@@ -108,7 +111,7 @@ test('a queued job put on hold keeps its place, is kept in queue.json, and only 
 
 test('a paused job does not hold one of the parallel slots', () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-slots-'))
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   writeFileSync(join(root, 'part.stl'), 'solid')
   const [a, b] = [q.add(join(root, 'part.stl')), q.add(join(root, 'part.stl'))]
   for (const id of [a, b]) new Journal(join(root, 'jobs', id, 'journal.jsonl')).append('job.started', { mode: 'fresh', attempt: 1 })
@@ -125,7 +128,7 @@ test('a paused job does not hold one of the parallel slots', () => {
 test('settings are checked, written over config.local.json and applied to the running config', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'eitri-settings-')), 'config.local.json')
   writeFileSync(path, JSON.stringify({ pricing: { currency: 'EUR', models: {} } }))
-  const c = loadConfig()
+  const c = loadConfig(NO_LOCAL)
   const before = c.budgets
   const s = saveSettings(c, { maxParallel: 3, model: c.agent.models[0].id, budgets: { ...before, maxAgentTurns: 80 } }, path)
   assert.deepEqual([s.maxParallel, c.queue.maxParallel, c.budgets.maxAgentTurns, s.model], [3, 3, 80, c.agent.models[0].id])
@@ -140,16 +143,54 @@ test('settings are checked, written over config.local.json and applied to the ru
 
 test('a second queue on the same jobs refuses to start while the first one lives', async () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-lock-'))
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig(NO_LOCAL) })
   q.start()
   // pid 1 (launchd/init) is always alive: it stands for another eitri serve.
   writeFileSync(join(root, 'jobs', 'serve.lock'), '1')
-  assert.throws(() => new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() }).start(), /another eitri serve \(pid 1\)/)
+  assert.throws(() => new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) }).start(), /another eitri serve \(pid 1\)/)
   writeFileSync(join(root, 'jobs', 'serve.lock'), String(process.pid))
   await q.stop()
   assert.equal(existsSync(join(root, 'jobs', 'serve.lock')), false)
-  writeFileSync(join(root, 'jobs', 'serve.lock'), '999999')
-  const again = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig() })
+  writeFileSync(join(root, 'jobs', 'serve.lock'), String(spawnSync(process.execPath, ['-e', '']).pid))
+  const again = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig(NO_LOCAL) })
   again.start()
   await again.stop()
+})
+
+test('a paused job whose resume waits for a slot holds it: no queued job takes it first', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-slots-'))
+  const config = loadConfig(NO_LOCAL)
+  config.queue.maxParallel = 1
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config })
+  const a = new Journal(join(root, 'jobs', 'a', 'journal.jsonl'))
+  a.append('job.created', { jobId: 'a', scan: '/a.stl', units: 'mm' })
+  a.append('job.started', { mode: 'fresh', attempt: 1 })
+  a.append('job.paused', {})
+  const inside = q as unknown as { running: Map<string, Promise<void>>; slotFree(): boolean }
+  inside.running.set('a', new Promise(() => {}))
+  assert.equal(inside.slotFree(), true, 'paused: its slot goes to the next job')
+  a.append('job.resume_waiting', { rid: 'resume-rid-1' })
+  assert.equal(inside.slotFree(), false, 'its resume waits: the slot is its own')
+  a.append('job.resumed', { rid: 'resume-rid-1' })
+  assert.equal(inside.slotFree(), false, 'running')
+})
+
+test('at start the queue sweeps what a crash left in inbox/taken/ that no job names', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-sweep-'))
+  const taken = join(root, 'inbox', 'taken')
+  mkdirSync(taken, { recursive: true })
+  const path = (n: string) => join(taken, n)
+  writeFileSync(path('20260101T000000-reserved.stl'), '')
+  writeFileSync(path('.20260101T000000-cut.stl.part'), 'half')
+  writeFileSync(path('20260101T000000-empty-of-a-job.stl'), '')
+  writeFileSync(path('20260101T000000-scan.stl'), 'solid')
+  new Journal(join(root, 'jobs', 'j', 'journal.jsonl')).append('job.created', { jobId: 'j', scan: path('20260101T000000-empty-of-a-job.stl'), units: 'mm' })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig(NO_LOCAL) })
+  q.held.add('j')
+  q.start()
+  await q.stop()
+  assert.equal(existsSync(path('20260101T000000-reserved.stl')), false)
+  assert.equal(existsSync(path('.20260101T000000-cut.stl.part')), false)
+  assert.equal(existsSync(path('20260101T000000-empty-of-a-job.stl')), true, 'a job names it')
+  assert.equal(existsSync(path('20260101T000000-scan.stl')), true, 'a scan with bytes is never swept')
 })

@@ -164,6 +164,9 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
     case 'job.resume_waiting':
       s.resumeWaiting = true
       break
+    case 'request.ignored':
+      s.rids.add(e.data.rid)
+      break
     case 'job.stop_requested':
       s.resumeWaiting = false
       s.stopRequested = true
@@ -173,6 +176,7 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
     case 'job.finished':
       s.runEnded = e.ts
       s.status = e.data.status
+      s.resumeWaiting = false
       s.lastResult = { step: e.data.step, project: e.data.project }
       s.chosenSnapshot = null
       s.endReason = e.data.reason ?? null
@@ -192,6 +196,7 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
     case 'job.failed':
       s.runEnded = e.ts
       s.status = 'failed'
+      s.resumeWaiting = false
       s.endReason = e.data.error
       break
     case 'stage.started':

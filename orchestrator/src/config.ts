@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Eitri's settings: orchestrator/config.json (the defaults, in the repository),
 // overridden key by key by orchestrator/config.local.json (yours, git-ignored).
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Budgets, Criteria } from '../../shared/src/journal.ts'
 import type { AuthMode } from './agent.ts'
@@ -82,7 +82,7 @@ export function checkConfig(c: Config): Config {
     num(p.maxDeviation, `profiles.${name}.maxDeviation`)
     num(p.maxVolumeErrorPct, `profiles.${name}.maxVolumeErrorPct`)
   }
-  if (!c.profiles[c.defaultProfile]) throw new Error(`config: defaultProfile "${c.defaultProfile}" is not among the profiles`)
+  if (!Object.hasOwn(c.profiles, c.defaultProfile)) throw new Error(`config: defaultProfile "${c.defaultProfile}" is not among the profiles`)
   num(c.budgets.maxAgentTurns, 'budgets.maxAgentTurns')
   num(c.budgets.maxWallClockMin, 'budgets.maxWallClockMin')
   num(c.budgets.maxTokens, 'budgets.maxTokens')
@@ -93,9 +93,10 @@ export function checkConfig(c: Config): Config {
   return c
 }
 
-export function loadConfig(): Config {
+/** `localPath`: config.local.json by default; tests pass a path with no file, to read the defaults alone. */
+export function loadConfig(localPath = LOCAL): Config {
   const base = JSON.parse(readFileSync(DEFAULTS, 'utf8'))
-  const local = existsSync(LOCAL) ? JSON.parse(readFileSync(LOCAL, 'utf8')) : {}
+  const local = existsSync(localPath) ? JSON.parse(readFileSync(localPath, 'utf8')) : {}
   return checkConfig(merge(base, local))
 }
 
@@ -125,13 +126,16 @@ export function saveSettings(c: Config, raw: unknown, localPath = LOCAL): Settin
   const local = existsSync(localPath) ? JSON.parse(readFileSync(localPath, 'utf8')) : {}
   const saved = merge(local, { queue: next.queue, defaultProfile: next.defaultProfile, auth: { onCreditExhausted: next.auth.onCreditExhausted }, budgets: next.budgets })
   saved.agent = { ...saved.agent, model: next.agent.model }
-  writeFileSync(localPath, JSON.stringify(saved, null, 2) + '\n')
+  // Whole or not at all: a torn config.local.json would stop the next start.
+  writeFileSync(`${localPath}.tmp`, JSON.stringify(saved, null, 2) + '\n')
+  renameSync(`${localPath}.tmp`, localPath)
   Object.assign(c, next)
   return settingsOf(c)
 }
 
 /** The profile a job is judged by: its own, else the default. */
 export function profileOf(c: Config, name: string | null): { name: string; profile: Profile } {
-  const n = name && c.profiles[name] ? name : c.defaultProfile
+  // Own keys only: a job's profile named "constructor" or "__proto__" is no profile.
+  const n = name && Object.hasOwn(c.profiles, name) ? name : c.defaultProfile
   return { name: n, profile: c.profiles[n] }
 }

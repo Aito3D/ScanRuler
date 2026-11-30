@@ -3,7 +3,7 @@
 // nothing of its organisation's balance, so the person enters the balance the
 // Console shows (after a top-up, say) and Eitri takes off what each run on
 // API credits cost since, as the claude CLI reports it. Kept in jobs/billing.json.
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AuthMode, JournalEvent } from '../../shared/src/journal.ts'
 import { JOB_ID, readJournal } from './journal.ts'
@@ -28,7 +28,9 @@ export function readBilling(root: string): Billing {
 
 export function writeBilling(root: string, b: Billing): void {
   mkdirSync(join(root, 'jobs'), { recursive: true })
-  writeFileSync(fileOf(root), JSON.stringify(b, null, 1))
+  // Whole or not at all: a torn file would read as no billing, the balance entered lost.
+  writeFileSync(`${fileOf(root)}.tmp`, JSON.stringify(b, null, 1))
+  renameSync(`${fileOf(root)}.tmp`, fileOf(root))
 }
 
 /** What runs on API credits cost since `asOf`, USD: each session's total, as the CLI reported it. */

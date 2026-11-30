@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { binaryStl, syntheticFixtures } from '../src/fixtures.ts'
 import { loadConfig, type Config } from '../src/config.ts'
+/** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
+const NO_LOCAL = '/nonexistent/eitri/config.local.json'
 import { readJournal, type JournalEvent } from '../src/journal.ts'
 import { runJob } from '../src/run.ts'
 import { checkUpstreamBuilt, findChrome } from '../src/upstream-adapter/index.ts'
@@ -28,7 +30,7 @@ async function run(env: Record<string, string>, budgets: Partial<Config['budgets
   const root = mkdtempSync(join(tmpdir(), 'eitri-guard-'))
   const scan = join(root, 'plate-hole.stl')
   writeFileSync(scan, binaryStl(syntheticFixtures().find((f) => f.name === 'plate-hole')!.tris))
-  const base = loadConfig()
+  const base = loadConfig(NO_LOCAL)
   const config = { ...base, budgets: { ...base.budgets, ...budgets } }
   const r = await runJob(scan, { agent: 'mock', auth: 'subscription', root, config, agentEnv: env })
   return { r, events: readJournal(join(r.jobDir, 'journal.jsonl')) }

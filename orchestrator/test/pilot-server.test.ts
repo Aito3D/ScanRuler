@@ -203,12 +203,14 @@ test('a file the browser has is not sent again', async () => {
   }
 })
 
-/** The messages a socket gets until `enough` says they are all there, or
- *  the deadline passes; `onOpen` runs once the first message has arrived. */
+/** The messages a socket gets until `enough` says they are all there (and
+ *  200 ms more, so a late duplicate shows), or the deadline passes; `onOpen`
+ *  runs once the first message has arrived. */
 const listen = (url: string, enough: (got: any[]) => boolean, onOpen?: () => void, ms = 10_000) =>
   new Promise<any[]>((done, fail) => {
     const got: any[] = []
     const ws = new WebSocket(url, { headers: { origin: new URL(url.replace('ws', 'http')).origin } })
+    let settling = false
     const finish = () => {
       clearTimeout(deadline)
       ws.close()
@@ -218,7 +220,11 @@ const listen = (url: string, enough: (got: any[]) => boolean, onOpen?: () => voi
     ws.on('message', (m) => {
       got.push(JSON.parse(String(m)))
       if (got.length === 1) onOpen?.()
-      if (enough(got)) finish()
+      if (!settling && enough(got)) {
+        settling = true
+        clearTimeout(deadline)
+        setTimeout(finish, 200)
+      }
     })
     ws.on('error', fail)
   })

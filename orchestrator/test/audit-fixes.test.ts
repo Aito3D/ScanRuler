@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Crash safety and concurrency: torn lines, job ownership, slots, unique names.
 import { test } from 'node:test'
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,8 @@ import { appendRequest, parseRequest, watchInbox } from '../src/inbox.ts'
 import { jobOwner, recoverJob, startedAt } from '../src/run.ts'
 import { Queue } from '../src/queue.ts'
 import { loadConfig, saveSettings } from '../src/config.ts'
+/** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
+const NO_LOCAL = '/nonexistent/eitri/config.local.json'
 import { startPilotServer } from '../src/pilot-server.ts'
 import { limiter } from '../src/mesh-worker.ts'
 import { CREDIT_EXHAUSTED } from '../src/agent.ts'
@@ -102,14 +105,14 @@ test('a job another live process runs is not recovered; a dead or reused pid is'
 test('a paused job that cannot start is failed, not left paused forever', async () => {
   const root = tmp('fail-paused')
   const { jobId } = ownedPausedJob(root)
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   await (q as unknown as { runOne(id: string, recover: boolean): Promise<void> }).runOne(jobId, true)
   assert.equal(jobState(readJournal(join(root, 'jobs', jobId, 'journal.jsonl'))).status, 'failed')
 })
 
 test('two scans of one name in the same second get two places', () => {
   const root = tmp('taken')
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   const a = q.takenPath('part.stl')
   const b = q.takenPath('part.stl')
   assert.notEqual(a, b)
@@ -119,8 +122,9 @@ test('two scans of one name in the same second get two places', () => {
 test('a stale serve.lock is taken over', async () => {
   const root = tmp('lock')
   mkdirSync(join(root, 'jobs'))
-  writeFileSync(join(root, 'jobs', 'serve.lock'), '999999')
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig() })
+  // A child spawned and reaped: its pid is surely dead (999999 may be alive on some systems).
+  writeFileSync(join(root, 'jobs', 'serve.lock'), String(spawnSync(process.execPath, ['-e', '']).pid))
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig(NO_LOCAL) })
   q.start()
   assert.equal(readFileSync(join(root, 'jobs', 'serve.lock'), 'utf8'), String(process.pid))
   await q.stop()
@@ -187,8 +191,23 @@ test('a control the job would ignore is answered 409, so the window takes it bac
 })
 
 test('settings saves never change the profile list the window validates against', () => {
-  const c = loadConfig()
+  const c = loadConfig(NO_LOCAL)
   const before = Object.keys(c.profiles)
   saveSettings(c, { profiles: { rogue: { tolerance: 9 } } }, join(tmp('settings'), 'config.local.json'))
   assert.deepEqual(Object.keys(c.profiles), before, 'profiles are config-file only: the list cli.ts hands the server at start stays current')
+})
+
+test('a start time reads the same whatever the locale and zone of the shell that asks', () => {
+  const was = { TZ: process.env.TZ, LC_ALL: process.env.LC_ALL }
+  try {
+    process.env.TZ = 'Asia/Tokyo'
+    process.env.LC_ALL = 'fr_FR.UTF-8'
+    const a = startedAt(process.pid)
+    process.env.TZ = 'America/New_York'
+    process.env.LC_ALL = 'C'
+    assert.equal(startedAt(process.pid), a)
+    assert.match(a ?? '', /^[A-Z][a-z]{2} [A-Z][a-z]{2} /, `C locale day and month: ${a}`)
+  } finally {
+    for (const [k, v] of Object.entries(was)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+  }
 })

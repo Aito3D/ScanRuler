@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Criteria, Failed, Metrics } from '../../shared/src/journal.ts'
-import { evaluate, excusePlaces, quantileAbs, type Excuses } from './core/criteria.ts'
+import { DEVIATION_REACH, evaluate, excusePlaces, quantileAbs, type Excuses } from './core/criteria.ts'
 import { made } from './mesh-worker.ts'
 import { exportModelMesh, reviewModel, scanPoseOf, type ModelReview, type Upstream } from './upstream-adapter/index.ts'
 
@@ -35,11 +35,21 @@ export async function validate(up: Upstream, o: { jobDir: string; scanPath: stri
     mkdirSync(dir, { recursive: true })
     const model = await exportModelMesh(up, join(dir, 'model.stl'))
     if (model) {
-      const scanMeshPath = await made(join(o.jobDir, 'scan-mesh.bin'), { kind: 'scan', scanPath: o.scanPath })
-      const dev = await made(join(dir, 'deviation.bin'), { kind: 'deviation', scanMeshPath, modelPath: model, pose: await scanPoseOf(up) })
-      const b = readFileSync(dev)
-      metrics.p99 = quantileAbs(new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4), 0.99)
+      try {
+        const scanMeshPath = await made(join(o.jobDir, 'scan-mesh.bin'), { kind: 'scan', scanPath: o.scanPath })
+        const dev = await made(join(dir, 'deviation.bin'), { kind: 'deviation', scanMeshPath, modelPath: model, pose: await scanPoseOf(up) })
+        const b = readFileSync(dev)
+        metrics.p99 = quantileAbs(new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4), 0.99)
+      } catch {
+        // A scan or a model Eitri cannot measure: the deviation stays unread, so its criterion fails (needs review), not the job.
+      }
     }
   }
-  return { metrics, review, ...evaluate(metrics, o.criteria) }
+  const verdict = evaluate(metrics, o.criteria)
+  // JSON has no Infinity: a p99 beyond reach is journalled as the reach, the least it is (judged above as infinite).
+  if (metrics.p99 === Infinity) {
+    metrics.p99 = DEVIATION_REACH
+    for (const f of verdict.failed) if (f.criterion === 'deviation') f.value = DEVIATION_REACH
+  }
+  return { metrics, review, ...verdict }
 }

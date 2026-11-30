@@ -86,7 +86,7 @@ their outcome, automatic corrections, validations, budgets and usage.
 npm --prefix orchestrator run eitri -- serve
 ```
 
-watches `inbox/`: each scan dropped there (STL, PLY, OBJ, 3MF; taken once its
+watches `inbox/`: each scan dropped there (STL, PLY, OBJ; taken once its
 size has stopped changing) moves to `inbox/taken/` and becomes a job. Jobs run
 one at a time, in queue order; results go to `outbox/<jobId>/`. The pilot
 window stays up at <http://127.0.0.1:7420/>; its *Queue* tab lists every

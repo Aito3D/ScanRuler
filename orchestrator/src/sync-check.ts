@@ -5,10 +5,11 @@
 // what broke. --no-build skips the build, --offline the fetch, --agent claude
 // runs the regression set with the real agent (costs tokens).
 import { execFileSync, spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
+import { readFileSync, realpathSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { pathToFileURL } from 'node:url'
 import { binaryStl, syntheticFixtures } from './fixtures.ts'
 import { PIN_PATH, readPin } from './metrics.ts'
 import { regress, regressTable, saveRegress } from './regress.ts'
@@ -90,6 +91,8 @@ async function main() {
       for (const b of bad) broke.push(`contract: ${b.item}: ${b.detail ?? 'failed'}`)
     } catch (e) {
       broke.push(`contract: could not run: ${e instanceof Error ? e.message : e}`)
+    } finally {
+      rmSync(dirname(scan), { recursive: true, force: true })
     }
 
     step(`regression set (${values.agent} agent)`)
@@ -113,4 +116,5 @@ async function main() {
   console.log(s.held && s.held !== s.pinned ? `All green. Pin it: npm --prefix orchestrator run eitri -- sync-pin` : 'All green; the pin is current.')
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main()
+// As a URL from the real path: a symlinked or space-holding path never matches a hand-built file:// string.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main()

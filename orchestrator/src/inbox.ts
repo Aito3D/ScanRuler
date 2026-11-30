@@ -115,6 +115,13 @@ export function watchInbox(path: string, journal: Journal, state: JobState, ever
   }
   const apply = (req: InboxRequest) => {
     if (state.rids.has(req.rid)) return
+    applyNew(req)
+    // A request that changed nothing is journalled as ignored, so a recovery reading the inbox again skips it
+    // rather than applying it to a state it was never meant for (a resume, long after, to a job paused since).
+    // A resume waiting for a slot is not ignored: it is applied when the slot frees.
+    if (!state.rids.has(req.rid) && resumeWaiting !== req.rid) journal.append('request.ignored', { rid: req.rid, type: req.type })
+  }
+  const applyNew = (req: InboxRequest) => {
     switch (req.type) {
       case 'note':
         journal.append('note.created', { noteId: req.rid, text: req.text, priority: req.priority, anchor: req.anchor })

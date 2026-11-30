@@ -130,6 +130,9 @@ export interface EventMap {
   /** A resume asked while every parallel slot is taken: the job stays paused until one frees up. Its rid is not
    *  counted as applied (the resume itself is, when it happens), so a recovery still honours the request. */
   'job.resume_waiting': { rid?: string }
+  /** A request from the pilot window that changed nothing (a pause of a job not running, a second stop…): its rid
+   *  is counted as applied, so a recovery reading the inbox again does not apply it to a later state. */
+  'request.ignored': { rid: string; type: string }
   /** A clean halt asked for: by the controls, or by a note of priority stop. */
   /** accepted: the person found the model good as it stands; the run validates and exports it, without corrections, and ends approved. */
   'job.stop_requested': { rid?: string; noteId?: string; accepted?: boolean }

@@ -103,6 +103,9 @@ test('a killed job recovers from its journal and carries on from its checkpoint'
   assert.equal(adds.length, 1)
   const ids = events.filter((e) => e.type === 'tool.called').map((e) => e.data.id)
   assert.equal(new Set(ids).size, ids.length, 'call ids keep counting across the recovery')
+  const switched = events.findLast((e) => e.type === 'agent.switched')
+  assert.equal(switched?.type === 'agent.switched' && switched.data.auth, 'subscription', 'the recovered run bills what it runs on')
+  assert.ok(switched!.seq < recovered!.seq && switched!.seq > events.find((e) => e.type === 'job.started')!.seq)
 })
 
 test('the pilot window follows a running job, scrubs and maps deviation, and the job is unaffected', { skip, timeout: 300_000 }, async () => {
@@ -143,6 +146,8 @@ test('the pilot window follows a running job, scrubs and maps deviation, and the
     // many events as the finished journal, or the deadline, then compare.
     const seqs = readJournal(join(r.jobDir, 'journal.jsonl')).map((e) => e.seq)
     for (const until = Date.now() + 10_000; received.length < seqs.length && Date.now() < until; ) await new Promise((done) => setTimeout(done, 50))
+    // A moment more: a late duplicate would only show after the count was reached.
+    await new Promise((done) => setTimeout(done, 200))
     ws.close()
     assert.deepEqual(received, seqs, 'the window saw every event, in order, once')
   } finally {

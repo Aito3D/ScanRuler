@@ -72,7 +72,10 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
     }
     const hole = spread(1)
     const boss = spread(-1)
-    const best = hole.err <= boss.err ? hole : boss
+    // One strip lands on "an axis" either way: its box centre, inside the arc, says which side the axis is on.
+    const g0 = strips[0]
+    const inward = strips.length === 1 ? dot(sub(mul(add(g0.box.min, g0.box.max), 0.5), g0.point), g0.normal) : 0
+    const best = strips.length === 1 && inward !== 0 ? (inward > 0 ? hole : boss) : hole.err <= boss.err ? hole : boss
     const along = strips.flatMap((g) => corners(g.box).map((p) => dot(p, a)))
     cyls.push({
       id: '',
@@ -102,8 +105,10 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
     m.radius = (m.radius * m.area + c.radius * c.area) / w
     m.sigma = Math.max(m.sigma, c.sigma)
     m.area = w
-    m.from = Math.min(m.from, c.from)
-    m.to = Math.max(m.to, c.to)
+    // from/to are measured along each run's own axis: one pointing the other way reads them negated.
+    const [from, to] = dot(m.axis, c.axis) < 0 ? [-c.to, -c.from] : [c.from, c.to]
+    m.from = Math.min(m.from, from)
+    m.to = Math.max(m.to, to)
     m.regionIds.push(...c.regionIds)
   }
   cyls = merged
@@ -184,6 +189,7 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
   }
   const areaOf = (ids: string[]) => ids.reduce((s, id) => s + (kept.find((p) => p.id === id)?.area ?? 0), 0)
   extrusions.sort((a, b) => areaOf(b.planes) - areaOf(a.planes))
+  symmetries.sort((a, b) => areaOf(b.planes) - areaOf(a.planes))
 
   // 7. Repeats: holes or bosses of one size on parallel axes.
   const patterns: FeatureGraph['patterns'] = []
@@ -211,7 +217,8 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
     cylinders: cyls.map(({ regionIds: _ids, ...c }) => ({ ...c, radius: r4(c.radius), axis: rv(c.axis), point: rv(c.point), from: r4(c.from), to: r4(c.to), sigma: r4(c.sigma), area: Math.round(c.area * 10) / 10 })),
     axes: axes.map((a) => ({ ...a, dir: rv(a.dir), point: rv(a.point), radii: a.radii.map(r4) })),
     extrusions: extrusions.slice(0, 10).map((e) => ({ ...e, dir: rv(e.dir), depth: r4(e.depth) })),
-    symmetries: symmetries.map((s) => ({ ...s, normal: rv(s.normal), offset: r4(s.offset) })),
+    // Capped like the extrusions: 40 planes make up to 780 pairs, and the graph goes on the agent's command line.
+    symmetries: symmetries.slice(0, 10).map((s) => ({ ...s, normal: rv(s.normal), offset: r4(s.offset) })),
     patterns,
     // Said outright: a planner read rounded edges into the margin once.
     notes: [...r.notes, 'Plane boxes stop about 1 mm short of every edge (a margin of the segmentation, not a round or a chamfer): a round shows up as a cylinder or not at all.'],

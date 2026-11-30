@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import { evaluate, quantileAbs } from '../src/core/criteria.ts'
 import { parsePlan, planFromGraph } from '../src/core/plan.ts'
 import { checkConfig, loadConfig, profileOf } from '../src/config.ts'
+/** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
+const NO_LOCAL = '/nonexistent/eitri/config.local.json'
 import { fitsBetter } from '../src/correct.ts'
 import { reportData, reportMarkdown } from '../src/report.ts'
 import type { JournalEvent } from '../src/journal.ts'
@@ -24,12 +26,17 @@ test('a deep place fails the exit even when the shares pass: a hole not cut', ()
   assert.equal(evaluate({ ...ok, worstPlace: 0.2 }, c).met, true)
 })
 
-test('the 99th percentile ignores what was not read and a few stray points', () => {
+test('the 99th percentile shrugs off a few stray points, but counts points beyond reach as far', () => {
   const d = new Float32Array(1000).fill(0.01)
   d[0] = 5
   d[1] = NaN
   assert.equal(quantileAbs(d, 0.99), 0.009999999776482582)
-  assert.equal(quantileAbs(new Float32Array([NaN]), 0.99), undefined)
+  // 2 % of the scan with no model within reach (an unmodelled boss): the p99 lies among them.
+  d.fill(NaN, 0, 20)
+  assert.equal(quantileAbs(d, 0.99), Infinity)
+  assert.equal(evaluate({ bodies: 1, withinPct: 95, p99: Infinity, volumeErrorPct: 1 }, c).met, false)
+  assert.equal(quantileAbs(new Float32Array([NaN]), 0.99), Infinity)
+  assert.equal(quantileAbs(new Float32Array([]), 0.99), undefined)
 })
 
 test('a correction is kept only when the model clearly fits better', () => {
@@ -49,7 +56,7 @@ test('plans: the JSON in an answer is read and checked, anything else refused', 
 })
 
 test('config: the shipped one loads; mistakes are refused with where they are', () => {
-  const cfg = loadConfig()
+  const cfg = loadConfig(NO_LOCAL)
   assert.ok(cfg.profiles[cfg.defaultProfile])
   assert.equal(profileOf(cfg, 'nope').name, cfg.defaultProfile)
   assert.throws(() => checkConfig({ ...cfg, defaultProfile: 'nope' }), /defaultProfile/)
@@ -72,7 +79,7 @@ test('the report says what was measured, inferred and rounded, and what failed',
     ev('usage.recorded', { usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100 }, model: 'm', turn: 1 }),
     ev('job.finished', { status: 'needs_review', step: '/o/plate.step', project: '/o/plate.scanruler', durationMs: 60000, reason: 'criteria not met: within' }),
   ]
-  const md = reportMarkdown(reportData(events, loadConfig()), events)
+  const md = reportMarkdown(reportData(events, loadConfig(NO_LOCAL)), events)
   assert.match(md, /À vérifier/)
   assert.match(md, /\| Part du scan dans ±0.1 mm \| ≥ 90 % \| 85.4 % \| ✗ \|/)
   assert.match(md, /\| Écart au 99e centile \| ≤ 0.3 mm \| 0.120 mm \| ✓ \|/)

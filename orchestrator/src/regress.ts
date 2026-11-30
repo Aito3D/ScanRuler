@@ -5,7 +5,7 @@
 // export, report); with Claude it checks the modelling. Runs in a temporary
 // root so the regression jobs stay out of jobs/; the summary goes to
 // outbox/regress/<time>.json.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import type { JournalEvent } from '../../shared/src/journal.ts'
@@ -63,23 +63,28 @@ export async function regress(o: { agent: 'mock' | 'claude'; only?: string; conf
   for (const f of fixtureSet().filter((x) => !o.only || x.name.includes(o.only))) {
     const root = mkdtempSync(join(tmpdir(), 'eitri-regress-'))
     o.log?.(`${f.name}: running (${o.agent})`)
-    const r = await runJob(f.path, { agent: o.agent, auth: config.auth.mode, root, config, profile: f.expect.profile, agentEnv: o.agent === 'mock' ? f.expect.mockEnv : undefined })
-    const events = readJournal(join(r.jobDir, 'journal.jsonl'))
-    const graph = (events.find((e) => e.type === 'analysis.created') as JournalEvent<'analysis.created'> | undefined)?.data.graph
-    const metrics = readMetrics(root).at(-1) ?? null
-    const checks: RegressResult['checks'] = []
-    const check = (what: string, got: unknown, want: unknown, ok = got === want) => checks.push({ what, ok, got, want })
-    const wantStatus = o.agent === 'mock' ? f.expect.mockStatus : f.expect.status
-    check('not failed', r.status, '≠ failed', r.status !== 'failed')
-    if (wantStatus) check('status', r.status, wantStatus)
-    if (f.expect.planes !== undefined) check('planes in the graph', graph?.planes.length, f.expect.planes)
-    if (f.expect.cylinders !== undefined) check('cylinders in the graph', graph?.cylinders.length, f.expect.cylinders)
-    if (f.expect.holes !== undefined) check('holes in the graph', graph?.cylinders.filter((c) => c.kind === 'hole').length, f.expect.holes)
-    if (f.expect.minWithinPct !== undefined && wantStatus === 'done') check('share within tolerance', metrics?.withinPct, `≥ ${f.expect.minWithinPct}`, (metrics?.withinPct ?? 0) >= f.expect.minWithinPct)
-    if (r.status !== 'failed') check('report written', existsSync(join(r.outDir, 'report.md')), true)
-    const ok = checks.every((c) => c.ok)
-    o.log?.(`${f.name}: ${ok ? 'ok' : 'FAILED'} (${r.status})`)
-    results.push({ fixture: f.name, ok, checks, metrics })
+    try {
+      const r = await runJob(f.path, { agent: o.agent, auth: config.auth.mode, root, config, profile: f.expect.profile, agentEnv: o.agent === 'mock' ? f.expect.mockEnv : undefined })
+      const events = readJournal(join(r.jobDir, 'journal.jsonl'))
+      const graph = (events.find((e) => e.type === 'analysis.created') as JournalEvent<'analysis.created'> | undefined)?.data.graph
+      const metrics = readMetrics(root).at(-1) ?? null
+      const checks: RegressResult['checks'] = []
+      const check = (what: string, got: unknown, want: unknown, ok = got === want) => checks.push({ what, ok, got, want })
+      const wantStatus = o.agent === 'mock' ? f.expect.mockStatus : f.expect.status
+      check('not failed', r.status, '≠ failed', r.status !== 'failed')
+      if (wantStatus) check('status', r.status, wantStatus)
+      if (f.expect.planes !== undefined) check('planes in the graph', graph?.planes.length, f.expect.planes)
+      if (f.expect.cylinders !== undefined) check('cylinders in the graph', graph?.cylinders.length, f.expect.cylinders)
+      if (f.expect.holes !== undefined) check('holes in the graph', graph?.cylinders.filter((c) => c.kind === 'hole').length, f.expect.holes)
+      if (f.expect.minWithinPct !== undefined && wantStatus === 'done') check('share within tolerance', metrics?.withinPct, `≥ ${f.expect.minWithinPct}`, (metrics?.withinPct ?? 0) >= f.expect.minWithinPct)
+      if (r.status !== 'failed') check('report written', existsSync(join(r.outDir, 'report.md')), true)
+      const ok = checks.every((c) => c.ok)
+      o.log?.(`${f.name}: ${ok ? 'ok' : 'FAILED'} (${r.status})`)
+      results.push({ fixture: f.name, ok, checks, metrics })
+    } finally {
+      // Each run's scan copy, snapshots and projects: tens of MB a fixture, read above.
+      rmSync(root, { recursive: true, force: true })
+    }
   }
   return results
 }

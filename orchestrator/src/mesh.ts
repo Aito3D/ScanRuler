@@ -10,6 +10,7 @@ import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { MeshBVH } from 'three-mesh-bvh'
+import { DEVIATION_REACH } from './core/criteria.ts'
 
 export interface IndexedMesh {
   positions: Float32Array
@@ -76,7 +77,7 @@ export function decodeMesh(b: Buffer): IndexedMesh {
  *  `pose`, the alignment the app applied, so both are in the model's frame.
  *  The sign is taken from the nearest face's normal: shortcut: near sharp
  *  edges a vertex can read the wrong side; use a pseudo-normal if that shows. */
-export function signedDeviation(scan: Float32Array, pose: Pose | null, modelStl: Buffer, reach = 5): Float32Array {
+export function signedDeviation(scan: Float32Array, pose: Pose | null, modelStl: Buffer, reach = DEVIATION_REACH): Float32Array {
   const model = new STLLoader().parse(arrayBufferOf(modelStl))
   const geometry = mergeVertices(new BufferGeometry().setAttribute('position', model.getAttribute('position')))
   const bvh = new MeshBVH(geometry)

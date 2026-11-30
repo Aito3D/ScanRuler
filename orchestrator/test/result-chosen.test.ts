@@ -13,6 +13,8 @@ import { appendRequest, parseRequest, watchInbox } from '../src/inbox.ts'
 import { Journal, applyEvent, emptyJobState, jobState } from '../src/journal.ts'
 import { Queue } from '../src/queue.ts'
 import { loadConfig } from '../src/config.ts'
+/** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
+const NO_LOCAL = '/nonexistent/eitri/config.local.json'
 import { startPilotServer, type QueueControl } from '../src/pilot-server.ts'
 
 test('a choose request needs a whole, non-negative snapshot number', () => {
@@ -31,7 +33,7 @@ test('a choose or approve line in a job inbox is never journaled: only the queue
   appendRequest(join(dir, 'inbox.jsonl'), parseRequest({ type: 'choose', n: 1 }))
   appendRequest(join(dir, 'inbox.jsonl'), parseRequest({ type: 'approve' }))
   watchInbox(join(dir, 'inbox.jsonl'), journal, live)()
-  assert.deepEqual(journal.events().map((e) => e.type), ['job.created'])
+  assert.deepEqual(journal.events().map((e) => e.type), ['job.created', 'request.ignored', 'request.ignored'], 'only marked as ignored')
 })
 
 test('job state: a chosen snapshot is the result until a later run finishes', () => {
@@ -60,7 +62,7 @@ test('each empty job state is its own', () => {
 
 test('the queue will not choose for a job that has not run', () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-choose-'))
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig() })
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   writeFileSync(join(root, 'part.stl'), 'solid')
   const id = q.add(join(root, 'part.stl'), 'part.stl')
   assert.throws(() => q.choose(id, 1), /has not run/)

@@ -36,8 +36,9 @@ test('the fixture set: the synthetic parts with their expectations, then the sca
 
 test('the fixture set without expectations.json expects every own scan done', () => {
   const dir = mkdtempSync(join(tmpdir(), 'eitri-regress-'))
-  writeFileSync(join(dir, 'a.3mf'), 'x')
-  assert.deepEqual(fixtureSet(dir).slice(3), [{ name: 'a', path: join(dir, 'a.3mf'), expect: { status: 'done' } }])
+  writeFileSync(join(dir, 'a.obj'), 'x')
+  writeFileSync(join(dir, 'b.3mf'), 'x')
+  assert.deepEqual(fixtureSet(dir).slice(3), [{ name: 'a', path: join(dir, 'a.obj'), expect: { status: 'done' } }], 'no 3MF: Eitri cannot measure it')
 })
 
 const metrics = (o: Partial<RunMetrics> = {}): RunMetrics => ({

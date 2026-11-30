@@ -2,9 +2,13 @@
 // The exit criteria: whether a model is good enough to be `done`.
 import type { Criteria, Failed, Metrics } from '../../../shared/src/journal.ts'
 
-/** |d| at quantile q (0..1) over the readings that are numbers. */
+/** How far from a scan vertex the model is looked for, mm (mesh.ts): further reads NaN. */
+export const DEVIATION_REACH = 5
+
+/** |d| at quantile q (0..1). A NaN reading (the model beyond reach of that scan point) counts as infinitely far:
+ *  dropping it would let an unmodelled boss read as a small deviation. */
 export function quantileAbs(d: Float32Array, q: number): number | undefined {
-  const a = Array.from(d, Math.abs).filter(Number.isFinite).sort((x, y) => x - y)
+  const a = Array.from(d, (v) => (Number.isNaN(v) ? Infinity : Math.abs(v))).sort((x, y) => x - y)
   return a.length ? a[Math.min(a.length - 1, Math.floor(q * a.length))] : undefined
 }
 
@@ -34,6 +38,8 @@ export interface Excuses {
 const DELIBERATE_SLACK = 2
 
 const boxGap = (p: V3, b: { min: V3; max: V3 }) => Math.hypot(...[0, 1, 2].map((i) => Math.max(b.min[i] - p[i], 0, p[i] - b.max[i])))
+/** How far the box's furthest corner lies from p: within a region's radius, the whole place lies in the region. */
+const boxReach = (p: V3, b: { min: V3; max: V3 }) => Math.hypot(...[0, 1, 2].map((i) => Math.max(Math.abs(b.min[i] - p[i]), Math.abs(b.max[i] - p[i]))))
 
 /** Splits the review's places into those held against the model and those it differs on by the
  *  person's word (a note there) or by restoring what the scan lacks (an excess place the agent kept
@@ -44,7 +50,8 @@ export function excusePlaces(places: ReviewPlace[], e: Excuses): { held: ReviewP
   for (const p of places) {
     const box = p.box ?? (p.at ? { min: p.at, max: p.at } : null)
     const why =
-      (box && e.regions.find((r) => boxGap(r.point, box) <= r.radius)?.why) ||
+      // A note excuses what lies inside its region, not a large place that merely reaches into it.
+      (box && e.regions.find((r) => boxReach(r.point, box) <= r.radius)?.why) ||
       (p.maker && e.features.find((f) => f.feature === p.maker)?.why) ||
       (box && p.kind === 'excess' && e.deliberate.find((d) => boxGap(d.at, box) <= DELIBERATE_SLACK)?.why)
     if (why) excused.push({ ...p, why })

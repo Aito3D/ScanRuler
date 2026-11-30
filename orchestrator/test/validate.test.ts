@@ -120,3 +120,36 @@ test('a mesh run that fails rejects, leaves no file, and can be asked again', as
   writeFileSync(join(dir, 'missing.stl'), binaryStl(block(10, 10, 10, 5)))
   assert.equal(await made(out, { kind: 'scan', scanPath: join(dir, 'missing.stl') }), out)
 })
+
+test('an unmodelled 20 mm boss fails the deviation, read as the reach, not as the small p99 of the rest', async () => {
+  const jobDir = mkdtempSync(join(tmpdir(), 'eitri-validate-'))
+  const scanPath = join(jobDir, 'scan.stl')
+  // The scan stands 20 mm taller than the model: its top is far beyond the 5 mm reach.
+  writeFileSync(scanPath, binaryStl(block(40, 20, 32, 4)))
+  const { up } = fakeUp({
+    reverse_build: () => ({ bodies: [{}] }),
+    reverse_body_review: () => ({ score: { withinT: 100, rms: 0, p95: 0 }, volume: { excess: { share: 0, volume: 0 }, missing: { share: 0, volume: 0 } }, places: [] }),
+    reverse_export_stl: ({ path }) => (writeFileSync(path, binaryStl(block(40, 20, 12, 4))), { file: { path } }),
+    session_state: () => ({ scan: {} }),
+  })
+  const v = await validate(up, { jobDir, scanPath, criteria: { ...criteria, maxDeviation: 6 }, label: 'boss' })
+  assert.equal(v.met, false, 'even with a limit above the reach')
+  assert.equal(v.metrics.p99, 5)
+  assert.deepEqual(v.failed, [{ criterion: 'deviation', value: 5, limit: 6 }])
+  assert.equal(JSON.parse(JSON.stringify(v.metrics)).p99, 5, 'journalled as a number')
+})
+
+test('a scan Eitri cannot measure leaves the deviation unread: the criterion fails, validate does not throw', async () => {
+  const jobDir = mkdtempSync(join(tmpdir(), 'eitri-validate-'))
+  const scanPath = join(jobDir, 'scan.3mf')
+  writeFileSync(scanPath, 'not a mesh Eitri reads')
+  const { up } = fakeUp({
+    reverse_build: () => ({ bodies: [{}] }),
+    reverse_body_review: () => ({ score: { withinT: 100, rms: 0, p95: 0 }, volume: { excess: { share: 0, volume: 0 }, missing: { share: 0, volume: 0 } }, places: [] }),
+    reverse_export_stl: ({ path }) => (writeFileSync(path, binaryStl(block(40, 20, 12, 4))), { file: { path } }),
+    session_state: () => ({ scan: {} }),
+  })
+  const v = await validate(up, { jobDir, scanPath, criteria, label: 'x' })
+  assert.equal(v.metrics.p99, undefined)
+  assert.deepEqual(v.failed, [{ criterion: 'deviation', value: null, limit: 0.3 }])
+})

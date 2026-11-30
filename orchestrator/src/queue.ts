@@ -14,7 +14,8 @@ import { createJob, jobOwner, recoverJob, startQueuedJob, type RunOptions } from
 import type { Config } from './config.ts'
 import { readBilling } from './billing.ts'
 
-export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj', '.3mf']
+/** Scans Eitri can measure (mesh.ts reads them for the deviation): no 3MF, which needs a DOM parser in Node. */
+export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj']
 /** A file in the inbox is taken once its size has held still this long: a scan still being copied is left alone. */
 const SETTLE_MS = 2000
 
@@ -107,6 +108,19 @@ export class Queue {
     return [...this.running.keys()].filter((id) => this.stateOf(id).status !== 'paused').length
   }
 
+  /** Whether a new job may start. A paused run whose resume waits for a slot counts as holding one: the next
+   *  slot that frees goes to it, not to a queued job that would starve it (it resumes when busy < max). */
+  private slotFree(): boolean {
+    const max = this.o.config.queue.maxParallel
+    // running.size first: the journals are only read when every slot looks taken.
+    if (this.running.size < max) return true
+    const claimed = [...this.running.keys()].filter((id) => {
+      const s = this.stateOf(id)
+      return s.status !== 'paused' || s.resumeWaiting
+    }).length
+    return claimed < max
+  }
+
   private file(): { order: string[]; paused: string | null; held: string[] } {
     try {
       const f = JSON.parse(readFileSync(this.orderPath, 'utf8')) as { order?: string[]; paused?: string | null; held?: string[] }
@@ -122,7 +136,9 @@ export class Queue {
 
   private save(order: string[], paused = this.paused) {
     mkdirSync(join(this.o.root, 'jobs'), { recursive: true })
-    writeFileSync(this.orderPath, JSON.stringify({ order, paused, held: [...this.held] }, null, 1))
+    // Whole or not at all: a crash mid-write would lose the order and the holds.
+    writeFileSync(`${this.orderPath}.tmp`, JSON.stringify({ order, paused, held: [...this.held] }, null, 1))
+    renameSync(`${this.orderPath}.tmp`, this.orderPath)
   }
 
   /** A queued job waits, keeping its place, until released. */
@@ -307,8 +323,22 @@ export class Queue {
     this.lock(false)
   }
 
+  /** What a crash left in inbox/taken/ that no job took: names reserved empty, uploads cut short (.part). */
+  private sweepTaken() {
+    const taken = join(this.inboxDir, 'taken')
+    if (!existsSync(taken)) return
+    const named = new Set(readJobs(this.o.root).map((j) => j.state.scan && resolve(j.state.scan)))
+    for (const name of readdirSync(taken)) {
+      const path = join(taken, name)
+      const st = statSync(path, { throwIfNoEntry: false })
+      if (st?.isFile() && (st.size === 0 || name.endsWith('.part')) && !named.has(resolve(path))) rmSync(path, { force: true })
+    }
+  }
+
   start() {
     this.lock()
+    // After the lock: no other serve is taking a scan into the folder now.
+    this.sweepTaken()
     mkdirSync(this.inboxDir, { recursive: true })
     this.watcher = setInterval(() => {
       try {
@@ -336,9 +366,8 @@ export class Queue {
       .filter((j) => (j.state.status === 'running' || j.state.status === 'paused') && !jobOwner(join(this.o.root, 'jobs', j.jobId)))
       .map((j) => j.jobId)
     while (!this.stopped) {
-      // Read each time: the settings page changes it while the queue runs.
-      // running.size first: the journals are only read when every slot looks taken.
-      const free = this.running.size < this.o.config.queue.maxParallel || this.busy < this.o.config.queue.maxParallel
+      // Read each time: the settings page changes maxParallel while the queue runs.
+      const free = this.slotFree()
       const recover = free ? crashed.shift() : undefined
       // A job just started is still queued in its journal until its run writes job.started: running keeps it from starting twice.
       const next = recover ?? (free && !this.paused ? this.order().find((id) => !this.running.has(id) && !this.held.has(id)) : undefined)

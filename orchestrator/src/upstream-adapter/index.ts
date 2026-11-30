@@ -6,7 +6,7 @@ import type { ReviewPlace } from '../core/criteria.ts'
 import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -204,33 +204,61 @@ const BATCH_TOOL = 'scanruler_batch'
 /** The running app's version; null when it does not say. */
 export const upstreamVersion = async (up: Upstream): Promise<string | null> => (await up.call('session_state').catch(() => null))?.app?.version ?? null
 
-/** Every tool a call runs: the tool, and for a batch each tool inside it. */
-export const toolsInCall = (tool: string, args: Record<string, unknown>): string[] => [tool, ...(tool === BATCH_TOOL ? batchedTools(args) : [])]
-
 /** The upstream tools the agent is offered. */
 export const agentTools = (all: UpstreamTool[]) => all.filter((t) => AGENT_NAMESPACES.has(t.name.split('_')[0]) && !AGENT_BLOCKED.has(t.name))
 export const agentMayCall = (tool: string) => AGENT_NAMESPACES.has(tool.split('_')[0]) && !AGENT_BLOCKED.has(tool)
 
 /** Whether a call may have changed the model, so a snapshot follows it. A
  *  batch counts when any of its calls would. Blocked tools inside a batch are
- *  refused by the caller (batchedTools). */
+ *  refused by the caller (refusedInCall). */
 export function changesModel(tool: string, args: Record<string, unknown>, byName: Map<string, UpstreamTool>): boolean {
   if (tool === BATCH_TOOL) return batchedTools(args).some((t) => changesModel(t, {}, byName))
   if (SERVER_READS.has(tool)) return false
   return byName.get(tool)?.annotations?.readOnlyHint !== true
 }
 
-/** The tools a scanruler_batch call runs; its calls may arrive as a JSON string. */
+const plainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+
+/** A scanruler_batch call's calls when Eitri can read every one, else null. Upstream also takes calls as JSON
+ *  strings and from a file; Eitri could not see the tools inside those, so they are refused (fail closed). */
+function readableCalls(args: Record<string, unknown>): { tool: string; arguments?: Record<string, unknown>; to?: unknown }[] | null {
+  if (args.file !== undefined || !Array.isArray(args.calls)) return null
+  const ok = args.calls.every((c) => plainObject(c) && typeof c.tool === 'string' && (c.arguments === undefined || plainObject(c.arguments)))
+  return ok ? (args.calls as { tool: string; arguments?: Record<string, unknown>; to?: unknown }[]) : null
+}
+
+/** The tools a scanruler_batch call runs, as far as Eitri can read them. */
 export function batchedTools(args: Record<string, unknown>): string[] {
-  let calls = args.calls
-  if (typeof calls === 'string') {
-    try {
-      calls = JSON.parse(calls)
-    } catch {
-      return []
-    }
+  return (readableCalls(args) ?? []).map((c) => c.tool)
+}
+
+/** Arguments upstream writes or reads a file at (a call's path, a session kept with saveTo, a batch's file). */
+const PATH_ARGS = ['path', 'saveTo', 'file']
+
+/** Whether a path the agent named lies in the job's folder. Relative paths are refused: upstream takes them
+ *  from the folder the scan was opened from, not the job's. */
+const insideJob = (p: unknown, jobDir: string) => {
+  if (typeof p !== 'string' || !isAbsolute(p)) return false
+  const rel = relative(resolve(jobDir), resolve(p))
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+/** What in an agent's call Eitri refuses, as lines for the agent; empty when the call may run. Blocked tools,
+ *  batches Eitri cannot read, and files named outside the job's folder (top level and inside each batched call:
+ *  its arguments, and `to`, where a batched call's answer is written). */
+export function refusedInCall(tool: string, args: Record<string, unknown>, jobDir: string): string[] {
+  const out: string[] = []
+  if (!agentMayCall(tool)) out.push(tool)
+  const where = `an absolute path inside ${jobDir}`
+  for (const k of PATH_ARGS) if (args[k] !== undefined && !insideJob(args[k], jobDir)) out.push(`${tool} ${k} ${JSON.stringify(args[k])} (only ${where})`)
+  if (tool !== BATCH_TOOL) return out
+  const calls = readableCalls(args)
+  if (!calls) return [...out, `${tool} unless calls is a list of { tool, arguments } objects (no JSON string, no file)`]
+  for (const c of calls) {
+    out.push(...refusedInCall(c.tool, c.arguments ?? {}, jobDir))
+    if (c.to !== undefined && !insideJob(c.to, jobDir)) out.push(`${c.tool} to ${JSON.stringify(c.to)} (only ${where})`)
   }
-  return Array.isArray(calls) ? calls.map((c) => String((c as { tool?: unknown })?.tool ?? '')) : []
+  return out
 }
 
 export interface ScanInfo {

@@ -129,8 +129,31 @@ test('a job stopping cannot be paused or resumed', () => {
   const j = startedJob()
   j.ask({ type: 'stop' }, { type: 'pause' }, { type: 'resume' })
   watchInbox(j.inbox, j.journal, j.live)()
-  assert.deepEqual(j.types(), ['job.stop_requested'])
+  assert.deepEqual(j.types(), ['job.stop_requested', 'request.ignored', 'request.ignored'])
   assert.equal(j.live.status, 'running')
+})
+
+test('a request ignored is not applied by a recovered process reading the inbox again', () => {
+  const j = startedJob()
+  // A resume while running does nothing; the pause after it does.
+  j.ask({ type: 'resume' }, { type: 'pause' })
+  watchInbox(j.inbox, j.journal, j.live)()
+  assert.deepEqual(j.types(), ['request.ignored', 'job.paused'])
+  j.journal.append('job.recovered', { fromSnapshot: null, project: null })
+  const again = jobState(j.journal.events())
+  j.journal.onEvent((e) => applyEvent(again, e))
+  watchInbox(j.inbox, j.journal, again)()
+  assert.equal(again.status, 'paused', 'the old resume is not replayed onto the pause')
+  assert.deepEqual(j.types(), ['request.ignored', 'job.paused', 'job.recovered'])
+})
+
+test('a job that ends forgets a resume waiting for a slot', () => {
+  const j = startedJob()
+  j.ask({ type: 'pause' }, { type: 'resume' })
+  watchInbox(j.inbox, j.journal, j.live, 10_000, () => false)()
+  assert.ok(j.live.resumeWaiting)
+  j.journal.append('job.failed', { error: 'x', durationMs: 0 })
+  assert.equal(j.live.resumeWaiting, false)
 })
 
 test('a resume with no free slot says it waits, once, then resumes when a slot frees up', () => {

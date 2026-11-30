@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentMayCall, agentTools, batchedTools, briefText, changesModel, majorPlaces, plannerInput, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentMayCall, agentTools, batchedTools, briefText, changesModel, majorPlaces, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -33,10 +33,18 @@ test('a snapshot follows calls that may change the model', () => {
   assert.ok(!changesModel('scanruler_batch', { calls: JSON.stringify([{ tool: 'reverse_feature_list' }]) }, byName))
 })
 
-test('batched tool names are read from a list or a JSON string', () => {
-  assert.deepEqual(batchedTools({ calls: '[{"tool":"scan_open"}]' }), ['scan_open'])
-  assert.deepEqual(batchedTools({ calls: 'not json' }), [])
-  assert.deepEqual(batchedTools({}), [])
+test('batched tool names are read from a plain list only; a JSON string or a file is refused', () => {
+  const job = '/jobs/j1'
+  assert.deepEqual(batchedTools({ calls: [{ tool: 'scan_open' }] }), ['scan_open'])
+  assert.deepEqual(batchedTools({ calls: '[{"tool":"scan_open"}]' }), [])
+  assert.deepEqual(refusedInCall('scanruler_batch', { calls: [{ tool: 'reverse_feature_add', arguments: {} }] }, job), [])
+  assert.deepEqual(refusedInCall('scanruler_batch', { calls: [{ tool: 'scan_open' }, { tool: 'scanruler_batch', arguments: { calls: [{ tool: 'session_reset' }] } }] }, job), ['scan_open', 'session_reset'])
+  for (const args of [{ calls: '{"calls":[{"tool":"scan_open"}]}' }, { calls: '[]' }, { file: '/jobs/j1/calls.json' }, { calls: [], file: '/jobs/j1/calls.json' }, { calls: [{ arguments: {} }] }, { calls: [null] }, {}])
+    assert.equal(refusedInCall('scanruler_batch', args, job).length, 1, JSON.stringify(args))
+  assert.deepEqual(refusedInCall('reverse_feature_list', { path: '/jobs/j1/a/b.json' }, job), [])
+  assert.equal(refusedInCall('reverse_feature_list', { path: '/jobs/j1' }, job).length, 1, 'the folder itself is no file')
+  assert.equal(refusedInCall('reverse_feature_list', { path: '/jobs/j10/x' }, job).length, 1, 'a sibling sharing the prefix')
+  assert.equal(refusedInCall('reverse_feature_list', { path: 42 }, job).length, 1)
 })
 
 test('the contract names what moved: a parameter gone, a blocked tool renamed', async () => {

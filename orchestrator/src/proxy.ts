@@ -12,7 +12,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Journal, JobState, NoteState } from './journal.ts'
 import type { Stage, Support } from '../../shared/src/journal.ts'
-import { agentMayCall, agentTools, BODY_REVIEW_TOOL, captureSnapshot, FEATURE_LIST_TOOL, toolsInCall, changesModel, locateScanPoint, modelFeatureNames, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
+import { agentTools, BODY_REVIEW_TOOL, captureSnapshot, FEATURE_LIST_TOOL, refusedInCall, changesModel, locateScanPoint, modelFeatureNames, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
 
 export const PROXY_SERVER_NAME = 'eitri'
 /** Claude Code names an MCP server's tools mcp__<server>__<tool>; this allows them all. */
@@ -96,6 +96,9 @@ export interface Proxy {
   url: string
   /** The agent's --mcp-config. */
   mcpConfig(): { mcpServers: Record<string, unknown> }
+  /** A new agent session begins (not a switch that carries a conversation on): it gets every open note with its
+   *  first call, and its hand-over is checked again. */
+  newSession(): void
   close(): Promise<void>
 }
 
@@ -221,8 +224,9 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         const features = Array.isArray(args.features) ? args.features.filter((f: any) => f && SUPPORT.includes(f.support)) : []
         // The report labels each feature by name: once, a hand-over that misses or misnames them is sent back.
         if (!finishChecked) {
-          finishChecked = true
           const names = await modelFeatureNames(up)
+          // Checked once the names are read: a list that failed (none read) is asked again at the next hand-over.
+          finishChecked = names.length > 0
           const labelled = new Set(features.map((f: any) => String(f.name)))
           const missing = names.filter((n) => !labelled.has(n))
           const unknown = [...labelled].filter((n) => !names.includes(n))
@@ -289,9 +293,9 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
       journal.append('tool.called', { id, tool, args, by: 'agent' })
       let result: RawResult
       const isOwn = OWN_TOOLS.some((t) => t.name === tool)
-      const refused = isOwn ? [] : toolsInCall(tool, args).filter((t) => !agentMayCall(t))
+      const refused = isOwn ? [] : refusedInCall(tool, args, o.jobDir)
       try {
-        if (refused.length) result = text(`Not available in Eitri: ${refused.join(', ')}. Eitri opens the scan and writes every file itself.`, true)
+        if (refused.length) result = text(`Not available in Eitri: ${refused.join('; ')}. Eitri opens the scan and writes every file itself; nothing was run.`, true)
         else result = isOwn ? await own(tool, args) : await up.raw(tool, args)
       } catch (e) {
         result = text(`Eitri could not run ${tool}: ${e instanceof Error ? e.message : String(e)}`, true)
@@ -350,6 +354,10 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   const url = `http://127.0.0.1:${port}/mcp`
   return {
     url,
+    newSession: () => {
+      first = true
+      finishChecked = false
+    },
     mcpConfig: () => ({ mcpServers: { [PROXY_SERVER_NAME]: { type: 'http', url, headers: { Authorization: `Bearer ${token}` } } } }),
     close: async () => {
       await queue
