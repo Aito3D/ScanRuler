@@ -1306,10 +1306,8 @@ uniform vec3 uPatColor;`,
     const geometry = part.geometry as THREE.BufferGeometry
     // Built on the first pick, not with every view: most are never clicked.
     if (!geometry.boundsTree) geometry.computeBoundsTree()
-    const rect = this.host.canvas.getBoundingClientRect()
-    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1)
     this.host.partGroup.updateMatrixWorld(true)
-    this.raycaster.setFromCamera(ndc, this.host.camera())
+    this.aim(clientX, clientY)
     const hit = this.raycaster.intersectObject(part, false)[0]
     if (!hit) return null
     const p = this.host.partGroup.worldToLocal(hit.point.clone())

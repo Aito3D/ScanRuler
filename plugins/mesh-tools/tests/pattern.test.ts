@@ -134,7 +134,7 @@ describe('finding the repeat', () => {
 
     const volume = meshCentroid(g.positions, g.indices).volumeMm3
     const two = extend(g, x, 2)
-    expect(closedness(two.indices, two.positions.length / 3)).toEqual({ open: 0, bad: 0 })
+    expect(closedness(two.indices, two.positions.length / 3)).toEqual({ open: 0, bad: 0, misWound: 0 })
     expect(two.report.pieces).toBe(1)
     expect(meshCentroid(two.positions, two.indices).volumeMm3).toBeCloseTo(volume + 2 * BORE_UNIT, 0)
     expect(two.report.newExtent.max - two.report.newExtent.min).toBeCloseTo(104 + 48, 3)
@@ -143,7 +143,7 @@ describe('finding the repeat', () => {
     expect(two.rim.length).toBeGreaterThan(0)
 
     const one = extend(g, x, -1)
-    expect(closedness(one.indices, one.positions.length / 3)).toEqual({ open: 0, bad: 0 })
+    expect(closedness(one.indices, one.positions.length / 3)).toEqual({ open: 0, bad: 0, misWound: 0 })
     expect(meshCentroid(one.positions, one.indices).volumeMm3).toBeCloseTo(volume - BORE_UNIT, 0)
     expect(one.report.newExtent.max - one.report.newExtent.min).toBeCloseTo(104 - 24, 3)
 
