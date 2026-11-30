@@ -217,10 +217,11 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 .legend { position: absolute; z-index: 3; right: 12px; bottom: 12px; width: 270px; padding: 8px 10px; display: grid; gap: 4px; font-variant-numeric: tabular-nums; font-size: 12px; }
 .legend-hist { width: 100%; height: 34px; display: block; }
 .legend-hist rect { fill: #9aa3ad; opacity: 0.75; }
+.legend-hist rect.thin { fill: #e0473a; opacity: 0.85; }
 .legend-hist .tol { stroke: #fff; stroke-width: 0.12; stroke-dasharray: 0.6 0.4; opacity: 0.7; }
 .legend-bar { height: 8px; border-radius: 3px; background: linear-gradient(90deg, #2f6fdb, #34b874, #e5523f); }
 .legend-bar.out-only { background: linear-gradient(90deg, #2f6fdb, #34b874 calc(50% - var(--tol)), #b3b8bd calc(50% - var(--tol)), #b3b8bd calc(50% + var(--tol)), #34b874 calc(50% + var(--tol)), #e5523f); }
-.legend-bar.thickness { background: linear-gradient(90deg, #e0473a 33.3%, #e8c13a 33.3%, #2f6fdb); }
+.legend-bar.thickness { background: linear-gradient(90deg, #e0473a var(--min, 33.3%), #e8c13a var(--min, 33.3%), #2f6fdb); }
 .legend-bar.change { background: linear-gradient(90deg, #34b874, #b3b8bd 50%, #e5523f); }
 .legend-ends { display: grid; grid-template-columns: auto 1fr auto; gap: 6px; align-items: baseline; }
 .legend-ends small { text-align: center; color: var(--muted); }

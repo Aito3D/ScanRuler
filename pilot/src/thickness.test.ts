@@ -51,10 +51,18 @@ test('an open sheet has no thickness', () => {
 })
 
 test('stats skip missing readings', () => {
-  assert.deepEqual(thicknessStats(new Float32Array([2, NaN, 0.5, 1]), 1), { thinnest: 0.5, under: 1, total: 3 })
+  const s = thicknessStats(new Float32Array([2, NaN, 0.5, 1, 9]), 1, 6)
+  assert.deepEqual([s.thinnest, s.under, s.total, s.top], [0.5, 1, 4, 3])
+  // Bins of 0.5 mm over 0 … 3 mm; 9 mm, past the bar, lands in the last.
+  assert.deepEqual(s.bins, [0, 1, 1, 0, 1, 1])
+  // A minimum set low: the scale follows the walls (95th percentile), not 3 × the minimum.
+  const walls = new Float32Array(100).map((_, i) => 2 + i / 20)
+  const low = thicknessStats(walls, 0.3, 10)
+  assert.ok(Math.abs(low.top - 6.7) < 1e-5, String(low.top))
+  assert.ok(low.bins.filter((b) => b > 0).length >= 6, `spread: ${low.bins}`)
   // One stray reading in 200 does not set the thinnest wall.
   const many = new Float32Array(200).fill(3)
   many[7] = 0.001
   assert.equal(thicknessStats(many, 1).thinnest, 3)
-  assert.deepEqual(thicknessStats(new Float32Array([NaN]), 1), { thinnest: null, under: 0, total: 0 })
+  assert.deepEqual(thicknessStats(new Float32Array([NaN]), 1, 2), { thinnest: null, under: 0, total: 0, top: 3, bins: [0, 0] })
 })

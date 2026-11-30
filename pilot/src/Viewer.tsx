@@ -231,6 +231,8 @@ export const Viewer = memo(function Viewer({
   const [minWall, setMinWall] = useSaved('eitri.view.minWall', 1)
   /** The scan's wall thickness once worked out, for the scan it was worked out on (`scanReady`). */
   const [thick, setThick] = useState<{ of: number; t: Float32Array | null } | null>(null)
+  const thickNow = shown.thickness && thick?.of === scanReady ? thick.t : null
+  const thickStats = useMemo(() => (thickNow ? thicknessStats(thickNow, minWall) : null), [thickNow, minWall])
   const [mode, setMode] = useSaved<CompareMode>('eitri.view.mode', 'overlay')
   const [split, setSplit] = useSaved('eitri.view.split', 0.5)
   const [scanOpacity, setScanOpacity] = useSaved('eitri.view.scanOpacity', 1)
@@ -666,7 +668,7 @@ export const Viewer = memo(function Viewer({
       const c = new THREE.Color()
       if (shown.thickness) {
         const tk = thick?.of === scanReady ? thick.t : null
-        for (let i = 0; i < colors.count; i++) (tk ? thicknessColor(tk[i], minWall, c) : GREY).toArray(colors.array, i * 3)
+        for (let i = 0; i < colors.count; i++) (tk && thickStats ? thicknessColor(tk[i], minWall, thickStats.top, c) : GREY).toArray(colors.array, i * 3)
         setHist(null)
       } else if (!d) {
         for (let i = 0; i < colors.count; i++) GREY.toArray(colors.array, i * 3)
@@ -731,7 +733,7 @@ export const Viewer = memo(function Viewer({
     return () => {
       stopped = true
     }
-  }, [jobId, snapshot?.n, snapshot?.hasModel, compareTo, comparing, shown.deviation, shown.thickness, thick, minWall, outOnly, range, tol, scanReady])
+  }, [jobId, snapshot?.n, snapshot?.hasModel, compareTo, comparing, shown.deviation, shown.thickness, thick, thickStats, minWall, outOnly, range, tol, scanReady])
 
   // The wall thickness, worked out once per scan, the first time it is asked for.
   useEffect(() => {
@@ -747,8 +749,6 @@ export const Viewer = memo(function Viewer({
       stopped = true
     }
   }, [shown.thickness, scanReady, thick])
-  const thickNow = shown.thickness && thick?.of === scanReady ? thick.t : null
-  const thickStats = useMemo(() => (thickNow ? thicknessStats(thickNow, minWall) : null), [thickNow, minWall])
 
   useEffect(() => world.current?.project(projection), [projection])
 

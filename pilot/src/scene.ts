@@ -114,13 +114,14 @@ export function findThickness(vertices: number): Promise<Float32Array> {
   return new Promise((done, fail) => scanAsk({ kind: 'thickness', vertices }, [], (r) => ('thickness' in r ? done(r.thickness) : fail(new Error('error' in r ? r.error : 'no thickness')), true)))
 }
 
-/** Thin walls red, up to `min`; then yellow to blue as the wall reaches three times `min`. */
-export function thicknessColor(v: number, min: number, out: THREE.Color): THREE.Color {
+const THICK_MID = new THREE.Color('#e8c13a')
+
+/** Thin walls red, up to `min`; then yellow to blue as the wall reaches `top`, the legend's end. */
+export function thicknessColor(v: number, min: number, top: number, out: THREE.Color): THREE.Color {
   if (!Number.isFinite(v)) return out.copy(NO_READING)
   if (v < min) return out.copy(HIGH)
-  return out.copy(THICK_MID).lerp(LOW, Math.min(1, (v - min) / (2 * min)))
+  return out.copy(THICK_MID).lerp(LOW, Math.min(1, (v - min) / Math.max(1e-9, top - min)))
 }
-const THICK_MID = new THREE.Color('#e8c13a')
 
 /** Frees what an object and its children hold on the GPU. */
 export function disposeTree(o: THREE.Object3D) {

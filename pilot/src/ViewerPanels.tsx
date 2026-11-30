@@ -3,6 +3,7 @@
 // deviation legend and its histogram, the section bar and the shortcut list.
 import { useState } from 'react'
 import type { Histogram } from './deviation.ts'
+import type { ThicknessStats } from './thickness.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { COLORS, LIGHTINGS, MATERIALS, STYLES, type ColorPreset, type Look } from './look.ts'
@@ -241,22 +242,32 @@ export function MeasurePanel({
 }
 
 /** The wall thickness map's key: red under the minimum wall, yellow to blue up to three times it. */
-export function ThicknessLegend({ stats, failed, minWall, setMinWall }: { stats: { thinnest: number | null; under: number; total: number } | null; failed: boolean; minWall: number; setMinWall: (v: number) => void }) {
+export function ThicknessLegend({ stats, failed, minWall, setMinWall }: { stats: ThicknessStats | null; failed: boolean; minWall: number; setMinWall: (v: number) => void }) {
+  const hb = stats ? Math.max(1, ...stats.bins) : 1
   return (
     <div className="legend">
-      <div className="legend-bar thickness" />
+      {stats && stats.total > 0 && (
+        <svg className="legend-hist" viewBox={`0 0 ${stats.bins.length} 20`} preserveAspectRatio="none" aria-hidden="true">
+          {stats.bins.map((b, i) => (
+            <rect key={i} x={i + 0.1} width={0.8} y={20 - (20 * b) / hb} height={(20 * b) / hb} className={(i + 1) * stats.top <= minWall * stats.bins.length ? 'thin' : undefined} />
+          ))}
+          {/* The minimum wall, where the bar turns from red. */}
+          <line x1={(stats.bins.length * minWall) / stats.top} x2={(stats.bins.length * minWall) / stats.top} y1={0} y2={20} className="tol" />
+        </svg>
+      )}
+      <div className="legend-bar thickness" style={{ ['--min' as string]: `${(100 * minWall) / (stats?.top ?? 3 * minWall)}%` }} />
       <div className="legend-ends">
         <span>0</span>
-        <small>
+        <small title={stats?.thinnest != null ? t.thickness.thinnestHint(stats.thinnest.toFixed(2)) : undefined}>
           {failed
             ? t.thickness.failed
             : !stats
               ? t.thickness.computing
               : stats.thinnest === null
                 ? t.thickness.none
-                : t.thickness.summary(stats.thinnest.toFixed(2), ((100 * stats.under) / stats.total).toFixed(1), minWall.toFixed(2))}
+                : t.thickness.summary(((100 * stats.under) / stats.total).toFixed(1), minWall.toFixed(2))}
         </small>
-        <span>{(3 * minWall).toFixed(2)}</span>
+        <span>{(stats?.top ?? 3 * minWall).toFixed(2)}</span>
       </div>
       <div className="legend-controls">
         <label title={t.thickness.minHint}>

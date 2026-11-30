@@ -44,11 +44,25 @@ export function wallThickness(geometry: BufferGeometry, bvh: MeshBVH = new MeshB
   return out
 }
 
-/** The 1st percentile of the readings (a scan's very thinnest reading is a fold or a sliver, not a wall)
- *  and the share of readings under `min`, for the legend. */
-export function thicknessStats(t: Float32Array, min: number): { thinnest: number | null; under: number; total: number } {
+export interface ThicknessStats {
+  /** The 1st percentile: a scan's very thinnest reading is a fold or a sliver, not a wall. */
+  thinnest: number | null
+  under: number
+  total: number
+  /** The scale's end: the 95th percentile, and never short of 3 × min, so the walls spread over the bar
+   *  instead of piling up at its end when the minimum is set low. */
+  top: number
+  /** Readings counted over 0 … top; thicker ones in the last bin. */
+  bins: number[]
+}
+
+/** What the legend shows of the thickness map: its histogram, the share under `min`, the thinnest wall. */
+export function thicknessStats(t: Float32Array, min: number, n = 40): ThicknessStats {
   const ok = t.filter(Number.isFinite).sort()
   let under = 0
   while (under < ok.length && ok[under] < min) under++
-  return { thinnest: ok.length ? ok[Math.floor((ok.length - 1) * 0.01)] : null, under, total: ok.length }
+  const top = Math.max(3 * min, ok.length ? ok[Math.floor((ok.length - 1) * 0.95)] : 0)
+  const bins = new Array<number>(n).fill(0)
+  for (const v of ok) bins[Math.min(n - 1, Math.floor((v / top) * n))]++
+  return { thinnest: ok.length ? ok[Math.floor((ok.length - 1) * 0.01)] : null, under, total: ok.length, top, bins }
 }
