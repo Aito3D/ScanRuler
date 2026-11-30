@@ -49,18 +49,21 @@ Options: `--agent claude|mock` (mock models the bounding box, no LLM),
 ## Pipeline and guardrails
 
 Each fresh run goes: **ingest** (open the scan) → **analyze** (no LLM: upstream's
-segmentation read into a feature graph — planes, holes and bosses with axes,
-opposite-face depths, mirror planes, repeats) → **plan** (one LLM call, no tools:
+segmentation read into a feature graph — planes, holes and bosses with their
+coaxial groups, opposite-face depths, mirror planes with the faces they pair,
+repeats; the readings are cached in `jobs/.cache/analyze/` by scan content and
+app build, so a restart or another job on the same scan skips them) → **plan** (one LLM call, no tools:
 the graph, the tolerance profile and any notes become an ordered feature plan)
 → **build** (the agent, given the plan and the graph, one feature group at a
 time; every checkpoint is validated) → **validate** (exit criteria) →
-**correct** (first without the LLM: the worst-fitting features' numbers refitted
-to the scan, each kept only if the fit improves; then, only if criteria still
-fail, one agent pass on what is structurally wrong) → **export** (STEP,
-`.scanruler`, `report.md` and `report.json`).
+**correct** (while criteria fail, an agent pass on what is structurally wrong,
+up to `maxCorrectionIterations`) → **export** (STEP, `.scanruler`, `report.md`
+and `report.json`; the STEP read back must be valid and hold exactly one solid).
 
 A job is `done` only when its exit criteria are met; otherwise, or when a budget
-ran out or the person stopped it, `needs_review` with the reason.
+ran out or the person stopped it, `needs_review` with the reason. A job the
+person accepts is `done` too, but keeps its verdict: `job.finished` records
+`criteriaMet`, and the report and the window say *accepted, criteria not met*.
 
 `orchestrator/config.json` holds the defaults; put your own in
 `orchestrator/config.local.json` (git-ignored, merged key by key):
@@ -182,6 +185,20 @@ adapter contract, regression set, tests, what broke), then
 `npm --prefix orchestrator run eitri -- sync-pin`. `npm --prefix orchestrator run regress`
 runs the fixtures with the mock agent; add `-- --agent claude` for the real one
 (it costs tokens). Each run's metrics go to `jobs/metrics.jsonl`.
+
+The quality bench is that same set fed with real jobs.
+`npm --prefix orchestrator run eitri -- bench-add <jobId>` copies a job's scan into
+`fixtures/` (git-ignored), and writes its profile and its brief to
+`fixtures/expectations.json`. The notes the person left on that job are added to the
+brief, and its approved result is kept as the reference (share within tolerance, p99,
+volume error, feature count; for a snapshot the person took as the result, that
+snapshot). With `--agent claude`, a fixture that falls short of its reference by more
+than `REFERENCE_MARGIN` (regress.ts: 2 points within, 0.1 mm p99, 1 point volume, 30 %
+of the feature count either way) fails. To compare a prompt, a model
+or `agent.sessionPerGroup`, run
+`npm --prefix orchestrator run regress -- --agent claude [--model m] [--compare outbox/regress/<earlier>.json]`.
+The table shows each fixture's share within tolerance, cost, turns and time beside
+the earlier run.
 
 ## Tests
 

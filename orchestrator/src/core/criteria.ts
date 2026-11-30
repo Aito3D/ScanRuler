@@ -22,6 +22,9 @@ export function evaluate(m: Metrics, c: Criteria): { met: boolean; failed: Faile
   if (m.volumeErrorPct === undefined || m.volumeErrorPct > c.maxVolumeErrorPct) failed.push({ criterion: 'volume', value: m.volumeErrorPct ?? null, limit: c.maxVolumeErrorPct })
   // Not failed when unread: an older journal has no such reading.
   if (m.worstPlace !== undefined && m.worstPlace > c.maxDeviation) failed.push({ criterion: 'place', value: m.worstPlace, limit: c.maxDeviation })
+  // Read off the exported STEP, so judged only once there is one. The plan has no multi-part case: a job is one part.
+  if (m.stepOk === false) failed.push({ criterion: 'step', value: 0, limit: 1 })
+  if (m.stepParts !== undefined && m.stepParts !== 1) failed.push({ criterion: 'parts', value: m.stepParts, limit: 1 })
   return { met: failed.length === 0, failed }
 }
 

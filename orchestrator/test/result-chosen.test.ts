@@ -87,6 +87,7 @@ function fakeQueue(chosen: unknown[], fail?: string): QueueControl {
     move() {},
     cancel() {},
     requeue() {},
+    restart() {},
     approve: (jobId) => chosen.push(['approve', jobId]),
     choose: (jobId, n, rid) => {
       if (fail) throw new Error(fail)

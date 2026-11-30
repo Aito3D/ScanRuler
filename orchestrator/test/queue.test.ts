@@ -194,3 +194,37 @@ test('at start the queue sweeps what a crash left in inbox/taken/ that no job na
   assert.equal(existsSync(path('20260101T000000-empty-of-a-job.stl')), true, 'a job names it')
   assert.equal(existsSync(path('20260101T000000-scan.stl')), true, 'a scan with bytes is never swept')
 })
+
+test('restart from the scan: an ended job at once; a running one stopped, then queued with its new settings once it has ended', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-restart-q-'))
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
+  const make = (id: string, ...events: [string, object][]) => {
+    const j = new Journal(join(root, 'jobs', id, 'journal.jsonl'))
+    j.append('job.created', { jobId: id, scan: '/s.stl', units: 'mm' })
+    for (const [type, data] of events) j.append(type as any, data as any)
+    return () => readJournal(join(root, 'jobs', id, 'journal.jsonl'))
+  }
+  const ended = make('ended', ['job.failed', { error: 'x', durationMs: 1 }])
+  q.restart('ended', { profile: 'fonderie', brief: '  clamp  ' })
+  assert.equal(jobState(ended()).status, 'queued')
+  assert.equal(jobState(ended()).profile, 'fonderie')
+  assert.equal(jobState(ended()).brief, 'clamp')
+
+  // Paused with no process left (a serve restarted under it): nothing to stop, it is queued at once.
+  const paused = make('paused', ['job.started', { mode: 'fresh', attempt: 1 }], ['job.paused', {}])
+  q.restart('paused', {})
+  assert.deepEqual(paused().slice(-3).map((e) => e.type), ['job.restart_requested', 'job.failed', 'job.queued'])
+  assert.equal(jobState(paused()).restartRequested, null, 'done with once queued')
+
+  const running = make('running', ['job.started', { mode: 'fresh', attempt: 1 }])
+  ;(q as any).running.set('running', new Promise(() => {}))
+  q.restart('running', { agentSet: true, model: 'claude-sonnet-5-5', auth: null })
+  assert.match(readFileSync(join(root, 'jobs', 'running', 'inbox.jsonl'), 'utf8'), /"type":"stop"/)
+  assert.equal(jobState(running()).status, 'running', 'its settings wait: a new model mid-run would switch the agent')
+  assert.equal(jobState(running()).agentModel ?? null, null)
+  new Journal(join(root, 'jobs', 'running', 'journal.jsonl')).append('job.finished', { status: 'needs_review', step: 's.step', project: 'p.scanruler', durationMs: 1, reason: 'stopped by the person' })
+  assert.equal((q as any).restartIfAsked('running'), true)
+  assert.equal(jobState(running()).status, 'queued')
+  assert.equal(jobState(running()).agentModel, 'claude-sonnet-5-5')
+  assert.throws(() => q.restart('running'), /queued already/)
+})

@@ -26,6 +26,8 @@ export interface JobState {
   progress: string[]
   notes: NoteState[]
   stopRequested: boolean
+  /** A restart from the scan the person asked for while the job ran: done once the run ends. */
+  restartRequested: EventMap['job.restart_requested'] | null
   /** The stop is the person accepting the model as it stands. */
   accepted: boolean
   /** Paused, with a resume asked that waits for a free parallel slot. */
@@ -45,6 +47,8 @@ export interface JobState {
   /** The tolerance profile the job is judged by; null: the default one. */
   profile: string | null
   lastValidation: EventMap['validation.result'] | null
+  /** Whether the last result met its exit criteria, apart from its status (a person may accept it all the same); null: not known. */
+  criteriaMet: boolean | null
   /** When the current (or last) run began and ended, and when its current stage began: ISO times. */
   runStarted: string | null
   runEnded: string | null
@@ -71,6 +75,7 @@ export const emptyJobState = (): JobState => ({
   progress: [],
   notes: [],
   stopRequested: false,
+  restartRequested: null,
   accepted: false,
   resumeWaiting: false,
   rids: new Set(),
@@ -82,6 +87,7 @@ export const emptyJobState = (): JobState => ({
   endReason: null,
   profile: null,
   lastValidation: null,
+  criteriaMet: null,
   runStarted: null,
   runEnded: null,
   stageStarted: null,
@@ -127,8 +133,12 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.status = 'queued'
       s.mode = e.data.mode
       s.stopRequested = false
+      s.restartRequested = null
       s.accepted = false
       s.resumeWaiting = false
+      break
+    case 'job.restart_requested':
+      s.restartRequested = e.data
       break
     case 'job.started':
       s.runStarted = e.ts
@@ -180,12 +190,15 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.lastResult = { step: e.data.step, project: e.data.project }
       s.chosenSnapshot = null
       s.endReason = e.data.reason ?? null
+      s.criteriaMet = e.data.criteriaMet ?? null
       break
     case 'job.result_chosen':
       s.lastResult = { step: e.data.step, project: e.data.project }
       // A run recovered from here starts from the snapshot chosen, not one dropped after it.
       s.lastProject = { n: e.data.n, project: e.data.project }
       s.chosenSnapshot = e.data.n
+      // A snapshot was never judged against the criteria.
+      s.criteriaMet = null
       if (e.data.rid) s.rids.add(e.data.rid)
       break
     case 'job.approved':
@@ -249,10 +262,16 @@ export function keptSnapshots(events: JournalEvent[]): JournalEvent<'snapshot.cr
   const kept: JournalEvent<'snapshot.created'>[] = []
   // From the end: each choice cuts the snapshots before it with a higher number, the lowest cut so far applying further back.
   let cut = Infinity
+  // A dropped project is journalled after its snapshot: seen first going backwards.
+  const dropped = new Set<number>()
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]
     if (e.type === 'job.result_chosen') cut = Math.min(cut, (e as JournalEvent<'job.result_chosen'>).data.n)
-    else if (e.type === 'snapshot.created' && (e as JournalEvent<'snapshot.created'>).data.n <= cut) kept.push(e as JournalEvent<'snapshot.created'>)
+    else if (e.type === 'snapshot.project_dropped') dropped.add((e as JournalEvent<'snapshot.project_dropped'>).data.n)
+    else if (e.type === 'snapshot.created' && (e as JournalEvent<'snapshot.created'>).data.n <= cut) {
+      const s = e as JournalEvent<'snapshot.created'>
+      kept.push(dropped.has(s.data.n) ? { ...s, data: { ...s.data, project: null } } : s)
+    }
   }
   return kept.reverse()
 }

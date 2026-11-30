@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { appendMetrics, readMetrics, runMetrics } from '../src/metrics.ts'
 import type { JournalEvent } from '../src/journal.ts'
 
-test('a run is summed from its own events only: success, turns, tokens, cost, corrections', () => {
+test('a run is summed from its own events only: success, turns, tokens, cost, acceptance', () => {
   let seq = 0
   const ev = (type: string, data: unknown) => ({ seq: ++seq, ts: 't', type, data }) as JournalEvent
   const events = [
@@ -23,11 +23,10 @@ test('a run is summed from its own events only: success, turns, tokens, cost, co
     ev('usage.recorded', { usage: { input_tokens: 1, output_tokens: 2 }, model: 'm', turn: 2 }),
     ev('agent.ended', { ok: true, exitCode: 0, timedOut: false, summary: '', turns: 2 }),
     ev('usage.recorded', { usage: { input_tokens: 11, output_tokens: 7 }, model: 'm', turn: 2, total: true, costUsd: 0.25 }),
-    ev('correction.tried', { feature: 'Block', how: 'refit', before: {}, after: {}, kept: true }),
-    ev('correction.tried', { feature: 'Hole', how: 'refit', before: {}, after: {}, kept: false }),
     ev('validation.result', { metrics: { withinPct: 97.5 }, met: true, failed: [], profile: 'usine', criteria: {}, phase: 'final', iteration: 1 }),
     ev('job.finished', { status: 'done', step: '/a', project: '/b', durationMs: 1 }),
   ]
+  const accepted = [...events.slice(0, -2), ev('validation.result', { metrics: { withinPct: 60 }, met: false, failed: [], profile: 'usine', criteria: {}, phase: 'final', iteration: 0 }), ev('job.finished', { status: 'done', step: '/a', project: '/b', durationMs: 1, criteriaMet: false }), ev('job.approved', {})]
   const m = runMetrics(events, 4, { jobId: 'j', scan: '/s.stl', agent: 'claude', profile: 'usine', status: 'done', durationMs: 60_000, appVersion: '0.11.3' })
   assert.equal(m.attempt, 2)
   assert.equal(m.mode, 'correction')
@@ -35,8 +34,10 @@ test('a run is summed from its own events only: success, turns, tokens, cost, co
   assert.deepEqual(m.tokens, { input: 11, output: 7, cacheRead: 100, cacheCreation: 20 })
   assert.equal(m.costUsd, 0.25)
   assert.equal(m.model, 'p')
-  assert.deepEqual(m.corrections, { tried: 2, kept: 1 })
   assert.equal(m.criteriaMet, true)
+  assert.equal(m.accepted, false)
+  const a = runMetrics(accepted, 4, { jobId: 'j', scan: '/s.stl', agent: 'claude', profile: 'usine', status: 'done', durationMs: 1, appVersion: null })
+  assert.deepEqual([a.status, a.criteriaMet, a.accepted], ['done', false, true], 'done by the person, not by the criteria')
   assert.equal(m.withinPct, 97.5)
   const root = mkdtempSync(join(tmpdir(), 'eitri-metrics-'))
   appendMetrics(root, m)

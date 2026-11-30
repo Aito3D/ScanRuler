@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentMayCall, agentTools, batchedTools, briefText, changesModel, majorPlaces, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, PAGE_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -73,9 +73,10 @@ test('the brief reaches the planner, and nothing is said without one', () => {
   assert.ok(!plannerInput({}, {}, []).includes('Brief'))
 })
 
-test('majorPlaces drops places too shallow to be a feature', () => {
+test('majorPlaces keeps the places deeper than the profile’s maxDeviation, the place criterion’s own limit', () => {
   const review = { bodies: 1, byFeature: [], features: [], places: [{ kind: 'excess', mm3: 900, maxDepth: 4, maker: null }, { kind: 'off', mm3: 50, maxDepth: 0.15, maker: null }, { kind: 'missing', mm3: 20, maker: null }] }
-  assert.deepEqual(majorPlaces(review, 0.1).map((p) => p.mm3), [900, 20])
+  assert.deepEqual(majorPlaces(review, 0.3).map((p) => p.mm3), [900, 20])
+  assert.deepEqual(majorPlaces(review, 0.1).map((p) => p.mm3), [900, 50, 20], 'the 0.15 mm place fails a 0.1 mm limit')
 })
 
 test('a project export replaces the job’s earlier one whole, leaving no partial file', async () => {
@@ -95,4 +96,91 @@ test('a project export replaces the job’s earlier one whole, leaving no partia
   assert.equal(readFileSync(path, 'utf8'), 'correction pass')
   assert.deepEqual(readdirSync(dir), ['part.scanruler'])
   assert.match(String(asked[0].path), /part\.saving-\d+-\d+\.scanruler$/, 'saved under a fresh name, still a project file')
+})
+
+test('one call gives up at its deadline, queued waits included, in words that say the tab is lost', async () => {
+  const asked: Record<string, unknown>[] = []
+  // A job that never finishes: queued, then running at every wait.
+  const client = {
+    callTool: async (r: { name: string; arguments?: Record<string, unknown> }, _s: unknown, o?: { timeout?: number }) => {
+      asked.push({ name: r.name, ...r.arguments, timeout: o?.timeout })
+      await new Promise((d) => setTimeout(d, 30))
+      return { content: [{ type: 'text', text: r.name === 'scanruler_wait' ? '{"state":"running"}' : '{"queued":true,"job":"j1"}' }] }
+    },
+  }
+  const { raw } = makeCall(client as any, 100)
+  await assert.rejects(raw('reverse_body_review'), (e: Error) => PAGE_LOST.test(e.message) && /reverse_body_review/.test(e.message))
+  assert.ok(asked.length >= 2 && asked.length <= 5, `${asked.length} calls`)
+  assert.ok(asked.every((a) => (a.timeout as number) <= 100), 'no call outlives the deadline')
+  assert.equal(asked[1].name, 'scanruler_wait')
+  assert.equal(asked[1].timeoutSeconds, 1)
+})
+
+test('the task gives the edge break, and points a freeform part to the surface route', () => {
+  const scan = { triangles: 1, vertices: 1, size: 1, bounds: { min: [0, 0, 0], max: [1, 1, 1] } } as any
+  const criteria = { tolerance: 0.3, minWithinPct: 80, maxDeviation: 1, maxVolumeErrorPct: 5 }
+  const t = agentTask(scan, '/s.stl', { graph: {}, plan: { archetype: 'freeform', groups: [] }, criteria, edgeBreak: 1 })
+  assert.match(t, /Edge break: 1 mm/)
+  assert.match(t, /freeform: model its skin as surfaces/)
+  const plain = agentTask(scan, '/s.stl', { graph: {}, plan: { archetype: 'prismatic', groups: [] }, criteria })
+  assert.doesNotMatch(plain, /Edge break|freeform/)
+})
+
+test('a build split by plan group: each session gets its group and what the ones before did; only the last hands over', () => {
+  const plan = { groups: [{ name: 'Base', features: [{ kind: 'extrude' }] }, { name: 'Holes', features: [{ kind: 'hole' }] }] }
+  const before = { features: [{ name: 'Plate' }], progress: ['plate done'], questions: ['draft? → assumed: none'], metrics: { withinPct: 80 }, summary: 'plate built' }
+  const first = groupTask('BASE', plan, 0, before)
+  assert.match(first, /^BASE\n/)
+  assert.match(first, /group 1 of 2, "Base"/)
+  assert.match(first, /Do not call finish_job/)
+  assert.doesNotMatch(first, /plate built/, 'the first session has nobody before it')
+  const second = groupTask('BASE', plan, 1, before)
+  assert.match(second, /group 2 of 2, "Holes": \[\{"kind":"hole"\}\]/)
+  assert.match(second, /"name":"Plate"/)
+  assert.match(second, /The last session said: plate built/)
+  assert.match(second, /- draft\? → assumed: none/)
+  assert.match(second, /finish_job with every feature/)
+})
+
+test('a review still running past its limit answers the agent, who can narrow it, without reading as a lost tab', async () => {
+  const client = {
+    callTool: async (r: { name: string }) => {
+      await new Promise((d) => setTimeout(d, 20))
+      return { content: [{ type: 'text', text: r.name === 'scanruler_wait' ? '{"state":"running"}' : '{"queued":true,"job":"j7"}' }] }
+    },
+  }
+  const { raw } = makeCall(client as any, 10_000)
+  const r = await raw('reverse_body_review', { tolerance: 0.3 }, 50)
+  assert.equal(r.isError, true)
+  const t = r.content[0].text!
+  assert.doesNotMatch(t, PAGE_LOST)
+  assert.match(t, /goes on in the app as job j7.*narrow it \(within/)
+  assert.equal(agentCallLimitMs('reverse_body_review'), 3 * 60_000)
+  assert.equal(agentCallLimitMs('reverse_build'), undefined, 'builds keep the long deadline')
+})
+
+test('the compact answer: brief, else score; never for one named feature', () => {
+  const byName = new Map<string, UpstreamTool>([
+    ['reverse_feature_list', { name: 'reverse_feature_list', inputSchema: { type: 'object', properties: { detail: { enum: ['brief', 'full'] } } } }],
+    ['reverse_body_compare', { name: 'reverse_body_compare', inputSchema: { type: 'object', properties: { detail: { enum: ['score', 'full'] } } } }],
+    ['reverse_section_fit', { name: 'reverse_section_fit', inputSchema: { type: 'object', properties: { detail: { type: 'number' } } } }],
+  ])
+  assert.deepEqual(compactArgs('reverse_feature_list', {}, byName), { detail: 'brief' })
+  assert.deepEqual(compactArgs('reverse_feature_list', { feature: 'Base' }, byName), { feature: 'Base' })
+  assert.deepEqual(compactArgs('reverse_body_compare', { range: 1 }, byName), { range: 1, detail: 'score' })
+  assert.deepEqual(compactArgs('reverse_section_fit', {}, byName), {}, 'a numeric detail is not an answer size')
+})
+
+test('the structural pass and a renewed conversation carry the part: scan box, criteria, graph', () => {
+  const scan = { triangles: 1, vertices: 1, size: 1, bounds: { min: [0, 0, 0], max: [4, 5, 6] } } as any
+  const base = agentTask(scan, '/s.stl', { graph: { planes: ['P1'] }, plan: null, criteria: { tolerance: 0.3, minWithinPct: 80, maxDeviation: 1, maxVolumeErrorPct: 5 } })
+  const review = { bodies: 1, byFeature: [], places: [], features: [] }
+  const s = structuralTask(base, [{ criterion: 'within', value: 70, limit: 80 }], review, { tolerance: 0.3, maxDeviation: 1 } as any)
+  assert.match(s, /max \[4, 5, 6\]/)
+  assert.match(s, /tolerance ±0\.3 mm/)
+  assert.match(s, /"planes":\["P1"\]/)
+  assert.match(s, /does not meet the job's exit criteria/)
+  const c = continuedTask('TASK', { features: [{ name: 'Base' }], progress: ['base done'], questions: [], metrics: { withinPct: 90 } })
+  assert.match(c, /^TASK\n\nThis is a fresh conversation/)
+  assert.match(c, /"name":"Base"[\s\S]*- base done/)
 })

@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { AGENT_TOOL_PATTERN } from './proxy.ts'
+import { AGENT_TOOL_PATTERN, MCP_OUTPUT_TOKENS } from './proxy.ts'
 
 export type AuthMode = 'subscription' | 'api_key'
 
@@ -61,6 +61,13 @@ export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|
 
 /** How long a process told to end (SIGTERM) has before it is killed: a CLI stuck in a hook or a hung request ignores the polite signal. */
 export const KILL_GRACE_MS = 10_000
+
+/** Past this much context in one turn (input, cache reads and writes), the conversation is carried on in a fresh one
+ *  from the journal: every turn rereads it all (real jobs reread ~200 k tokens a turn, 278 M cache reads for 58 k out). */
+export const CONTEXT_RENEW_TOKENS = 120_000
+/** The context one API message was sent with. */
+export const contextTokens = (u: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }) =>
+  (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
 
 /** SIGTERM, then SIGKILL if the process is still there after the grace. */
 export function endProcess(child: ChildProcess, graceMs = KILL_GRACE_MS) {
@@ -169,7 +176,8 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
       ? [process.execPath, [join(fileURLToPath(new URL('.', import.meta.url)), 'upstream-adapter/mock-agent.ts'), o.mcpConfigPath]]
       : ['claude', claudeArgs(o)]
   // A tool call held by a pause can wait for hours: the client must not give up on it.
-  const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: String(24 * 3600_000), ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  // An answer over the CLI's limit is written to a file the agent cannot read back: the proxy cuts answers to it.
+  const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: String(24 * 3600_000), MAX_MCP_OUTPUT_TOKENS: String(MCP_OUTPUT_TOKENS), ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
   if (child.pid) o.onSpawn?.(child.pid)
   const transcript = createWriteStream(o.transcriptPath)
   // The transcript is a record only: a full disk loses it, not the run (an unhandled 'error' would end the process).

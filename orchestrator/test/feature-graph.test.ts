@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildFeatureGraph } from '../src/core/feature-graph.ts'
+import { buildFeatureGraph, mirrorTwins } from '../src/core/feature-graph.ts'
 import { readingsFrom } from '../src/upstream-adapter/index.ts'
 
 const graphOf = (name: string) => {
@@ -28,6 +28,8 @@ test('plate with a hole: six faces, one Ø10 hole through at (30, 20), depth 8, 
   near(z.depth, 8, 0.02, 'extrusion depth along z')
   const mirrors = g.symmetries.map((s) => `${s.normal.map(Math.round)}@${Math.round(s.offset)}`).sort()
   assert.deepEqual(mirrors, ['0,0,1@4', '0,1,0@20', '1,0,0@30'])
+  // The hole is central: every one of the three mirrors the whole plate onto itself.
+  for (const s of g.symmetries) assert.equal(s.matchedPct, 100, JSON.stringify(s))
   assert.ok(JSON.stringify(g).length < 6000, 'compact enough to hand to the planner')
 })
 
@@ -41,6 +43,7 @@ test('stepped shaft: two coaxial bosses Ø30 and Ø16 on one axis, end faces at 
   near(bosses[1].to - bosses[1].from, 15, 0.3, 'shaft length')
   assert.equal(g.axes.length, 1, 'one axis')
   assert.deepEqual(g.axes[0].radii.map((r) => Math.round(r)), [15, 8])
+  assert.deepEqual(g.axes[0].of.sort(), bosses.map((b) => b.id).sort(), 'the coaxial cylinders named')
   near(Math.hypot(g.axes[0].point[0], g.axes[0].point[1]), 0, 0.05, 'on the z axis')
   const heights = g.planes.filter((p) => Math.abs(p.normal[2]) > 0.99).map((p) => Math.round(Math.abs(p.offset))).sort((a, b) => a - b)
   assert.deepEqual(heights, [0, 10, 25])
@@ -92,4 +95,22 @@ test('runs of one cylinder whose axes point opposite ways merge over their whole
   const [h] = g.cylinders
   assert.equal(h.kind, 'hole')
   assert.deepEqual([h.from, h.to], [0, 10])
+})
+
+test('mirror twins across a plane: opposite walls and holes paired, a straddling face its own, an off-side rib and boss not', () => {
+  const box = (min: number[], max: number[]) => ({ min, max })
+  const plane = (id: string, normal: number[], offset: number, area: number, b: { min: number[]; max: number[] }) => ({ id, normal, offset, area, sigma: 0.01, box: b })
+  const planes = [
+    plane('P1', [0, 0, 1], 5, 800, box([-20, -10, 5], [20, 10, 5])),
+    plane('P2', [1, 0, 0], 20, 100, box([20, -10, 0], [20, 10, 5])),
+    plane('P3', [-1, 0, 0], 20, 100, box([-20, -10, 0], [-20, 10, 5])),
+    plane('P4', [0, 1, 0], 10, 50, box([0, 10, 0], [20, 10, 5])),
+  ]
+  const cyl = (id: string, kind: 'hole' | 'boss', radius: number, x: number, y: number, area: number) => ({ id, kind, radius, axis: [0, 0, 1], point: [x, y, 0], from: 0, to: 5, sigma: 0.01, area })
+  const cyls = [cyl('C1', 'hole', 3, 8, 0, 94), cyl('C2', 'hole', 3, -8, 0, 94), cyl('C3', 'boss', 2, 5, 5, 30)]
+  const r = mirrorTwins({ normal: [1, 0, 0], offset: 0 }, planes, cyls)
+  assert.deepEqual(r.twins, [['P2', 'P3'], ['C1', 'C2']])
+  // P1 (its own twin), P2+P3 and C1+C2 of 1268 mm² in all.
+  assert.equal(r.matchedPct, 93.7)
+  assert.deepEqual(mirrorTwins({ normal: [0, 1, 0], offset: 0 }, planes, cyls).twins, [], 'across y: the rib and the boss break it')
 })

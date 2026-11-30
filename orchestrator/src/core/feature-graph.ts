@@ -162,12 +162,13 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
   }
 
   // 5. Axes: cylinders sharing one, with their radii (a stepped shaft, a counterbore).
-  const axes: FeatureGraph['axes'] = []
+  const axes: (FeatureGraph['axes'][number] & { of: string[] })[] = []
   for (const c of cyls) {
     const ax = axes.find((x) => Math.abs(dot(x.dir, c.axis)) > PARALLEL && toLine(c.point, x.point, x.dir) < 0.2)
     if (ax) {
       if (!ax.radii.some((r) => Math.abs(r - c.radius) < 0.02)) ax.radii.push(c.radius)
-    } else axes.push({ id: `A${axes.length + 1}`, dir: canonical(c.axis), point: c.point, radii: [c.radius] })
+      ax.of.push(c.id)
+    } else axes.push({ id: `A${axes.length + 1}`, dir: canonical(c.axis), point: c.point, radii: [c.radius], of: [c.id] })
   }
   axes.forEach((a) => a.radii.sort((x, y) => y - x))
 
@@ -189,7 +190,10 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
   }
   const areaOf = (ids: string[]) => ids.reduce((s, id) => s + (kept.find((p) => p.id === id)?.area ?? 0), 0)
   extrusions.sort((a, b) => areaOf(b.planes) - areaOf(a.planes))
-  symmetries.sort((a, b) => areaOf(b.planes) - areaOf(a.planes))
+  // Each candidate checked as upstream's scan_segment { symmetric } pairs regions, on the graph's own faces: a
+  // plane that mirrors most of the part onto itself is the one to build half of and mirror.
+  const checked = symmetries.slice(0, 10).map((m) => ({ ...m, ...mirrorTwins(m, kept, cyls) }))
+  checked.sort((a, b) => b.matchedPct - a.matchedPct || areaOf(b.planes) - areaOf(a.planes))
 
   // 7. Repeats: holes or bosses of one size on parallel axes.
   const patterns: FeatureGraph['patterns'] = []
@@ -218,9 +222,50 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
     axes: axes.map((a) => ({ ...a, dir: rv(a.dir), point: rv(a.point), radii: a.radii.map(r4) })),
     extrusions: extrusions.slice(0, 10).map((e) => ({ ...e, dir: rv(e.dir), depth: r4(e.depth) })),
     // Capped like the extrusions: 40 planes make up to 780 pairs, and the graph goes on the agent's command line.
-    symmetries: symmetries.slice(0, 10).map((s) => ({ ...s, normal: rv(s.normal), offset: r4(s.offset) })),
+    symmetries: checked.map((s) => ({ ...s, normal: rv(s.normal), offset: r4(s.offset) })),
     patterns,
     // Said outright: a planner read rounded edges into the margin once.
     notes: [...r.notes, 'Plane boxes stop about 1 mm short of every edge (a margin of the segmentation, not a round or a chamfer): a round shows up as a cylinder or not at all.'],
   }
+}
+
+/** How far a centre may lie from its twin's mirrored, mm, as upstream's mirror pairing allows: half the larger side, plus 1. */
+const twinReach = (areaA: number, areaB: number) => 0.5 * Math.sqrt(Math.max(areaA, areaB)) + 1
+const boxCentre = (b: { min: V; max: V }) => mul(add(b.min, b.max), 0.5)
+
+/** The planes and cylinders that mirror each other across n·x = d (a face straddling it is its own twin), and the
+ *  share of their area that has a twin. Both ways: a twin is kept only when each is the other's best match. */
+export function mirrorTwins(m: { normal: V; offset: number }, planes: FeatureGraph['planes'], cyls: FeatureGraph['cylinders']): { twins: [string, string][]; matchedPct: number } {
+  const u = unit(m.normal)
+  const flipDir = (v: V) => sub(v, mul(u, 2 * dot(v, u)))
+  const flipPoint = (p: V) => sub(p, mul(u, 2 * (dot(p, u) - m.offset)))
+  // One record per face: its id, area, centre, direction (a plane's normal, a cylinder's axis up to sign) and what else must match.
+  type F = { id: string; area: number; centre: V; dir: V; axial: boolean; radius: number; kind: string }
+  const faces: F[] = [
+    ...planes.map((p) => ({ id: p.id, area: p.area, centre: boxCentre(p.box), dir: p.normal, axial: false, radius: 0, kind: 'plane' })),
+    ...cyls.map((c) => ({ id: c.id, area: c.area, centre: add(c.point, mul(c.axis, (c.from + c.to) / 2)), dir: c.axis, axial: true, radius: c.radius, kind: c.kind })),
+  ]
+  const best = faces.map((a) => {
+    const dir = flipDir(a.dir)
+    const centre = flipPoint(a.centre)
+    let pick = -1
+    let score = Infinity
+    faces.forEach((b, k) => {
+      if (b.kind !== a.kind || Math.max(a.area, b.area) > 1.5 * Math.min(a.area, b.area)) return
+      if (a.axial ? Math.abs(dot(dir, b.dir)) < PARALLEL || Math.abs(a.radius - b.radius) > 0.05 : dot(dir, b.dir) < PARALLEL) return
+      const d = len(sub(centre, b.centre))
+      if (d <= twinReach(a.area, b.area) && d < score) [pick, score] = [k, d]
+    })
+    return pick
+  })
+  const twins: [string, string][] = []
+  let matched = 0
+  faces.forEach((a, i) => {
+    const k = best[i]
+    if (k < 0 || best[k] !== i) return
+    matched += a.area
+    if (k > i) twins.push([a.id, faces[k].id])
+  })
+  const total = faces.reduce((t, f) => t + f.area, 0)
+  return { twins, matchedPct: total ? Math.round((1000 * matched) / total) / 10 : 0 }
 }

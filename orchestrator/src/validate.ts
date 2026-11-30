@@ -16,8 +16,9 @@ export interface Validation {
   review: ModelReview
 }
 
-export async function validate(up: Upstream, o: { jobDir: string; scanPath: string; criteria: Criteria; label: string; excuses?: Excuses }): Promise<Validation> {
-  const review = await reviewModel(up, o.criteria.tolerance)
+/** `review`: one just made of this very model at this tolerance (finish_job's), used in place of a second. */
+export async function validate(up: Upstream, o: { jobDir: string; scanPath: string; criteria: Criteria; label: string; excuses?: Excuses; review?: ModelReview }): Promise<Validation> {
+  const review = o.review ?? (await reviewModel(up, o.criteria.tolerance))
   const metrics: Metrics = { bodies: review.bodies, tolerance: o.criteria.tolerance, withinPct: review.withinPct, rms: review.rms, p95: review.p95, volumeErrorPct: review.volumeErrorPct }
   // Places the plan marks inferred (restored where the scan saw nothing) are already left out by upstream;
   // the ones the person asked for are left out here, or no correction pass could ever meet the criteria.

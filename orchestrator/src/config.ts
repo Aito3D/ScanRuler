@@ -8,13 +8,17 @@ import type { AuthMode } from './agent.ts'
 
 export interface Profile extends Criteria {
   label: string
+  /** Radius the agent breaks sharp outside edges with, mm, where the scan shows no round: the person asked for it on
+   *  most parts. 0 or absent: edges left sharp. */
+  edgeBreak?: number
 }
 
 export interface Config {
   units: string
   auth: { mode: AuthMode; queueMode: AuthMode | null; onCreditExhausted: 'pause_queue' | 'fallback_subscription' }
   /** models: what the pilot window offers to choose from, by the id the claude CLI takes. */
-  agent: { model: string | null; planModel: string | null; models: { id: string; label: string }[] }
+  /** sessionPerGroup: a fresh agent session per plan group (false: one session for the whole build, to compare). */
+  agent: { model: string | null; planModel: string | null; models: { id: string; label: string }[]; sessionPerGroup?: boolean }
   defaultProfile: string
   profiles: Record<string, Profile>
   budgets: Budgets
@@ -81,6 +85,7 @@ export function checkConfig(c: Config): Config {
     if (p.minWithinPct > 100) throw new Error(`config: profiles.${name}.minWithinPct is a percentage`)
     num(p.maxDeviation, `profiles.${name}.maxDeviation`)
     num(p.maxVolumeErrorPct, `profiles.${name}.maxVolumeErrorPct`)
+    if (p.edgeBreak !== undefined && (typeof p.edgeBreak !== 'number' || !Number.isFinite(p.edgeBreak) || p.edgeBreak < 0)) throw new Error(`config: profiles.${name}.edgeBreak must be a radius in mm, 0 or more`)
   }
   if (!Object.hasOwn(c.profiles, c.defaultProfile)) throw new Error(`config: defaultProfile "${c.defaultProfile}" is not among the profiles`)
   num(c.budgets.maxAgentTurns, 'budgets.maxAgentTurns')

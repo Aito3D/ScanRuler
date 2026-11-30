@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { appendRequest, parseRequest } from './inbox.ts'
 import { cachedJobState, Journal, JOB_ID, jobState, journalOf, readJournal, type JobState, type JournalEvent } from './journal.ts'
+import type { EventMap } from '../../shared/src/journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
 import { createJob, jobOwner, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
 import type { Config } from './config.ts'
@@ -277,6 +278,29 @@ export class Queue {
     this.wake?.()
   }
 
+  /** The job modelled again from its scan, from scratch, with the settings the person changed. An ended job is queued
+   *  at once; a running or paused one is stopped first (what it built is exported for review) and queued once its run
+   *  has ended. The settings wait in the journal until then: a running job would take a new model mid-run. */
+  restart(jobId: string, settings: EventMap['job.restart_requested'] = {}) {
+    const s = this.stateOf(jobId)
+    if (s.status === 'queued') throw new Error(`${jobId} is queued already`)
+    if (s.status !== 'running' && s.status !== 'paused') return this.applyRestart(jobId, settings)
+    const dir = join(this.o.root, 'jobs', jobId)
+    if (!this.running.has(jobId) && jobOwner(dir)) throw new Error(`${jobId} is run by another process (eitri run): stop it there`)
+    new Journal(journalOf(this.o.root, jobId)).append('job.restart_requested', settings)
+    if (this.running.has(jobId)) return appendRequest(join(dir, 'inbox.jsonl'), parseRequest({ type: 'stop' }))
+    // Paused with no process (a serve restarted under it): there is no run to stop, it ends here.
+    new Journal(journalOf(this.o.root, jobId)).append('job.failed', { error: 'stopped to start again from the scan', durationMs: 0 })
+    this.applyRestart(jobId, settings)
+  }
+
+  private applyRestart(jobId: string, b: EventMap['job.restart_requested']) {
+    if (b.profile !== undefined) this.setProfile(jobId, b.profile)
+    if (b.agentSet) this.setAgent(jobId, b.model ?? null, b.auth ?? null)
+    if (b.brief !== undefined) this.setBrief(jobId, b.brief.trim())
+    this.requeue(jobId, 'fresh', 'started again from the scan by the person')
+  }
+
   /** Deletes an ended job for good: its journal and snapshots, its deliverables,
    *  and the copy of its scan the inbox took (a scan given by path is not ours to delete). */
   remove(jobId: string) {
@@ -381,7 +405,9 @@ export class Queue {
     while (!this.stopped) {
       // Read each time: the settings page changes maxParallel while the queue runs.
       const free = this.slotFree()
-      const recover = free ? crashed.shift() : undefined
+      let recover = free ? crashed.shift() : undefined
+      // Ended or queued again since this serve started (a restart asked while it waited): nothing to recover.
+      if (recover && !['running', 'paused'].includes(this.stateOf(recover).status)) recover = undefined
       // A job just started is still queued in its journal until its run writes job.started: running keeps it from starting twice.
       // Nor one an `eitri run` owns: it is queued in its journal only until that process writes job.started.
       const next = recover ?? (free && !this.paused ? this.order().find((id) => !this.running.has(id) && !this.held.has(id) && !jobOwner(join(this.o.root, 'jobs', id))) : undefined)
@@ -402,6 +428,18 @@ export class Queue {
       )
     }
     while (this.busy > 0) await Promise.race([...this.running.values(), new Promise((r) => setTimeout(r, this.o.pollMs ?? 1000))])
+  }
+
+  /** A restart asked during the run, done now that it has ended; whether there was one. */
+  private restartIfAsked(jobId: string): boolean {
+    const s = this.stateOf(jobId)
+    if (!s.restartRequested || s.status === 'running' || s.status === 'paused' || s.status === 'queued') return false
+    try {
+      this.applyRestart(jobId, s.restartRequested)
+    } catch (e) {
+      this.o.log?.(`${jobId}: could not start again: ${e instanceof Error ? e.message : e}`)
+    }
+    return true
   }
 
   private async runOne(next: string, recover: boolean) {
@@ -426,6 +464,8 @@ export class Queue {
           this.pause('API credit exhausted')
           this.o.log?.('API credit exhausted: the queue is paused until resumed from the pilot window')
         }
+      } else if (this.restartIfAsked(next)) {
+        // Queued afresh, as the person asked while it ran.
       } else if (notesAfterEnd(this.o.root, next)) {
         // Notes the run took in after it had ended (sent while it exported): the window, which saw the job
         // running, queued no correction for them, so they would stay pending for good.
@@ -433,6 +473,7 @@ export class Queue {
       }
     } catch (e) {
       this.o.log?.(`${next}: could not run: ${e instanceof Error ? e.message : e}`)
+      this.restartIfAsked(next)
       // A job that cannot even start must not block the queue.
       const s = this.stateOf(next)
       try {

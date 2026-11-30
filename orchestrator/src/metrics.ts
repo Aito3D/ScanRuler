@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // One line per run in jobs/metrics.jsonl: did it succeed, what did it cost
-// (turns, tokens, money, minutes), how much correcting it took, on which
+// (turns, tokens, money, minutes), whether the person accepted it, on which
 // upstream. Made from the run's own journal events.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -28,6 +28,8 @@ export interface RunMetrics {
   status: string
   reason: string | null
   criteriaMet: boolean | null
+  /** Approved by the person during the run (done whatever criteriaMet says). */
+  accepted: boolean
   failed: string[]
   withinPct: number | null
   turns: number
@@ -35,7 +37,6 @@ export interface RunMetrics {
   costUsd: number | null
   durationMs: number
   agentSessions: number
-  corrections: { tried: number; kept: number }
   upstream: { appVersion: string | null; pinned: string | null }
 }
 
@@ -50,7 +51,6 @@ export function runMetrics(events: JournalEvent[], fromSeq: number, o: { jobId: 
   const finalCheck = of(run, 'validation.result').filter((e) => e.data.phase === 'final').at(-1)
   const end = of(run, 'job.finished').at(-1)
   const started = of(run, 'job.started').at(-1)
-  const tried = of(run, 'correction.tried')
   return {
     ts: new Date().toISOString(),
     jobId: o.jobId,
@@ -63,6 +63,7 @@ export function runMetrics(events: JournalEvent[], fromSeq: number, o: { jobId: 
     status: o.status,
     reason: end?.data.reason ?? of(run, 'job.failed').at(-1)?.data.error ?? null,
     criteriaMet: finalCheck?.data.met ?? null,
+    accepted: of(run, 'job.approved').length > 0,
     failed: finalCheck?.data.failed.map((f) => f.criterion) ?? [],
     withinPct: finalCheck?.data.metrics.withinPct ?? null,
     turns: turns.filter((e) => e.data.turn > 0).length,
@@ -70,7 +71,6 @@ export function runMetrics(events: JournalEvent[], fromSeq: number, o: { jobId: 
     costUsd: costs.length ? costs.reduce((t, e) => t + (e.data.costUsd ?? 0), 0) : null,
     durationMs: o.durationMs,
     agentSessions: of(run, 'agent.ended').length,
-    corrections: { tried: tried.length, kept: tried.filter((t) => t.data.kept).length },
     upstream: { appVersion: o.appVersion, pinned: readPin()?.appVersion ?? null },
   }
 }

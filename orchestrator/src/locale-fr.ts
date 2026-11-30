@@ -8,6 +8,8 @@ export const fr = {
   scan: 'Scan',
   units: 'Unités',
   status: { done: 'Terminée', needs_review: 'À vérifier', failed: 'Échec' } as Record<string, string>,
+  /** Done because the person accepted it, its exit criteria short all the same. */
+  acceptedNotMet: 'Acceptée, critères non atteints',
   reason: 'Motif',
   result: 'Résultat',
   criteria: 'Critères de sortie',
@@ -19,10 +21,12 @@ export const fr = {
     deviation: 'Écart au 99e centile',
     volume: 'Erreur de volume',
     place: 'Zone la plus profonde hors tolérance',
+    step: 'STEP relu valide',
+    parts: 'Solides dans le STEP',
   },
   ok: '✓',
   ko: '✗',
-  failedWord: (f: Failed) => ({ bodies: 'aucun solide', within: 'trop peu de surface dans la tolérance', deviation: 'écart trop grand', volume: 'erreur de volume trop grande', place: 'un élément manque ou est en trop (trou, découpe, bossage)' })[f.criterion],
+  failedWord: (f: Failed) => ({ bodies: 'aucun solide', within: 'trop peu de surface dans la tolérance', deviation: 'écart trop grand', volume: 'erreur de volume trop grande', place: 'un élément manque ou est en trop (trou, découpe, bossage)', step: 'le STEP exporté ne se relit pas valide', parts: 'le STEP ne contient pas un seul solide' })[f.criterion],
   notMeasured: 'non mesuré',
   features: 'Fonctions du modèle',
   featureCols: ['Fonction', 'Type', 'Étayage', 'Fondement'],
@@ -40,10 +44,6 @@ export const fr = {
   noteStatus: { pending: 'non lue', read: 'lue, sans suite', applied: 'appliquée', declined: 'refusée' } as Record<string, string>,
   reply: 'réponse :',
   noNotes: 'Aucune.',
-  corrections: 'Corrections automatiques (sans LLM)',
-  correctionLine: (feature: string, how: string, before: string, after: string, kept: boolean) =>
-    `${feature} : ${how === 'refit' ? 'cotes réajustées au scan' : how}, ${before} → ${after} — ${kept ? 'conservée' : 'annulée'}`,
-  noCorrections: 'Aucune.',
   excused: 'Écarts voulus, hors critères (à vérifier) :',
   excusedLine: (kind: string, depth: number | undefined, mm3: number | undefined, at: number[] | undefined, why: string) =>
     `${({ excess: 'matière en plus', missing: 'matière en moins', off: 'surface décalée' } as Record<string, string>)[kind] ?? kind}${depth === undefined ? '' : `, ${depth.toFixed(2)} mm`}${mm3 === undefined ? '' : `, ${Math.round(mm3)} mm³`}${at ? ` en (${at.map((v) => v.toFixed(1)).join(', ')})` : ''} — ${why}`,

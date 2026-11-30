@@ -91,7 +91,9 @@ try {
   const built = ((await call('reverse_feature_list', { detail: 'brief' })).features ?? []).map((f: { name: string }) => f.name)
   // EITRI_MOCK_LABEL_WRONG=1: first hand over a label that names no feature, as a model might.
   if (process.env.EITRI_MOCK_LABEL_WRONG === '1') await call('finish_job', { summary: result, features: [{ name: 'Plate (sketch + extrude)', support: 'measured' }], roundings: [] }).catch(() => {})
-  await call('finish_job', { summary: result, features: built.map((name: string) => ({ name, support: 'measured', basis: 'bounding box' })), roundings: [] })
+  const handOver = () => call('finish_job', { summary: result, features: built.map((name: string) => ({ name, support: 'measured', basis: 'bounding box' })), roundings: [] })
+  // A place still off is sent back once; the mock has no feature to add and hands over again, as the agent may.
+  await handOver().catch((e) => (/still off by more than/.test(String(e)) ? handOver() : Promise.reject(e)))
 } catch (e) {
   isError = true
   result = e instanceof Error ? e.message : String(e)

@@ -66,6 +66,7 @@ npm --prefix orchestrator run eitri -- recover <jobId>
 npm --prefix pilot run dev                    # pilot with hot reload, proxied to a running pilot server
 npm --prefix orchestrator run sync:check      # after merging upstream
 npm --prefix orchestrator run regress         # fixtures with the mock agent
+npm --prefix orchestrator run eitri -- bench-add <jobId>   # a real job into the fixtures (quality bench)
 ```
 
 The pilot server on 7420 serves the **built** `pilot/dist`: after editing

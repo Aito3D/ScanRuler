@@ -2,17 +2,19 @@
 // The agent's only MCP server: forwards the upstream tools it may use, journals
 // every call and result, takes a snapshot after each call that may have changed
 // the model, and adds Eitri's own tools. Calls are run one at a time, so the
-// orchestrator's snapshot calls never interleave with the agent's.
+// orchestrator's snapshot calls never interleave with the agent's (the app has one
+// tab, busy with one thing at a time); snapshots run after the agent has its answer,
+// while it thinks.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Journal, JobState, NoteState } from './journal.ts'
 import type { Stage, Support } from '../../shared/src/journal.ts'
-import { agentTools, BODY_REVIEW_TOOL, captureSnapshot, FEATURE_LIST_TOOL, refusedInCall, changesModel, locateScanPoint, modelFeatureNames, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
+import { agentCallLimitMs, agentTools, BODY_REVIEW_TOOL, captureSnapshot, compactArgs, PROXY_INSTRUCTIONS, REPEATABLE_READS, STATIC_READS, FEATURE_LIST_TOOL, PAGE_LOST, refusedInCall, changesModel, locateScanPoint, modelFeatureNames, type RawResult, type Snapshot, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
 
 export const PROXY_SERVER_NAME = 'eitri'
 /** Claude Code names an MCP server's tools mcp__<server>__<tool>; this allows them all. */
@@ -23,8 +25,16 @@ const JOURNAL_TEXT = 16_000
 /** A snapshot saves the project at most this often, besides every checkpoint:
  *  a project holds the whole scan, so saving after every call is too heavy. */
 const PROJECT_EVERY_MS = 60_000
-/** A snapshot's STEP slower than this is made at checkpoints only from then on. */
-const STEP_QUICK_MS = 5000
+/** A snapshot after a change waits this long after the last one; the changes in between are caught by the next
+ *  (each snapshot rebuilds, exports and reads the whole scan: ~630 of them cost the jobs ~48 min of waiting). */
+export const SNAPSHOT_EVERY_MS = 120_000
+/** The largest tool answer the agent's CLI keeps inline, tokens. Past it the CLI writes the answer to a file the
+ *  agent cannot read, so the proxy cuts it first and says how to ask for less: every answer is reread at each turn. */
+export const MCP_OUTPUT_TOKENS = 8_000
+/** Characters within MCP_OUTPUT_TOKENS: JSON of numbers runs about 2.5 characters a token. */
+const ANSWER_CHARS = MCP_OUTPUT_TOKENS * 2.5
+/** A repeated read answered from memory is given in full when this short: a pointer would save nothing. */
+const REPEAT_IN_FULL = 2000
 
 const STAGES: Stage[] = ['ingest', 'analyze', 'plan', 'build', 'validate', 'correct', 'export']
 const SUPPORT: Support[] = ['measured', 'partly_supported', 'inferred']
@@ -99,6 +109,8 @@ export interface Proxy {
   /** A new agent session begins (not a switch that carries a conversation on): it gets every open note with its
    *  first call, and its hand-over is checked again. */
   newSession(): void
+  /** Once the agent has ended: the snapshot work queued after its last answer done, so the caller may use the app. */
+  settle(): Promise<void>
   close(): Promise<void>
 }
 
@@ -108,7 +120,6 @@ export interface ProxyOptions {
   jobDir: string
   /** The job's live state, kept current from the journal by the caller. */
   live: JobState
-  instructions?: string
   /** Called once a stop has been answered to the agent: end it. */
   onStop?: () => void
   /** The job's tolerance, mm: snapshots read the model at it. */
@@ -117,7 +128,13 @@ export interface ProxyOptions {
   overBudget?: () => BudgetHit | null
   onBudget?: (hit: BudgetHit) => void
   /** At each checkpoint: the model against the exit criteria, for the agent and the journal. */
-  onCheckpoint?: (snapshot: number) => Promise<unknown>
+  onCheckpoint?: (snapshot: number) => Promise<{ metrics?: Record<string, unknown> } | unknown>
+  /** At the hand-over: the places still deeper than the profile's maxDeviation that nothing excuses (the hand-over's deliberate ones included). */
+  onFinish?: (deliberate: { at: number[]; why: string }[]) => Promise<unknown[]>
+  /** The tab crashed or hung: start a fresh one with the last saved model; returns what it was reloaded from. */
+  onPageLost?: () => Promise<string>
+  /** Least time between two snapshots after changes, ms (SNAPSHOT_EVERY_MS by default; 0: after every change). */
+  snapshotEveryMs?: number
 }
 
 export interface BudgetHit {
@@ -125,6 +142,9 @@ export interface BudgetHit {
   used: number
   limit: number
 }
+
+/** Fresh tabs one run may start: a scan that crashes every tab is not retried for ever. */
+const PAGE_RESTARTS = 3
 
 /** Own tools an agent over budget may still call, to hand over cleanly. */
 const WHILE_OVER_BUDGET = new Set(['finish_job', 'resolve_note', 'read_notes', 'log_open_question', 'report_progress'])
@@ -140,7 +160,6 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   let toolId = live.lastToolId
   let snapshotN = live.snapshots
   let lastProjectAt = 0
-  let slowStep = false
   let queue: Promise<unknown> = Promise.resolve()
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = queue.then(fn, fn)
@@ -148,18 +167,63 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     return run
   }
 
-  const snapshot = async (afterTool: string, forceProject: boolean) => {
+  const snapshotEvery = o.snapshotEveryMs ?? SNAPSHOT_EVERY_MS
+  let lastSnapshotAt = 0
+  let catchUpTimer: ReturnType<typeof setTimeout> | undefined
+  /** Repeatable reads answered since the model last changed, by tool and arguments. told: the last repeat was
+   *  answered with a pointer to the first, so the next is answered in full (the agent may no longer have it). */
+  const remembered = new Map<string, { result: RawResult; told: boolean }>()
+  const forgetReads = (all: boolean) => {
+    for (const k of remembered.keys()) if (all || !STATIC_READS.has(k.slice(0, k.indexOf(' ')))) remembered.delete(k)
+  }
+  /** The change not yet in a snapshot (the tool that made it), if any. */
+  let unsnapped: string | null = null
+  /** The last project saved between checkpoints: only the newest is kept, recovery reads no other. A checkpoint's
+   *  project stays, the person may take that checkpoint as the result. */
+  let periodicProject: { n: number; path: string } | null = null
+
+  /** checkpoint: the project and a STEP saved (a checkpoint may be taken as the result), and the score, when known
+   *  (`metrics`), left to the caller, who validated the model. */
+  const snapshot = async (afterTool: string, checkpoint: boolean, metrics?: Snapshot['metrics']) => {
     const n = ++snapshotN
+    unsnapped = null
+    lastSnapshotAt = Date.now()
     const dir = join(o.jobDir, 'snapshots', String(n))
     mkdirSync(dir, { recursive: true })
-    const saveProject = forceProject || Date.now() - lastProjectAt >= PROJECT_EVERY_MS
-    // A STEP for the window's CAD view each time, while it is quick; once one is slow, at checkpoints only.
-    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.(), step: forceProject || !slowStep })
+    const saveProject = checkpoint || Date.now() - lastProjectAt >= PROJECT_EVERY_MS
+    // A STEP at checkpoints only: the window shows the others from their STL, and only a snapshot with a STEP and a
+    // project can be taken as the result.
+    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.(), step: checkpoint, compare: !metrics })
     if (s.project) lastProjectAt = Date.now()
-    if (s.stepMs !== null) slowStep = s.stepMs > STEP_QUICK_MS
+    if (metrics) s.metrics = { bodies: metrics.bodies, withinPct: metrics.withinPct, tolerance: metrics.tolerance, rms: metrics.rms, p95: metrics.p95 }
     const { stepMs: _ms, ...rest } = s
     journal.append('snapshot.created', { n, afterTool, dir, ...rest })
+    // Only once the journal names the new project: a crash in between would leave recovery pointing at a deleted one.
+    if (s.project) {
+      if (periodicProject && periodicProject.path !== s.project) {
+        rmSync(periodicProject.path, { force: true })
+        journal.append('snapshot.project_dropped', { n: periodicProject.n })
+      }
+      periodicProject = checkpoint ? null : { n, path: s.project }
+    }
     return s
+  }
+  /** A change left out of the last snapshot, caught up once the interval has passed (or now, `force`). */
+  const catchUp = async (force = false) => {
+    if (unsnapped && (force || Date.now() - lastSnapshotAt >= snapshotEvery))
+      await snapshot(unsnapped, false).catch((e) => journal.append('progress.reported', { message: `snapshot failed: ${e instanceof Error ? e.message : e}` }))
+  }
+  /** Called from inside a queued call: the snapshot of its change is queued behind it, so the agent has its answer
+   *  first, at once when the interval has passed, else when it does. */
+  const scheduleCatchUp = () => {
+    if (!unsnapped || catchUpTimer) return
+    const wait = snapshotEvery - (Date.now() - lastSnapshotAt)
+    if (wait <= 0) return void serial(() => catchUp())
+    catchUpTimer = setTimeout(() => {
+      catchUpTimer = undefined
+      void serial(() => catchUp())
+    }, wait)
+    catchUpTimer.unref()
   }
 
   /** Each place on the model as it is now, one call at a time: the app has one tab. */
@@ -214,11 +278,20 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         return text(JSON.stringify({ questionId, note: 'Logged. Go on with your assumption.' }))
       }
       case 'checkpoint': {
-        const s = await snapshot(`checkpoint${args.label ? `: ${args.label}` : ''}`, true)
-        const exit = await o.onCheckpoint?.(snapshotN).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }))
-        return text(JSON.stringify({ saved: Boolean(s.project), metrics: s.metrics, ...(exit ? { exitCriteria: exit } : {}) }))
+        // The validation is what the agent waits for; the snapshot (STL, STEP, project) is queued right behind this
+        // call, before any other, and named by the number it will take.
+        const exit = o.onCheckpoint ? await o.onCheckpoint(snapshotN + 1).catch((e) => ({ error: e instanceof Error ? e.message : String(e) })) : undefined
+        const metrics = (exit as { metrics?: Snapshot['metrics'] } | undefined)?.metrics ?? undefined
+        const label = `checkpoint${args.label ? `: ${args.label}` : ''}`
+        unsnapped = null
+        void serial(() => snapshot(label, true, metrics).catch((e) => journal.append('progress.reported', { message: `checkpoint not saved: ${e instanceof Error ? e.message : e}` })))
+        // The feature list comes along: the agent need not ask for it after each group.
+        const list = await up.call(FEATURE_LIST_TOOL, { detail: 'brief' }).catch(() => null)
+        return text(JSON.stringify({ ...(metrics ? { metrics } : {}), ...(exit ? { exitCriteria: exit } : {}), features: list?.features ?? list }))
       }
       case 'finish_job': {
+        // The window and the report show the model as handed over.
+        await catchUp(true)
         const open = unresolved()
         if (open.length) return text(`${open.length} note(s) still open: handle each and resolve_note first.\n${pilotNotes(await deliver(open))}`, true)
         const features = Array.isArray(args.features) ? args.features.filter((f: any) => f && SUPPORT.includes(f.support)) : []
@@ -238,6 +311,14 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
           .filter((d: any) => Array.isArray(d?.at) && d.at.length === 3 && d.at.every(Number.isFinite) && typeof d.why === 'string' && d.why.trim())
           .slice(0, 20)
           .map((d: any) => ({ at: d.at.map(Number), why: d.why.trim().slice(0, 300) }))
+        // Once: a hand-over with a feature still missing is sent back, cheaper here than in a correction pass that
+        // reloads everything. The second hand-over goes through, the criteria then judge it.
+        if (!placesChecked && o.onFinish) {
+          placesChecked = true
+          const open = await o.onFinish(deliberate).catch(() => [])
+          if (open.length)
+            return text(`finish_job: ${open.length} place(s) of ${BODY_REVIEW_TOOL} are still off by more than the job's maximum deviation, most material first: ${JSON.stringify(open)}. Each is most likely a feature not made (excess: a hole or cut; missing: a boss or rib). Model it; if the brief or a note asks for it, list it under deliberate; if it is a scan defect, say so with log_open_question. Then call finish_job again.`, true)
+        }
         journal.append('agent.finished', { summary: String(args.summary ?? ''), features, roundings, ...(deliberate.length ? { deliberate } : {}) })
         return text('Handed over. Stop now: Eitri exports and writes the report.')
       }
@@ -258,12 +339,15 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     })
   let stopAnswered = false
   let finishChecked = false
+  let placesChecked = false
   let first = true
   let budgetSaid = false
   let refusedOverBudget = 0
+  let restarts = 0
 
-  const handle = (tool: string, args: Record<string, unknown>) =>
+  const handle = (tool: string, asked: Record<string, unknown>) =>
     serial(async (): Promise<RawResult> => {
+      const args = compactArgs(tool, asked, byName)
       await whilePaused()
       if (live.stopRequested) {
         // A clean halt at the tool-call boundary: nothing more runs; the stop note, if any, is said.
@@ -288,19 +372,46 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         }
         return text(`Budget reached (${hit.what}: ${hit.used} of ${hit.limit}). Stop modelling: call finish_job now with the model as it stands, every feature's support and the roundings.`, true)
       }
+      await catchUp()
       const id = ++toolId
       const started = Date.now()
       journal.append('tool.called', { id, tool, args, by: 'agent' })
       let result: RawResult
       const isOwn = OWN_TOOLS.some((t) => t.name === tool)
       const refused = isOwn ? [] : refusedInCall(tool, args, o.jobDir)
+      const key = REPEATABLE_READS.has(tool) || STATIC_READS.has(tool) ? `${tool} ${JSON.stringify(args)}` : null
+      const seen = key ? remembered.get(key) : undefined
       try {
-        if (refused.length) result = text(`Not available in Eitri: ${refused.join('; ')}. Eitri opens the scan and writes every file itself; nothing was run.`, true)
-        else result = isOwn ? await own(tool, args) : await up.raw(tool, args)
+        if (refused.length) result = text(`Not available in Eitri: ${refused.join('; ')}. Nothing was run: Eitri opens the scan and writes every file itself, and questions go to log_open_question.`, true)
+        else if (seen && !seen.told && JSON.stringify(seen.result).length > REPEAT_IN_FULL) {
+          seen.told = true
+          result = text(`Unchanged: nothing has changed the model since you made this same ${tool} call, and its answer above stands. Do not repeat it; if you no longer have that answer, call it once more.`)
+        } else if (seen) {
+          seen.told = false
+          result = seen.result
+        } else result = isOwn ? await own(tool, args) : await up.raw(tool, args, agentCallLimitMs(tool))
       } catch (e) {
         result = text(`Eitri could not run ${tool}: ${e instanceof Error ? e.message : String(e)}`, true)
       }
-      const t = result.content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n')
+      if (key && !seen && !result.isError) remembered.set(key, { result, told: false })
+      let t = result.content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n')
+      if (t.length > ANSWER_CHARS) {
+        // Cut here, not by the CLI: what the agent gets is the start of the answer and how to ask for less.
+        t = `${t.slice(0, ANSWER_CHARS)}\n… cut at ${ANSWER_CHARS} of ${t.length} characters. Ask for less: detail "brief" or "none", where/limit/within, one feature or field, one guide section.`
+        result = { ...result, content: [{ type: 'text', text: t }, ...result.content.filter((c) => c.type !== 'text')] }
+      }
+      if (!isOwn && result.isError && PAGE_LOST.test(t) && o.onPageLost && restarts < PAGE_RESTARTS) {
+        restarts++
+        try {
+          const from = await o.onPageLost()
+          unsnapped = null
+          forgetReads(false)
+          t = `${t}\nEitri restarted the app and reloaded ${from}. Whatever you changed after that is gone: read ${FEATURE_LIST_TOOL} and redo it.`
+        } catch (e) {
+          t = `${t}\nEitri could not restart the app: ${e instanceof Error ? e.message : String(e)}`
+        }
+        result = text(t, true)
+      }
       journal.append('tool.result', {
         id,
         tool,
@@ -310,10 +421,11 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         truncated: t.length > JOURNAL_TEXT,
         images: result.content.filter((c) => c.type === 'image').length,
       })
+      // A failed change may have done part of its work (a batch without rollback): the reads are read again.
+      if (!isOwn && !refused.length && !seen && changesModel(tool, args, byName)) forgetReads(false)
       const changed = !isOwn && !refused.length && !result.isError && changesModel(tool, args, byName)
-      if (changed) {
-        await snapshot(tool, false).catch((e) => journal.append('progress.reported', { message: `snapshot failed: ${e instanceof Error ? e.message : e}` }))
-      }
+      if (changed) unsnapped = tool
+      scheduleCatchUp()
       // Notes due now: a correction once the current change is done, information at a checkpoint.
       // Every note still open when this run began (left before it, or read by an earlier run and never resolved) comes with the first call.
       const due = live.notes.filter(
@@ -334,7 +446,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     if (!req.url?.startsWith('/mcp')) return void res.writeHead(404).end()
     if (!authorised(req)) return void res.writeHead(401).end()
     // Stateless: a fresh server and transport per request, all sharing the state above.
-    const server = new Server({ name: PROXY_SERVER_NAME, version: '0.1.0' }, { capabilities: { tools: {} }, instructions: o.instructions })
+    const server = new Server({ name: PROXY_SERVER_NAME, version: '0.1.0' }, { capabilities: { tools: {} }, instructions: PROXY_INSTRUCTIONS })
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: offered as unknown as UpstreamTool[] }))
     server.setRequestHandler(CallToolRequestSchema, async (r) => (await handle(r.params.name, (r.params.arguments ?? {}) as Record<string, unknown>)) as any)
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
@@ -357,10 +469,19 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     newSession: () => {
       first = true
       finishChecked = false
+      placesChecked = false
+      // A fresh conversation has none of the earlier answers; the model may have changed between sessions too.
+      forgetReads(true)
+    },
+    settle: async () => {
+      clearTimeout(catchUpTimer)
+      catchUpTimer = undefined
+      await serial(() => catchUp(true))
     },
     mcpConfig: () => ({ mcpServers: { [PROXY_SERVER_NAME]: { type: 'http', url, headers: { Authorization: `Bearer ${token}` } } } }),
     close: async () => {
-      await queue
+      clearTimeout(catchUpTimer)
+      await serial(() => catchUp(true))
       await new Promise<void>((done) => http.close(() => done()))
     },
   }

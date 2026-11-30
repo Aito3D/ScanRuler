@@ -6,16 +6,17 @@
 // agent carries on from there.
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, extname, join, resolve } from 'node:path'
-import { CREDIT_EXHAUSTED, forgetSession, runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
+import { basename, dirname, extname, join, resolve } from 'node:path'
+import { CONTEXT_RENEW_TOKENS, contextTokens, CREDIT_EXHAUSTED, forgetSession, runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
 import { loadConfig, profileOf, type Config } from './config.ts'
-import { buildFeatureGraph } from './core/feature-graph.ts'
+import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
-import { numericCorrection } from './correct.ts'
 import { writeReport } from './report.ts'
 import { validate } from './validate.ts'
+import { evaluate, excusePlaces, type Excuses } from './core/criteria.ts'
 import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
 import { Journal, JOB_ID, applyEvent, jobState, readJournal, type JournalEvent } from './journal.ts'
@@ -24,9 +25,11 @@ import { watchInbox } from './inbox.ts'
 import { startProxy } from './proxy.ts'
 import {
   AGENT_SYSTEM_PROMPT,
+  agentMayCall,
   REPO,
   agentTask,
   bodyCount,
+  groupTask,
   exportStep,
   loadProjectForModelling,
   openScanForModelling,
@@ -34,6 +37,8 @@ import {
   SWITCHED_TASK,
   correctionTask,
   structuralTask,
+  continuedTask,
+  type ScanInfo,
   PLANNER_SYSTEM_PROMPT,
   plannerInput,
   briefText,
@@ -41,7 +46,11 @@ import {
   saveProject,
   startUpstream,
   agentDirOf,
+  majorPlaces,
+  reviewModel,
   scanPoseOf,
+  type ModelReview,
+  upstreamBuildId,
   upstreamVersion,
   PROJECT_EXT,
 } from './upstream-adapter/index.ts'
@@ -107,8 +116,11 @@ export function createJob(scanPath: string, root: string, source?: string, profi
 }
 
 /** Creates the job and runs it. */
-export async function runJob(scanPath: string, o: RunOptions & { profile?: string }): Promise<RunResult> {
-  return execute(createJob(scanPath, o.root ?? REPO, undefined, o.profile, true), o, 'fresh')
+export async function runJob(scanPath: string, o: RunOptions & { profile?: string; brief?: string }): Promise<RunResult> {
+  const root = o.root ?? REPO
+  const jobId = createJob(scanPath, root, undefined, o.profile, true)
+  if (o.brief?.trim()) new Journal(join(root, 'jobs', jobId, 'journal.jsonl')).append('job.brief_set', { text: o.brief })
+  return execute(jobId, o, 'fresh')
 }
 
 /** Runs a queued job, in the mode it was queued for (from the scan, or a correction pass). */
@@ -188,6 +200,30 @@ function killLeftovers(runtimePath: string) {
   }
 }
 
+/** Bumped when what readScan asks upstream for changes: readings cached before are then read again. */
+const ANALYZE_CACHE_VERSION = 1
+
+/** The scan's readings (scan_qa, scan_segment), cached by the scan's content and the app's build in
+ *  jobs/.cache/analyze: a restart or a new job on the same scan skips them. The graph is made from them each
+ *  time, so a change to it applies at once. Without a build id nothing is cached: builds could not be told apart. */
+export async function cachedReadings(root: string, scan: string, build: string | null, read: () => Promise<ScanReadings>): Promise<{ readings: ScanReadings; cached: boolean }> {
+  if (!build) return { readings: await read(), cached: false }
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(scan)) hash.update(chunk as Buffer)
+  const path = join(root, 'jobs', '.cache', 'analyze', `${hash.digest('hex')}-${build.replace(/[^\w.-]+/g, '_')}-${ANALYZE_CACHE_VERSION}.json`)
+  try {
+    return { readings: JSON.parse(readFileSync(path, 'utf8')) as ScanReadings, cached: true }
+  } catch {
+    // None yet, or unreadable: read again.
+  }
+  const readings = await read()
+  mkdirSync(dirname(path), { recursive: true })
+  // Renamed into place: a reader never takes half a file for the readings.
+  writeFileSync(`${path}.${process.pid}`, JSON.stringify(readings))
+  renameSync(`${path}.${process.pid}`, path)
+  return { readings, cached: false }
+}
+
 async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<RunResult> {
   const recovering = mode === 'recover'
   const log = o.log ?? (() => {})
@@ -232,7 +268,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   let stopTimer: ReturnType<typeof setTimeout> | undefined
   let offStop = () => {}
   const criteria = (): Criteria => {
-    const { label: _label, ...c } = profileOf(cfg, live.profile).profile
+    const { label: _label, edgeBreak: _edge, ...c } = profileOf(cfg, live.profile).profile
     return c
   }
   const profileName = () => profileOf(cfg, live.profile).name
@@ -261,19 +297,29 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   let creditExhausted = false
   let handedOverOk = true
 
-  const check = async (phase: 'checkpoint' | 'final', iteration: number, label: string) => {
-    // Results are cached by folder, and every run of the job validates: the run's start keeps them apart.
-    // What the person asked for, in the part frame: the model may differ from the scan there.
+  /** What the person asked for, in the part frame: the model may differ from the scan there. */
+  const excusesNow = async (deliberate = live.finished?.deliberate ?? []): Promise<Excuses> => {
     const pose = await scanPoseOf(up)
     const toPart = ([x, y, z]: number[]) => (pose ? [0, 1, 2].map((i) => pose.r[3 * i] * x + pose.r[3 * i + 1] * y + pose.r[3 * i + 2] * z + pose.t[i]) : [x, y, z])
     // Only what the agent says it applied: a note pending, read or declined excuses nothing yet.
     const asked = live.notes.filter((n) => n.status === 'applied')
-    const excuses = {
+    return {
       regions: asked.flatMap((n) => (n.anchor.kind === 'region' ? [n.anchor, ...(n.anchor.also ?? [])].map((p) => ({ point: toPart(p.point), radius: p.radius, why: `note: ${n.text}` })) : [])),
       features: asked.flatMap((n) => (n.anchor.kind === 'feature' ? [{ feature: n.anchor.feature, why: `note: ${n.text}` }] : [])),
-      deliberate: live.finished?.deliberate ?? [],
+      deliberate,
     }
-    const v = await validate(up, { jobDir, scanPath: scan, criteria: criteria(), label: `${started}-${label}`, excuses })
+  }
+  /** The review finish_job made, until an upstream tool is called again: the final check then reads the same model. */
+  let finishReview: { review: ModelReview; tolerance: number } | null = null
+  journal.onEvent((e) => {
+    if (e.type === 'tool.called' && agentMayCall(e.data.tool)) finishReview = null
+  })
+  const check = async (phase: 'checkpoint' | 'final', iteration: number, label: string) => {
+    // Results are cached by folder, and every run of the job validates: the run's start keeps them apart.
+    const excuses = await excusesNow()
+    const reuse = phase === 'final' && finishReview?.tolerance === criteria().tolerance ? finishReview.review : undefined
+    finishReview = null
+    const v = await validate(up, { jobDir, scanPath: scan, criteria: criteria(), label: `${started}-${label}`, excuses, review: reuse })
     journal.append('validation.result', { metrics: v.metrics, met: v.met, failed: v.failed, profile: profileName(), criteria: criteria(), phase, iteration, byFeature: v.review.byFeature })
     return v
   }
@@ -287,9 +333,12 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       journal.append('progress.reported', { message: `upstream ${appVersion} is not the pinned ${pin.appVersion}: run npm --prefix orchestrator run sync:check` })
     }
     let task: string
+    let info: ScanInfo
+    /** The plan's groups, one agent session each, when the build is split. */
+    let split: { plan: Plan; base: string } | null = null
     if (recovering) {
       const from = state.lastProject
-      const info = from ? await loadProjectForModelling(up, from.project) : await openScanForModelling(up, scan)
+      info = from ? await loadProjectForModelling(up, from.project) : await openScanForModelling(up, scan)
       journal.append('job.recovered', { fromSnapshot: from?.n ?? null, project: from?.project ?? null })
       const lastFeatures = [...before].reverse().find((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && e.data.n === from?.n)
       task = recoveryTask(info, scan, {
@@ -300,20 +349,21 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       log(`reloaded ${from ? `checkpoint ${from.n}` : 'the scan (no checkpoint yet)'}`)
     } else if (mode === 'correction') {
       // The last result, its feature history and all: the notes are applied to it, not to a new model.
-      const info = await loadProjectForModelling(up, state.lastResult!.project)
+      info = await loadProjectForModelling(up, state.lastResult!.project)
       task = correctionTask(info, scan, { summary: state.finished?.summary ?? null })
       log(`reloaded the last result for a correction pass`)
     } else {
-      const info = await openScanForModelling(up, scan)
+      info = await openScanForModelling(up, scan)
       log(`scan open: ${info.triangles} triangles, size ${info.size} mm`)
       journal.append('stage.finished', { stage: 'ingest', ok: true, info: { triangles: info.triangles, vertices: info.vertices, size: info.size } })
 
       // Analyze: the feature graph, no LLM.
       journal.append('stage.started', { stage: 'analyze' })
       const t0 = Date.now()
-      const graph = buildFeatureGraph(await readScan(up, info))
+      const { readings, cached } = await cachedReadings(o.root ?? REPO, scan, appVersion && `${appVersion}-${upstreamBuildId()}`, () => readScan(up, info))
+      const graph = buildFeatureGraph(readings)
       journal.append('analysis.created', { graph, ms: Date.now() - t0 })
-      journal.append('stage.finished', { stage: 'analyze', ok: true, info: { planes: graph.planes.length, cylinders: graph.cylinders.length } })
+      journal.append('stage.finished', { stage: 'analyze', ok: true, info: { planes: graph.planes.length, cylinders: graph.cylinders.length, ...(cached ? { cached } : {}) } })
 
       // Plan: one LLM call, from the graph, the tolerances and the notes left before the start.
       journal.append('stage.started', { stage: 'plan' })
@@ -348,7 +398,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         // Without a plan the build agent plans for itself, as upstream's guides teach it.
         journal.append('stage.finished', { stage: 'plan', ok: false, info: { error: e instanceof Error ? e.message : String(e) } })
       }
-      task = agentTask(info, scan, { graph, plan, criteria: criteria() })
+      task = agentTask(info, scan, { graph, plan, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak })
+      // The mock agent builds the whole part whatever it is told: it stays one session.
+      if (plan && plan.groups.length > 1 && cfg.agent.sessionPerGroup !== false && o.agent === 'claude') split = { plan, base: task }
     }
     if (mode !== 'fresh') journal.append('stage.finished', { stage: 'ingest', ok: true })
 
@@ -362,11 +414,27 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       journal,
       jobDir,
       live,
-      instructions: up.instructions(),
       onStop: () => setTimeout(() => stop.abort(), 3000),
       tolerance: () => criteria().tolerance,
       overBudget,
       onBudget: (hit) => journal.append('budget.exceeded', hit),
+      onPageLost: async () => {
+        if (!up.restartPage) throw new Error('this app cannot restart its tab')
+        await up.restartPage()
+        const from = live.lastProject
+        if (from) await loadProjectForModelling(up, from.project)
+        else await openScanForModelling(up, scan)
+        // Not job.recovered: the run goes on, its stages and clock with it.
+        journal.append('progress.reported', { message: `the app's tab crashed or hung: restarted from ${from ? `checkpoint ${from.n}` : 'the scan'}` })
+        return from ? `checkpoint ${from.n}` : 'the scan alone (nothing was saved yet)'
+      },
+      onFinish: async (deliberate) => {
+        const review = await reviewModel(up, criteria().tolerance)
+        finishReview = { review, tolerance: criteria().tolerance }
+        return majorPlaces({ ...review, places: excusePlaces(review.places, await excusesNow(deliberate)).held }, criteria().maxDeviation)
+      },
+      // The mock agent's few calls take a second: spaced snapshots would leave its run with none to check.
+      ...(o.agent === 'mock' ? { snapshotEveryMs: 0 } : {}),
       onCheckpoint: async (n) => {
         const v = await check('checkpoint', 0, `checkpoint-${n}`)
         return { met: v.met, metrics: v.metrics, failed: v.failed }
@@ -379,6 +447,28 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     const wanted = () => ({ model: live.agentModel ?? o.model ?? cfg.agent.model ?? null, auth: o.authOverride?.() ?? live.agentAuth ?? o.defaultAuth?.() ?? o.auth })
     let current = { model: agentModel ?? null, auth: o.auth }
 
+    /** What the job has done so far, for a session that starts a fresh conversation on the model as it stands. */
+    const soFar = async () => {
+      const events = journal.events()
+      // Read here, not off the last snapshot: changes made just before a session ended may not be in one yet.
+      const listed = await up.call('reverse_feature_list', { detail: 'brief' }).catch(() => null)
+      const checked = [...events].reverse().find((e): e is JournalEvent<'validation.result'> => e.type === 'validation.result')
+      return {
+        features: listed?.features ?? listed ?? [],
+        progress: live.progress,
+        questions: events.filter((e): e is JournalEvent<'question.opened'> => e.type === 'question.opened').map((e) => `${e.data.question} → assumed: ${e.data.assumption}`),
+        metrics: checked?.data.metrics ?? null,
+      }
+    }
+    /** The part as the first session was given it (scan box, criteria, feature graph and plan), whatever this run's mode. */
+    const partTask = () => {
+      const events = journal.events()
+      const graphAt = events.findLastIndex((e) => e.type === 'analysis.created')
+      const graph = events[graphAt] as JournalEvent<'analysis.created'> | undefined
+      const plan = events.slice(graphAt + 1).findLast((e): e is JournalEvent<'plan.created'> => e.type === 'plan.created')
+      return agentTask(info, scan, graph ? { graph: graph.data.graph, plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak } : undefined)
+    }
+
     /** One agent session through the proxy; returns how it ended. A change of model or billing
      *  ends the agent's process right after a tool result (already in its conversation on disk)
      *  and carries the same conversation on in a new process, so the agent loses nothing. */
@@ -387,13 +477,16 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       const seen = new Set<string>()
       const cwd = mkdtempSync(join(tmpdir(), 'eitri-agent-'))
       // The mock agent cannot carry a conversation on: it switches only between sessions.
-      const id = o.agent === 'claude' ? randomUUID() : null
+      let id = o.agent === 'claude' ? randomUUID() : null
+      /** start: the task; resume: the same conversation in a new process; renew: a fresh one, told what was done. */
+      let next: 'start' | 'resume' | 'renew' = 'start'
       const differs = () => {
         const w = wanted()
         return w.model !== current.model || w.auth !== current.auth
       }
       try {
-        for (let resume = false; ; resume = true) {
+        for (;;) {
+          const resume = next === 'resume'
           if (differs()) {
             current = wanted()
             journal.append('agent.switched', current)
@@ -401,11 +494,14 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           }
           if (!resume) proxy!.newSession()
           const swap = new AbortController()
+          /** This conversation's last turn was sent with more context than CONTEXT_RENEW_TOKENS. */
+          let long = false
+          const renewTask = next === 'renew' ? continuedTask(sessionTask, await soFar()) : null
           const agent = await runAgent({
             kind: o.agent,
             mcpConfigPath,
             systemPrompt: AGENT_SYSTEM_PROMPT,
-            task: resume ? SWITCHED_TASK : sessionTask,
+            task: renewTask ?? (resume ? SWITCHED_TASK : sessionTask),
             cwd,
             transcriptPath: join(jobDir, `agent-${Date.now()}.jsonl`),
             auth: current.auth,
@@ -421,7 +517,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
             isPaused: () => live.status === 'paused',
             onEvent: (event) => {
               // The safe point: a tool's result is written to the conversation before it is printed.
-              if (id && event.type === 'user' && !stop.signal.aborted && differs() && JSON.stringify(event.message?.content ?? '').includes('"tool_result"')) swap.abort()
+              const renew = long && !live.finished && !live.stopRequested
+              if (id && event.type === 'user' && !stop.signal.aborted && (differs() || renew) && JSON.stringify(event.message?.content ?? '').includes('"tool_result"')) swap.abort()
               if (event.type !== 'assistant' || !event.message) return
               for (const c of event.message.content ?? []) if (c.type === 'text' && c.text?.trim()) journal.append('agent.message', { text: c.text })
               // One API message arrives as several events, one per content block, with the same id and usage.
@@ -429,13 +526,23 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
                 seen.add(event.message.id)
                 used.turns++
                 used.tokens += weightedTokens(event.message.usage)
+                if (contextTokens(event.message.usage) > CONTEXT_RENEW_TOKENS) long = true
                 journal.append('usage.recorded', { usage: event.message.usage, model: event.message.model, turn: used.turns })
               }
             },
           })
           // Each process's total, billed to what it ran on.
           journal.append('usage.recorded', { usage: agent.usage, model: agent.model, turn: agent.turns, total: true, costUsd: agent.costUsd })
-          if (swap.signal.aborted && !stop.signal.aborted && !agent.timedOut) continue
+          // Snapshots queued after the agent's last answer are done before anything else uses the app.
+          await proxy!.settle()
+          if (swap.signal.aborted && !stop.signal.aborted && !agent.timedOut) {
+            next = long && !live.finished && !live.stopRequested ? 'renew' : 'resume'
+            if (next === 'renew') {
+              id = randomUUID()
+              journal.append('progress.reported', { message: `the agent's conversation passed ${CONTEXT_RENEW_TOKENS / 1000} k tokens of context: carried on in a fresh one` })
+            }
+            continue
+          }
           journal.append('agent.ended', { ok: agent.ok, exitCode: agent.exitCode, timedOut: agent.timedOut, summary: agent.summary, turns: agent.turns })
           if (agent.creditExhausted) creditExhausted = true
           return agent
@@ -448,37 +555,46 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('stage.started', { stage: 'build' })
     log(`agent (${o.agent}) modelling…`)
     // Stopped already (during the plan, or before a recovery): no agent is started only to be told to stop.
-    const agent = live.stopRequested || creditExhausted ? null : await session(task)
+    /** The build: one session, or one per plan group, each told what the ones before did. */
+    const build = async () => {
+      if (!split) return session(task)
+      let last: Awaited<ReturnType<typeof session>> | undefined
+      for (let i = 0; i < split.plan.groups.length; i++) {
+        const done = await soFar()
+        journal.append('progress.reported', { stage: 'build', message: `session ${i + 1} of ${split.plan.groups.length}: ${split.plan.groups[i].name}` })
+        last = await session(
+          groupTask(split.base, split.plan, i, { ...done, summary: last?.summary ?? null }),
+        )
+        if (!last.ok || live.finished || live.stopRequested || creditExhausted || overBudget()) break
+      }
+      return last!
+    }
+    const agent = live.stopRequested || creditExhausted ? null : await build()
     handedOverOk = Boolean(agent?.ok) && live.finished !== null
     journal.append('stage.finished', { stage: 'build', ok: agent?.ok ?? false })
     log(agent ? `agent finished: ${agent.ok ? 'ok' : 'not ok'}, ${agent.turns} turns` : 'stopped before the agent started')
 
-    // Validate, then correct: numbers first (no LLM), the LLM only for what numbers cannot fix.
+    // Validate, then correct: an agent pass on what is still short. (A numeric refit pass, no LLM, kept 0 of 42 tries on real jobs: gone.)
     journal.append('stage.started', { stage: 'validate' })
     let v = await check('final', 0, 'final-0')
     journal.append('stage.finished', { stage: 'validate', ok: v.met })
     let iteration = 0
     let correctionFailed = false
     const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted && !correctionFailed
-    while (mayGoOn() && iteration < budgets.maxCorrectionIterations) {
+    while (mayGoOn() && iteration < budgets.maxCorrectionIterations && !overBudget()) {
       iteration++
       journal.append('stage.started', { stage: 'correct' })
-      let kept = 0
       try {
-        kept = await numericCorrection(up, journal, v.review, criteria().tolerance)
-        if (kept) v = await check('final', iteration, `final-${iteration}-numeric`)
-        if (mayGoOn() && !overBudget()) {
-          log(`criteria not met after numeric correction: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
-          const fix = await session(structuralTask(v.failed, v.review, criteria()))
-          handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
-          v = await check('final', iteration, `final-${iteration}`)
-        }
+        log(`criteria not met: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
+        const fix = await session(structuralTask(partTask(), v.failed, v.review, criteria()))
+        handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
+        v = await check('final', iteration, `final-${iteration}`)
       } catch (e) {
         // The model built so far is still worth exporting for review: the corrections stop, the job goes on.
         correctionFailed = true
         journal.append('progress.reported', { stage: 'correct', message: `correction failed: ${e instanceof Error ? e.message : e}` })
       }
-      journal.append('stage.finished', { stage: 'correct', ok: v.met, info: { iteration, kept } })
+      journal.append('stage.finished', { stage: 'correct', ok: v.met, info: { iteration } })
     }
     if (mayGoOn() && iteration >= budgets.maxCorrectionIterations) journal.append('budget.exceeded', { what: 'corrections', used: iteration, limit: budgets.maxCorrectionIterations })
     await proxy.close()
@@ -492,6 +608,14 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     result.step = step.path
     result.project = await saveProject(up, join(outDir, `${stem}${PROJECT_EXT}`), join(jobDir, 'export'))
     journal.append('stage.finished', { stage: 'export', ok: true, info: { step: step.path, bytes: step.bytes, verify: step.verify } })
+    // The STEP read back judged too: a deliverable that is not one valid solid fails, whatever the scan says.
+    const verify = step.verify as { ok?: unknown; parts?: unknown; bodies?: unknown } | null
+    if (verify && typeof verify === 'object') {
+      const parts = typeof verify.parts === 'number' ? verify.parts : Array.isArray(verify.bodies) ? verify.bodies.length : undefined
+      const metrics = { ...v.metrics, stepOk: verify.ok === true, ...(parts === undefined ? {} : { stepParts: parts }) }
+      v = { ...v, metrics, ...evaluate(metrics, criteria()) }
+      journal.append('validation.result', { metrics, met: v.met, failed: v.failed, profile: profileName(), criteria: criteria(), phase: 'final', iteration, byFeature: v.review.byFeature })
+    }
     const hit = journal.events().find((e): e is JournalEvent<'budget.exceeded'> => e.type === 'budget.exceeded' && e.seq > (before.at(-1)?.seq ?? 0))
     const reason = live.accepted
       ? undefined
@@ -507,8 +631,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
               ? `budget exhausted (${hit.data.what})`
               : undefined
     result.status = reason ? 'needs_review' : 'done'
-    journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started, ...(reason ? { reason: hit && !live.stopRequested && !reason.startsWith('budget') ? `${reason} (budget: ${hit.data.what})` : reason } : {}) })
-    // Accepted during the run: approved as the person said, whatever the criteria (the report still shows them).
+    journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started, criteriaMet: v.met, ...(reason ? { reason: hit && !live.stopRequested && !reason.startsWith('budget') ? `${reason} (budget: ${hit.data.what})` : reason } : {}) })
+    // Accepted during the run: approved as the person said, whatever the criteria (job.finished keeps their verdict).
     if (live.accepted) journal.append('job.approved', {})
     writeReport(journal.events(), outDir, stem, cfg)
     log(`STEP written: ${step.path} (${step.bytes} bytes), status ${result.status}${reason ? ` (${reason})` : ''}`)

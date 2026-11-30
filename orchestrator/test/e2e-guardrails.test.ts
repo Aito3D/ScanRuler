@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Analysis, plan, exit criteria, auto-correction, budgets and the report, with
+// Analysis, plan, exit criteria, the correction pass, budgets and the report, with
 // the mock agent on the plate with a Ø10 hole.
 // Needs Chrome and the upstream build; skipped without them.
 import { test } from 'node:test'
@@ -37,25 +37,25 @@ async function run(env: Record<string, string>, budgets: Partial<Config['budgets
 }
 const of = <T extends JournalEvent['type']>(events: JournalEvent[], type: T) => events.filter((e) => e.type === type) as JournalEvent<T>[]
 
-test('a numeric error is corrected without the LLM; analysis, plan and report are made', { skip, timeout: 300_000 }, async () => {
-  const { r, events } = await run({ EITRI_MOCK_HOLE: '10', EITRI_MOCK_HEIGHT_OFF: '0.4', EITRI_MOCK_LABEL_WRONG: '1' })
+test('analysis, plan, hand-over checks, the STEP judged, and the report', { skip, timeout: 300_000 }, async () => {
+  const { r, events } = await run({ EITRI_MOCK_HOLE: '10', EITRI_MOCK_LABEL_WRONG: '1' })
   assert.equal(r.status, 'done', r.error)
   const [analysis] = of(events, 'analysis.created')
   assert.equal(analysis.data.graph.cylinders.length, 1)
   assert.equal(analysis.data.graph.cylinders[0].kind, 'hole')
   assert.equal(of(events, 'plan.created')[0].data.by, 'mock')
   const finals = of(events, 'validation.result').filter((e) => e.data.phase === 'final')
-  assert.equal(finals[0].data.met, false, 'the 0.4 mm too tall plate fails at first')
-  const tried = of(events, 'correction.tried')
-  assert.ok(tried.some((t) => t.data.feature === 'Block' && t.data.kept), 'the block height was refitted and kept')
   assert.equal(finals.at(-1)!.data.met, true)
+  assert.equal(finals.at(-1)!.data.metrics.stepParts, 1, 'the exported STEP read back: one solid')
+  assert.equal(finals.at(-1)!.data.metrics.stepOk, true)
+  assert.equal(of(events, 'job.finished')[0].data.criteriaMet, true)
+  assert.equal(of(events, 'correction.tried').length, 0, 'no numeric refit pass')
   assert.equal(of(events, 'agent.ended').length, 1, 'no second agent session was needed')
   assert.ok(of(events, 'validation.result').some((e) => e.data.phase === 'checkpoint'), 'checkpoints are validated too')
   const report = readFileSync(join(r.outDir, 'report.md'), 'utf8')
   assert.match(report, /Terminée/)
-  assert.match(report, /Block : cotes réajustées au scan, .* — conservée/)
   const handovers = of(events, 'tool.result').filter((e) => e.data.tool === 'finish_job').map((e) => e.data.ok)
-  assert.deepEqual(handovers, [false, true], 'a hand-over naming no real feature is sent back once')
+  assert.deepEqual(handovers, [false, true], 'sent back once for the misnamed feature')
   assert.doesNotMatch(report, /non indiqué/, 'every feature of the model is labelled')
   assert.ok(existsSync(join(r.outDir, 'report.json')))
 })

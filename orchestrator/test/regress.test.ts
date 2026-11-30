@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fixtureSet, regressTable, SYNTHETIC, type RegressResult } from '../src/regress.ts'
+import { benchFromJob, compareRegress, fixtureSet, referenceChecks, regressTable, resultReadings, SYNTHETIC, type RegressResult } from '../src/regress.ts'
+import { Journal } from '../src/journal.ts'
+import { appendMetrics } from '../src/metrics.ts'
 import { upstreamStatus } from '../src/sync-check.ts'
 import { readPin, type RunMetrics } from '../src/metrics.ts'
 import { REPO } from '../src/upstream-adapter/index.ts'
@@ -60,7 +62,7 @@ const metrics = (o: Partial<RunMetrics> = {}): RunMetrics => ({
   costUsd: 1.234,
   durationMs: 61_400,
   agentSessions: 1,
-  corrections: { tried: 0, kept: 0 },
+  accepted: false,
   upstream: { appVersion: null, pinned: null },
   ...o,
 })
@@ -112,4 +114,53 @@ test('sync:check reads the pin and the app version, and counts nothing it cannot
   assert.equal(s.appVersion, JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).version)
   for (const n of [s.heldSincePin, s.behindUpstream]) assert.ok(Number.isNaN(n) || (Number.isInteger(n) && n >= 0), String(n))
   if (!s.held) assert.ok(Number.isNaN(s.heldSincePin), 'no upstream branch: no count')
+})
+
+test('a real job becomes a fixture: its scan, profile, brief and notes, and its result as the reference', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-bench-'))
+  const dir = join(root, 'fixtures')
+  mkdirSync(dir)
+  const scan = join(root, 'taken.stl')
+  writeFileSync(scan, 'solid')
+  const j = new Journal(join(root, 'jobs', 'J1', 'journal.jsonl'))
+  j.append('job.created', { jobId: 'J1', scan, units: 'mm', source: 'cap batterie.stl' })
+  j.append('job.profile_set', { profile: 'fonderie' })
+  j.append('job.brief_set', { text: 'battery cover' })
+  j.append('note.created', { noteId: 'n1', text: 'add 1 mm fillets', priority: 'correction', anchor: { kind: 'part' } })
+  j.append('validation.result', { metrics: { withinPct: 88.5, p99: 0.7, volumeErrorPct: 1.2 }, met: false, failed: [], profile: 'fonderie', criteria: { tolerance: 0.3, minWithinPct: 80, maxDeviation: 1, maxVolumeErrorPct: 5 }, phase: 'final', iteration: 0 } as any)
+  appendMetrics(root, { jobId: 'J1', turns: 40, costUsd: 3.5 } as RunMetrics)
+  appendMetrics(root, { jobId: 'J1', turns: 10, costUsd: 1 } as RunMetrics)
+  const path = benchFromJob('J1', root, dir)
+  assert.equal(path, join(dir, 'cap_batterie.stl'))
+  assert.equal(readFileSync(path, 'utf8'), 'solid')
+  const e = JSON.parse(readFileSync(join(dir, 'expectations.json'), 'utf8')).cap_batterie
+  assert.equal(e.profile, 'fonderie')
+  assert.match(e.brief, /^battery cover\n\nWhat the person asked for .*:\n- add 1 mm fillets$/s)
+  assert.deepEqual(e.reference, { withinPct: 88.5, p99: 0.7, volumeErrorPct: 1.2, costUsd: 4.5, turns: 50 })
+})
+
+test('two runs of the set compared per fixture', () => {
+  const r = (withinPct: number, costUsd: number, turns: number) => ({ results: [{ fixture: 'cap', ok: true, checks: [], metrics: { withinPct, costUsd, turns, durationMs: 600_000 } as RunMetrics }] })
+  const out = compareRegress(r(80, 10, 100), r(85.5, 4, 60))
+  assert.match(out, /cap +80\.0 % → 85\.5 % \(\+5\.5 %\) +10\.00 \$ → 4\.00 \$ \(-6\.00 \$\) +100 → 60 +10\.0 min → 10\.0 min/)
+})
+
+test('a run set against its job: within, p99, volume error and feature count, each with a small margin', () => {
+  const ref = { withinPct: 90, p99: 0.5, volumeErrorPct: 1, features: 20, costUsd: 3 }
+  const ok = (got: Parameters<typeof referenceChecks>[0]) => Object.fromEntries(referenceChecks(got, ref).map((c) => [c.what, c.ok]))
+  assert.deepEqual(ok({ withinPct: 88.5, p99: 0.58, volumeErrorPct: 1.9, features: 26 }), { 'within vs the job': true, 'p99 vs the job': true, 'volume error vs the job': true, 'features vs the job': true }, 'within the margins')
+  assert.deepEqual(ok({ withinPct: 87.5, p99: 0.65, volumeErrorPct: 2.5, features: 13 }), { 'within vs the job': false, 'p99 vs the job': false, 'volume error vs the job': false, 'features vs the job': false })
+  assert.equal(ok({ features: 27 })['features vs the job'], false, 'far more features is no better a model')
+  assert.deepEqual(referenceChecks({ withinPct: 50 }, {}), [], 'nothing to compare without a reference reading')
+})
+
+test('the reference is the result: the chosen snapshot when the person took one, with the validation made just before it', () => {
+  let seq = 0
+  const ev = (type: string, data: unknown) => ({ seq: ++seq, ts: 't', type, data }) as never
+  const snap = (n: number, features: number) => ev('snapshot.created', { n, afterTool: 'checkpoint', dir: '/d', model: null, project: `/p${n}`, features: Array.from({ length: features }, (_, i) => ({ name: `F${i}` })), metrics: null, scanPose: null })
+  const val = (withinPct: number, phase: string) => ev('validation.result', { metrics: { withinPct, p99: 0.4, volumeErrorPct: 0.5 }, met: false, failed: [], profile: 'usine', criteria: {}, phase, iteration: 0 })
+  const events = [ev('job.created', { jobId: 'j', scan: '/s.stl', units: 'mm' }), val(80, 'checkpoint'), snap(1, 5), val(85, 'checkpoint'), snap(2, 8), val(70, 'final'), ev('job.finished', { status: 'needs_review', step: '/s', project: '/p', durationMs: 1 })]
+  assert.deepEqual(resultReadings(events), { withinPct: 70, p99: 0.4, volumeErrorPct: 0.5, features: 8 }, 'the run’s own result: its final validation, its last model')
+  events.push(ev('job.result_chosen', { n: 1, step: '/s1', project: '/p1' }), ev('job.approved', {}))
+  assert.deepEqual(resultReadings(events), { withinPct: 80, p99: 0.4, volumeErrorPct: 0.5, features: 5 }, 'checkpoint 1 and its own validation')
 })

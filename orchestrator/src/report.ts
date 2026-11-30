@@ -21,6 +21,8 @@ export interface ReportData {
   jobId: string
   status: string
   reason: string | null
+  /** The last result's verdict apart from its status: false on a job done because the person accepted it. */
+  criteriaMet: boolean | null
   scan: string | null
   profile: { name: string; label: string }
   validation: EventMap['validation.result'] | null
@@ -28,7 +30,6 @@ export interface ReportData {
   roundings: EventMap['agent.finished']['roundings']
   questions: EventMap['question.opened'][]
   notes: ReturnType<typeof jobState>['notes']
-  corrections: EventMap['correction.tried'][]
   budgets: EventMap['budget.exceeded'][]
   usage: { turns: number; input: number; cached: number; output: number; model: string }
   durationMs: number | null
@@ -56,6 +57,7 @@ export function reportData(events: JournalEvent[], cfg: Config): ReportData {
     jobId: s.jobId ?? '',
     status: s.status,
     reason: s.endReason,
+    criteriaMet: s.criteriaMet,
     scan: s.scan,
     profile: { name: p.name, label: p.profile.label },
     validation: all(events, 'validation.result').filter((e) => e.data.phase === 'final').at(-1)?.data ?? null,
@@ -63,7 +65,6 @@ export function reportData(events: JournalEvent[], cfg: Config): ReportData {
     roundings: finished?.roundings ?? [],
     questions: all(run, 'question.opened').map((e) => e.data),
     notes: s.notes,
-    corrections: all(run, 'correction.tried').map((e) => e.data),
     budgets: all(run, 'budget.exceeded').map((e) => e.data),
     usage: {
       turns: usage.filter((e) => e.data.turn > 0).length,
@@ -87,12 +88,16 @@ function criteriaRows(v: EventMap['validation.result']): unknown[][] {
     [fr.criterion.deviation, `≤ ${c.maxDeviation} mm`, m.p99 === undefined ? fr.notMeasured : `${m.p99.toFixed(3)} mm`, failed('deviation') ? fr.ko : fr.ok],
     [fr.criterion.place, `≤ ${c.maxDeviation} mm`, m.worstPlace === undefined ? fr.notMeasured : `${m.worstPlace.toFixed(2)} mm`, failed('place') ? fr.ko : fr.ok],
     [fr.criterion.volume, `≤ ${c.maxVolumeErrorPct} %`, m.volumeErrorPct === undefined ? fr.notMeasured : `${m.volumeErrorPct.toFixed(2)} %`, failed('volume') ? fr.ko : fr.ok],
+    // Read off the exported STEP: absent from a validation made before the export.
+    ...(m.stepOk === undefined ? [] : [[fr.criterion.step, fr.ok, m.stepOk ? fr.ok : fr.ko, failed('step') ? fr.ko : fr.ok]]),
+    ...(m.stepParts === undefined ? [] : [[fr.criterion.parts, '1', m.stepParts, failed('parts') ? fr.ko : fr.ok]]),
   ]
 }
 
 export function reportMarkdown(d: ReportData, events: JournalEvent[]): string {
   const out: string[] = [`# ${fr.title(d.jobId)}`, '', fr.generated(new Date().toLocaleString('fr-FR')), '']
-  out.push(`## ${fr.result}`, '', `**${fr.status[d.status] ?? d.status}**${d.reason ? ` — ${fr.reason} : ${d.reason}` : ''}`, '')
+  const status = d.status === 'done' && d.criteriaMet === false ? fr.acceptedNotMet : (fr.status[d.status] ?? d.status)
+  out.push(`## ${fr.result}`, '', `**${status}**${d.reason ? ` — ${fr.reason} : ${d.reason}` : ''}`, '')
   if (d.scan) out.push(`${fr.scan} : \`${basename(d.scan)}\` · ${fr.units} : mm`, '')
 
   out.push(`## ${fr.criteria}`, '', fr.profile(d.profile.name, d.profile.label), '')
@@ -113,9 +118,6 @@ export function reportMarkdown(d: ReportData, events: JournalEvent[]): string {
 
   out.push(`## ${fr.notes}`, '')
   out.push(d.notes.length ? d.notes.map((x) => `- [${fr.priority[x.priority]}, ${fr.noteStatus[x.status] ?? x.status}] ${x.text}${x.reply ? ` — *${fr.reply}* ${x.reply}` : ''}`).join('\n') : fr.noNotes, '')
-
-  out.push(`## ${fr.corrections}`, '')
-  out.push(d.corrections.length ? d.corrections.map((c) => `- ${fr.correctionLine(c.feature, c.how, `${n(c.before.withinPct, 1)} %`, `${n(c.after.withinPct, 1)} %`, c.kept)}`).join('\n') : fr.noCorrections, '')
 
   const validations = all(runOf(events), 'validation.result')
   if (validations.length) out.push(`## ${fr.validations}`, '', validations.map((v) => `- ${fr.validationLine(v.data.phase, v.data.iteration, v.data.met, `${n(v.data.metrics.withinPct, 1)} %`)}`).join('\n'), '')

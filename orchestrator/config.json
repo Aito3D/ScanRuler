@@ -7,7 +7,8 @@
   },
   "agent": {
     "model": null,
-    "planModel": null,
+    "planModel": "claude-sonnet-5-5",
+    "sessionPerGroup": true,
     "models": [
       { "id": "claude-opus-5-5", "label": "Opus 5.5" },
       { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5" },
@@ -17,10 +18,10 @@
   },
   "defaultProfile": "usine",
   "profiles": {
-    "usine": { "label": "Machined part", "tolerance": 0.1, "minWithinPct": 90, "maxDeviation": 0.3, "maxVolumeErrorPct": 2 },
-    "impression": { "label": "3D-printed part", "tolerance": 0.2, "minWithinPct": 85, "maxDeviation": 0.6, "maxVolumeErrorPct": 3 },
-    "fonderie": { "label": "Cast part", "tolerance": 0.3, "minWithinPct": 80, "maxDeviation": 1, "maxVolumeErrorPct": 5 },
-    "libre": { "label": "Free form", "tolerance": 0.5, "minWithinPct": 75, "maxDeviation": 1.5, "maxVolumeErrorPct": 8 }
+    "usine": { "label": "Machined part", "tolerance": 0.1, "minWithinPct": 90, "maxDeviation": 0.3, "maxVolumeErrorPct": 2, "edgeBreak": 0.2 },
+    "impression": { "label": "3D-printed part", "tolerance": 0.2, "minWithinPct": 85, "maxDeviation": 0.6, "maxVolumeErrorPct": 3, "edgeBreak": 0.5 },
+    "fonderie": { "label": "Cast part", "tolerance": 0.3, "minWithinPct": 80, "maxDeviation": 1, "maxVolumeErrorPct": 5, "edgeBreak": 1 },
+    "libre": { "label": "Free form", "tolerance": 0.5, "minWithinPct": 75, "maxDeviation": 1.5, "maxVolumeErrorPct": 8, "edgeBreak": 0.5 }
   },
   "budgets": {
     "maxCorrectionIterations": 2,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Starting an ended job again from its scan, with another profile, agent or brief, from the pilot window.
+// Starting a job again from its scan, with another profile, agent or brief, from the pilot window.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
@@ -39,29 +39,25 @@ const restart = async (body: object) => {
   return { status: r.status, error: ((await r.json()) as { error?: string }).error }
 }
 
-test('an ended job starts again with what was changed, the settings written before it is queued', async () => {
+test('a job starts again with what was changed, the settings handed to the queue in one go', async () => {
   const r = await restart({ jobId: 'failed', profile: 'fonderie', model: 'claude-sonnet-5-5', auth: null, brief: '  A cable clamp; the holes are 6 mm.  ' })
   assert.equal(r.status, 202, r.error)
-  assert.deepEqual(calls, [
-    ['setProfile', 'failed', 'fonderie'],
-    ['setAgent', 'failed', 'claude-sonnet-5-5', null],
-    ['setBrief', 'failed', 'A cable clamp; the holes are 6 mm.'],
-    ['requeue', 'failed', 'fresh', 'started again from the scan by the person'],
-  ])
+  assert.deepEqual(calls, [['restart', 'failed', { profile: 'fonderie', agentSet: true, model: 'claude-sonnet-5-5', auth: null, brief: '  A cable clamp; the holes are 6 mm.  ' }]])
 })
 
-test('what is left out stays as the job had it; a done job can start again too', async () => {
+test('what is left out stays as the job had it; a done job and a running one can start again too', async () => {
   assert.equal((await restart({ jobId: 'done' })).status, 202)
-  assert.deepEqual(calls, [['requeue', 'done', 'fresh', 'started again from the scan by the person']])
+  assert.deepEqual(calls, [['restart', 'done', {}]])
+  assert.equal((await restart({ jobId: 'running', profile: 'usine' })).status, 202)
+  assert.deepEqual(calls, [['restart', 'running', { profile: 'usine' }]])
 })
 
-test('nothing is written when a setting is refused, nor for a job still running', async () => {
+test('nothing is written when a setting is refused', async () => {
   for (const [body, error] of [
     [{ jobId: 'failed', profile: 'nope' }, /no profile nope/],
     [{ jobId: 'failed', model: 'gpt-9' }, /no model gpt-9/],
     [{ jobId: 'failed', auth: 'api_key' }, /no API key/],
     [{ jobId: 'failed', brief: 'x'.repeat(4001) }, /brief: up to 4000/],
-    [{ jobId: 'running', profile: 'usine' }, /running: only an ended job/],
   ] as const) {
     const r = await restart(body)
     assert.equal(r.status, 400, JSON.stringify(body))

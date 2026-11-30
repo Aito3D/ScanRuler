@@ -52,11 +52,15 @@ export interface Metrics {
   worstPlace?: number
   /** Places left out of worstPlace and volumeErrorPct: the person asked for the difference (a note there, the brief), or the scan lacks what the model restores. */
   excused?: { kind: string; mm3?: number; maxDepth?: number; at?: number[]; why: string }[]
+  /** The exported STEP read back by upstream: valid and closed (absent before the export, and in older journals). */
+  stepOk?: boolean
+  /** Solid parts in that STEP: one part is one body. */
+  stepParts?: number
 }
 
 /** One exit criterion not reached: what, the value read, the limit. */
 export interface Failed {
-  criterion: 'bodies' | 'within' | 'deviation' | 'volume' | 'place'
+  criterion: 'bodies' | 'within' | 'deviation' | 'volume' | 'place' | 'step' | 'parts'
   value: number | null
   limit: number
 }
@@ -83,9 +87,12 @@ export interface FeatureGraph {
   noise: number | null
   planes: { id: string; normal: number[]; offset: number; area: number; sigma: number; box: { min: number[]; max: number[] } }[]
   cylinders: { id: string; kind: 'hole' | 'boss'; radius: number; axis: number[]; point: number[]; from: number; to: number; sigma: number; area: number }[]
-  axes: { id: string; dir: number[]; point: number[]; radii: number[] }[]
+  /** of: the coaxial cylinders (absent in older journals). */
+  axes: { id: string; dir: number[]; point: number[]; radii: number[]; of?: string[] }[]
   extrusions: { dir: number[]; depth: number; planes: string[] }[]
-  symmetries: { normal: number[]; offset: number; planes: string[] }[]
+  /** twins: planes and cylinders that mirror each other across it; matchedPct: the share of their area that has a twin
+   *  (a straddling face is its own), the plane's evidence. Both absent in older journals. */
+  symmetries: { normal: number[]; offset: number; planes: string[]; twins?: [string, string][]; matchedPct?: number }[]
   patterns: { kind: 'circular' | 'linear'; of: string[]; count: number; detail: string }[]
   notes: string[]
 }
@@ -119,6 +126,9 @@ export interface EventMap {
   'correction.tried': { feature: string; how: string; before: Metrics; after: Metrics; kept: boolean }
   /** Back in the queue: re-queued by the person, or for a correction pass after notes on the result. */
   'job.queued': { reason: string; mode: RunMode }
+  /** The person asked a running or paused job to start again from the scan: its run is stopped, then the job is
+   *  queued afresh with these settings (left out: kept as they are; agentSet: model and auth were chosen). */
+  'job.restart_requested': { profile?: string; model?: string | null; auth?: AuthMode | null; agentSet?: boolean; brief?: string }
   /** A run begins: from the scan, or (correction) from the last exported project and its feature history. */
   /** auth and model: what this run actually uses (absent in journals written before). */
   'job.started': { mode: RunMode; attempt: number; auth?: AuthMode; model?: string | null }
@@ -136,7 +146,8 @@ export interface EventMap {
   /** A clean halt asked for: by the controls, or by a note of priority stop. */
   /** accepted: the person found the model good as it stands; the run validates and exports it, without corrections, and ends approved. */
   'job.stop_requested': { rid?: string; noteId?: string; accepted?: boolean }
-  'job.finished': { status: 'done' | 'needs_review'; step: string; project: string; durationMs: number; reason?: string }
+  /** criteriaMet: the last validation's verdict, apart from the status: a job the person accepted is done whatever it says. */
+  'job.finished': { status: 'done' | 'needs_review'; step: string; project: string; durationMs: number; reason?: string; criteriaMet?: boolean }
   'job.failed': { error: string; durationMs: number }
   /** The person looked at a result that needed review and found it good: the job is done. */
   'job.approved': { rid?: string }
@@ -174,6 +185,8 @@ export interface EventMap {
      *  the scan file's coordinates moved into the model's frame. */
     scanPose: { r: number[]; t: number[] } | null
   }
+  /** A snapshot's project deleted to save room (a newer one between checkpoints replaced it): it can no longer be the result. */
+  'snapshot.project_dropped': { n: number }
   'validation.result': {
     metrics: Metrics
     met: boolean

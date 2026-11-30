@@ -6,9 +6,12 @@ import { parsePlan, planFromGraph } from '../src/core/plan.ts'
 import { checkConfig, loadConfig, profileOf } from '../src/config.ts'
 /** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
 const NO_LOCAL = '/nonexistent/eitri/config.local.json'
-import { fitsBetter } from '../src/correct.ts'
 import { reportData, reportMarkdown } from '../src/report.ts'
 import type { JournalEvent } from '../src/journal.ts'
+import { cachedReadings } from '../src/run.ts'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const c = { tolerance: 0.1, minWithinPct: 90, maxDeviation: 0.3, maxVolumeErrorPct: 2 }
 
@@ -26,6 +29,36 @@ test('a deep place fails the exit even when the shares pass: a hole not cut', ()
   assert.equal(evaluate({ ...ok, worstPlace: 0.2 }, c).met, true)
 })
 
+test('the exported STEP is judged once read back: valid, and exactly one solid', () => {
+  const ok = { bodies: 1, withinPct: 95, p99: 0.2, volumeErrorPct: 1 }
+  assert.equal(evaluate({ ...ok, stepOk: true, stepParts: 1 }, c).met, true)
+  assert.deepEqual(evaluate({ ...ok, stepOk: false, stepParts: 2 }, c).failed, [
+    { criterion: 'step', value: 0, limit: 1 },
+    { criterion: 'parts', value: 2, limit: 1 },
+  ])
+  assert.equal(evaluate(ok, c).met, true, 'before the export (checkpoints, the first final check) nothing is read off a STEP')
+})
+
+test('a job the person accepted is done, and the report says its criteria were not met', () => {
+  let seq = 0
+  const ev = (type: string, data: unknown) => ({ seq: ++seq, ts: '2026-11-29T10:00:00.000Z', type, data }) as JournalEvent
+  const events = [
+    ev('job.created', { jobId: 'j1', scan: '/x/plate.stl', units: 'mm' }),
+    ev('job.started', { mode: 'fresh', attempt: 1 }),
+    ev('validation.result', { metrics: { bodies: 1, withinPct: 32.7, volumeErrorPct: 26.5, stepOk: true, stepParts: 2 }, met: false, failed: [{ criterion: 'parts', value: 2, limit: 1 }], profile: 'usine', criteria: c, phase: 'final', iteration: 0 }),
+    ev('job.finished', { status: 'done', step: '/o/plate.step', project: '/o/plate.scanruler', durationMs: 1, criteriaMet: false }),
+    ev('job.approved', {}),
+  ]
+  const d = reportData(events, loadConfig(NO_LOCAL))
+  assert.deepEqual([d.status, d.criteriaMet], ['done', false])
+  const md = reportMarkdown(d, events)
+  assert.match(md, /\*\*Acceptée, critères non atteints\*\*/)
+  assert.match(md, /\| STEP relu valide \| ✓ \| ✓ \| ✓ \|/)
+  assert.match(md, /\| Solides dans le STEP \| 1 \| 2 \| ✗ \|/)
+  const met = [...events.slice(0, 3), ev('job.finished', { status: 'done', step: '/o/plate.step', project: '/o/plate.scanruler', durationMs: 1, criteriaMet: true })]
+  assert.match(reportMarkdown(reportData(met, loadConfig(NO_LOCAL)), met), /\*\*Terminée\*\*/)
+})
+
 test('the 99th percentile shrugs off a few stray points, but counts points beyond reach as far', () => {
   const d = new Float32Array(1000).fill(0.01)
   d[0] = 5
@@ -37,12 +70,6 @@ test('the 99th percentile shrugs off a few stray points, but counts points beyon
   assert.equal(evaluate({ bodies: 1, withinPct: 95, p99: Infinity, volumeErrorPct: 1 }, c).met, false)
   assert.equal(quantileAbs(new Float32Array([NaN]), 0.99), Infinity)
   assert.equal(quantileAbs(new Float32Array([]), 0.99), undefined)
-})
-
-test('a correction is kept only when the model clearly fits better', () => {
-  assert.ok(fitsBetter({ withinPct: 60, volumeErrorPct: 3 }, { withinPct: 95, volumeErrorPct: 1 }))
-  assert.ok(!fitsBetter({ withinPct: 60, volumeErrorPct: 1 }, { withinPct: 60.2, volumeErrorPct: 1 }), 'noise is not better')
-  assert.ok(!fitsBetter({ withinPct: 60, volumeErrorPct: 1 }, { withinPct: 80, volumeErrorPct: 4 }), 'more material wrong')
 })
 
 test('plans: the JSON in an answer is read and checked, anything else refused', () => {
@@ -61,6 +88,7 @@ test('config: the shipped one loads; mistakes are refused with where they are', 
   assert.equal(profileOf(cfg, 'nope').name, cfg.defaultProfile)
   assert.throws(() => checkConfig({ ...cfg, defaultProfile: 'nope' }), /defaultProfile/)
   assert.throws(() => checkConfig({ ...cfg, profiles: { x: { ...cfg.profiles[cfg.defaultProfile], minWithinPct: 120 } } }), /percentage/)
+  assert.throws(() => checkConfig({ ...cfg, profiles: { x: { ...cfg.profiles[cfg.defaultProfile], edgeBreak: -1 } } }), /edgeBreak/)
   assert.throws(() => checkConfig({ ...cfg, auth: { ...cfg.auth, mode: 'oauth' as never } }), /auth.mode/)
   assert.throws(() => checkConfig({ ...cfg, pricing: { currency: 'USD', models: { m: { input: -1, output: 1, cacheRead: 0, cacheWrite: 0 } } } }), /pricing.models.m.input/)
   assert.throws(() => checkConfig({ ...cfg, pricing: { currency: 'dollars', models: {} } }), /pricing.currency/)
@@ -88,4 +116,20 @@ test('the report says what was measured, inferred and rounded, and what failed',
   assert.match(md, /1 fonction\(s\) sans étayage/)
   assert.match(md, /\| thickness \| 8.02 \| 8 \| scan noise \|/)
   assert.match(md, /Hole through\? — \*hypothèse retenue :\* Through\./)
+})
+
+test('the scan readings are read once per scan content and app build, then taken from the cache', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-analyze-'))
+  const scan = join(root, 'part.stl')
+  writeFileSync(scan, 'solid a')
+  let reads = 0
+  const read = async () => ({ bounds: { min: [0, 0, 0], max: [1, 1, 1] }, noise: ++reads, notes: [], regions: [], curvedRuns: [] })
+  assert.deepEqual([(await cachedReadings(root, scan, '0.12.0-abc', read)).cached, reads], [false, 1])
+  const again = await cachedReadings(root, scan, '0.12.0-abc', read)
+  assert.deepEqual([again.cached, again.readings.noise, reads], [true, 1, 1], 'the same scan, the same build: no upstream call')
+  assert.equal((await cachedReadings(root, scan, '0.12.0-def', read)).cached, false, 'a rebuilt app reads again')
+  writeFileSync(scan, 'solid b')
+  assert.equal((await cachedReadings(root, scan, '0.12.0-abc', read)).cached, false, 'another scan under the same name reads again')
+  assert.equal((await cachedReadings(root, scan, null, read)).cached, false, 'no build id: nothing cached')
+  assert.equal(reads, 4)
 })

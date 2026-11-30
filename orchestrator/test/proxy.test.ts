@@ -4,36 +4,48 @@
 // notes reach the agent.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { keptSnapshots } from '../../shared/src/jobState.ts'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Journal, applyEvent, jobState, type JournalEvent } from '../src/journal.ts'
-import { AGENT_TOOL_PATTERN, PROXY_SERVER_NAME, startProxy, type BudgetHit, type ProxyOptions } from '../src/proxy.ts'
-import type { RawResult, Upstream, UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { AGENT_TOOL_PATTERN, MCP_OUTPUT_TOKENS, PROXY_SERVER_NAME, startProxy, type BudgetHit, type ProxyOptions } from '../src/proxy.ts'
+import { PROXY_INSTRUCTIONS, type RawResult, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const schema = { type: 'object' as const }
 const TOOLS: UpstreamTool[] = [
-  { name: 'reverse_feature_add', inputSchema: schema },
+  { name: 'reverse_feature_add', inputSchema: { type: 'object', properties: { detail: { type: 'string', enum: ['none', 'brief', 'full'] } } } },
   { name: 'reverse_feature_list', inputSchema: schema, annotations: { readOnlyHint: true } },
   { name: 'scanruler_batch', inputSchema: schema },
   { name: 'scan_open', inputSchema: schema },
   { name: 'reverse_export_step', inputSchema: schema },
   { name: 'mesh_cut', inputSchema: schema },
+  { name: 'reverse_note_add', inputSchema: schema },
+  { name: 'guide_read', inputSchema: schema, annotations: { readOnlyHint: true } },
 ]
 
 /** An upstream that answers every forwarded call `ok`, has one feature named Base and no bodies. */
-function fakeUpstream(o: { features?: string[]; failRaw?: boolean } = {}) {
+function fakeUpstream(o: { features?: string[]; failRaw?: boolean; bodies?: boolean; saveFiles?: boolean; rawError?: string; rawText?: string } = {}) {
   const raw: [string, Record<string, unknown>][] = []
+  const calls: string[] = []
   const up: Upstream = {
     tools: async () => TOOLS,
     raw: async (tool, args = {}): Promise<RawResult> => {
       raw.push([tool, args])
       if (o.failRaw) throw new Error('tab crashed')
-      return { content: [{ type: 'text', text: `{"ran":"${tool}"}` }] }
+      if (o.rawError) return { content: [{ type: 'text', text: o.rawError }], isError: true }
+      return { content: [{ type: 'text', text: o.rawText ?? `{"ran":"${tool}"}` }] }
     },
-    call: async (tool) => {
+    call: async (tool, args: Record<string, any> = {}) => {
+      calls.push(tool)
+      if (o.saveFiles && tool === 'project_save') {
+        writeFileSync(args.path, 'p')
+        return { file: { path: args.path } }
+      }
+      if (o.bodies && tool === 'reverse_build') return { bodies: [{}] }
+      if (tool === 'reverse_body_compare') return { withinShare: 0.5, tolerance: 0.1 }
       if (tool === 'reverse_feature_list') return { features: (o.features ?? ['Base']).map((name) => ({ name })) }
       if (tool === 'reverse_build') return { bodies: [] }
       if (tool === 'session_state') return { scan: {} }
@@ -45,10 +57,10 @@ function fakeUpstream(o: { features?: string[]; failRaw?: boolean } = {}) {
     pids: () => [],
     close: async () => {},
   }
-  return { up, raw }
+  return { up, raw, calls }
 }
 
-async function setup(o: Partial<ProxyOptions> & { features?: string[]; failRaw?: boolean; before?: (j: Journal) => void } = {}) {
+async function setup(o: Partial<ProxyOptions> & { features?: string[]; failRaw?: boolean; bodies?: boolean; saveFiles?: boolean; rawError?: string; rawText?: string; before?: (j: Journal) => void } = {}) {
   const jobDir = mkdtempSync(join(tmpdir(), 'eitri-proxy-'))
   const journal = new Journal(join(jobDir, 'journal.jsonl'))
   journal.append('job.created', { jobId: 'j', scan: '/s.stl', units: 'mm' })
@@ -56,7 +68,7 @@ async function setup(o: Partial<ProxyOptions> & { features?: string[]; failRaw?:
   o.before?.(journal)
   const live = jobState(journal.events())
   journal.onEvent((e) => applyEvent(live, e))
-  const { up, raw } = fakeUpstream(o)
+  const { up, raw, calls } = fakeUpstream(o)
   const proxy = await startProxy({ up, journal, jobDir, live, ...o })
   const server = proxy.mcpConfig().mcpServers[PROXY_SERVER_NAME] as { url: string; headers: Record<string, string> }
   const client = new Client({ name: 'test', version: '0' })
@@ -70,7 +82,7 @@ async function setup(o: Partial<ProxyOptions> & { features?: string[]; failRaw?:
     await client.close()
     await proxy.close()
   }
-  return { proxy, server, journal, live, raw, call, of, close, jobDir }
+  return { proxy, server, journal, live, raw, calls, call, of, close, jobDir, client }
 }
 
 test('only /mcp with the bearer token is served', async () => {
@@ -103,7 +115,8 @@ test('the agent is offered its upstream tools and Eitri own, never the blocked o
       }
     })()
     const names = tools.map((t) => t.name).sort()
-    assert.deepEqual(names, ['checkpoint', 'finish_job', 'log_open_question', 'read_notes', 'report_progress', 'resolve_note', 'reverse_feature_add', 'reverse_feature_list', 'scanruler_batch'])
+    assert.deepEqual(names, ['checkpoint', 'finish_job', 'guide_read', 'log_open_question', 'read_notes', 'report_progress', 'resolve_note', 'reverse_feature_add', 'reverse_feature_list', 'scanruler_batch'])
+    assert.equal(p.client.getInstructions(), PROXY_INSTRUCTIONS, "Eitri's own line, not upstream's call to read whole guides")
   } finally {
     await p.close()
   }
@@ -194,13 +207,121 @@ test('a forwarded call that may change the model is followed by a snapshot; a re
     assert.equal(add.text, '{"ran":"reverse_feature_add"}')
     await p.call('reverse_feature_list')
     assert.deepEqual(p.raw.map(([t]) => t), ['reverse_feature_add', 'reverse_feature_list'])
-    assert.deepEqual(p.raw[0][1], { feature: { kind: 'extrude' } })
+    assert.equal(p.calls.filter((t) => t === 'reverse_export_step').length, 0, 'no STEP between checkpoints')
+    assert.deepEqual(p.raw[0][1], { feature: { kind: 'extrude' }, detail: 'brief' }, 'the compact answer where the agent gave no detail')
     const snaps = p.of('snapshot.created')
     assert.equal(snaps.length, 1)
     assert.equal(snaps[0].data.n, 1)
     assert.equal(snaps[0].data.afterTool, 'reverse_feature_add')
     assert.equal(snaps[0].data.project, '/p.scanruler', 'the first snapshot saves the project')
     assert.equal(p.live.snapshots, 1)
+  } finally {
+    await p.close()
+  }
+})
+
+test('changes close together share one snapshot, caught up at the next call after the interval and at the hand-over', async () => {
+  const p = await setup({ snapshotEveryMs: 200 })
+  try {
+    await p.call('reverse_feature_add')
+    await p.call('reverse_feature_add')
+    await p.call('reverse_feature_add')
+    assert.deepEqual(p.of('snapshot.created').map((e) => e.data.afterTool), ['reverse_feature_add'], 'the first at once, the next two wait')
+    await new Promise((r) => setTimeout(r, 250))
+    await p.call('reverse_feature_list')
+    assert.equal(p.of('snapshot.created').length, 2, 'caught up before the next call')
+    await p.call('reverse_feature_add')
+    await p.call('finish_job', { summary: 's', features: [{ name: 'Base', support: 'measured' }], roundings: [] })
+    assert.equal(p.of('snapshot.created').length, 3, 'the hand-over shows the model as it is')
+  } finally {
+    await p.close()
+  }
+})
+
+test('a checkpoint takes its score from the validation, not a second read of the scan, and lists the features', async () => {
+  const p = await setup({ bodies: true, snapshotEveryMs: 0, onCheckpoint: async () => ({ met: false, metrics: { bodies: 1, withinPct: 91.5, tolerance: 0.1, rms: 0.05, p95: 0.2, p99: 0.4 } }) })
+  try {
+    const cp = JSON.parse((await p.call('checkpoint')).text)
+    assert.equal(cp.metrics.withinPct, 91.5)
+    assert.deepEqual(cp.features, [{ name: 'Base' }])
+    assert.ok(!p.calls.includes('reverse_body_compare'))
+    await p.proxy.settle()
+    assert.equal(p.of('snapshot.created').at(-1)?.data.metrics?.withinPct, 91.5)
+    assert.ok(p.of('snapshot.created').at(-1)?.data.step !== undefined, 'a checkpoint asks for its STEP')
+    await p.call('reverse_feature_add')
+    await p.proxy.settle()
+    assert.ok(p.calls.includes('reverse_body_compare'), 'a snapshot between checkpoints reads its own score')
+  } finally {
+    await p.close()
+  }
+})
+
+test('only the newest project saved between checkpoints is kept; a checkpoint keeps its own', async () => {
+  let now = 0
+  const realNow = Date.now
+  Date.now = () => realNow() + now
+  const p = await setup({ saveFiles: true, snapshotEveryMs: 0 })
+  try {
+    // When a snapshot is journaled, the project the journal named before is still there: a crash then recovers from it.
+    // Noted, not asserted, in the listener: a throw there is caught as a failed snapshot and would pass unseen.
+    const named: string[] = []
+    const gone: string[] = []
+    p.journal.onEvent((e) => {
+      if (e.type !== 'snapshot.created') return
+      if (named.length && !existsSync(named.at(-1)!)) gone.push(named.at(-1)!)
+      if (e.data.project) named.push(e.data.project)
+    })
+    await p.call('reverse_feature_add')
+    now += 61_000
+    await p.call('reverse_feature_add')
+    await p.proxy.settle()
+    const [a, b] = p.of('snapshot.created').map((e) => e.data.project!)
+    assert.ok(!existsSync(a) && existsSync(b))
+    await p.call('checkpoint')
+    await p.proxy.settle()
+    const c = p.of('snapshot.created').at(-1)!.data.project!
+    assert.ok(!existsSync(b) && existsSync(c))
+    now += 61_000
+    await p.call('reverse_feature_add')
+    await p.proxy.settle()
+    assert.ok(existsSync(c), 'the checkpoint project stays')
+    assert.deepEqual(gone, [], 'no project deleted before the next one was journaled')
+    // The window reads which projects went: a snapshot whose project was deleted is offered as no result.
+    assert.deepEqual(p.of('snapshot.project_dropped').map((e) => e.data.n), [1, 2])
+    assert.deepEqual(keptSnapshots(p.journal.events()).map((e) => e.data.project !== null && existsSync(e.data.project)), [false, false, true, true])
+  } finally {
+    Date.now = realNow
+    await p.close()
+  }
+})
+
+test('a hand-over with a place still off is sent back once, with the hand-over\'s deliberate places passed to judge it', async () => {
+  const seen: unknown[] = []
+  const p = await setup({ onFinish: async (deliberate) => (seen.push(deliberate), [{ kind: 'excess', maxDepth: 3, at: [1, 2, 3] }]) })
+  try {
+    const args = { summary: 's', features: [{ name: 'Base', support: 'measured' }], roundings: [], deliberate: [{ at: [0, 0, 0], why: 'brief' }] }
+    const r = await p.call('finish_job', args)
+    assert.ok(r.isError)
+    assert.match(r.text, /1 place\(s\).*still off by more than the job.s maximum deviation.*"maxDepth":3/)
+    assert.deepEqual(seen, [[{ at: [0, 0, 0], why: 'brief' }]])
+    assert.equal(p.of('agent.finished').length, 0)
+    assert.equal((await p.call('finish_job', args)).isError, false, 'the second hand-over goes through')
+    assert.equal(p.of('agent.finished').length, 1)
+  } finally {
+    await p.close()
+  }
+})
+
+test('a lost tab is restarted from the last save and the agent told what is gone, a few times at most', async () => {
+  let restarted = 0
+  const p = await setup({ rawError: 'unavailable: The ScanRuler page closed the connection before it answered.', onPageLost: async () => `checkpoint ${++restarted}` })
+  try {
+    const r = await p.call('reverse_feature_add')
+    assert.ok(r.isError)
+    assert.match(r.text, /restarted the app and reloaded checkpoint 1\. .*reverse_feature_list/)
+    for (let i = 0; i < 4; i++) await p.call('reverse_feature_add')
+    assert.equal(restarted, 3)
+    assert.equal(p.of('snapshot.created').length, 0)
   } finally {
     await p.close()
   }
@@ -232,8 +353,8 @@ test('own tools journal progress and numbered questions; a bad stage is dropped'
     const unknown = await p.call('resolve_note', { noteId: 'nope', outcome: 'applied', reply: 'x' })
     assert.ok(unknown.isError)
     assert.match(unknown.text, /No note nope\. Open notes: none/)
-    const cp = JSON.parse((await p.call('checkpoint', { label: 'base' })).text)
-    assert.equal(cp.saved, true)
+    await p.call('checkpoint', { label: 'base' })
+    await p.proxy.settle()
     assert.equal(p.of('snapshot.created').at(-1)?.data.afterTool, 'checkpoint: base')
   } finally {
     await p.close()
@@ -364,6 +485,64 @@ test('while paused a call waits, and runs on resume', async () => {
     p.journal.append('job.resumed', {})
     assert.equal((await pending).isError, false)
     assert.deepEqual(p.raw.map(([t]) => t), ['reverse_feature_list'])
+  } finally {
+    await p.close()
+  }
+})
+
+test('a repeated read with no change since is answered from the first, a long one with a pointer once; a change or a new session reads again', async () => {
+  const p = await setup({ rawText: `{"rows":"${'x'.repeat(3000)}"}` })
+  try {
+    const first = await p.call('reverse_feature_list')
+    const again = await p.call('reverse_feature_list')
+    assert.match(again.text, /^Unchanged: nothing has changed the model since you made this same reverse_feature_list call/)
+    assert.equal((await p.call('reverse_feature_list')).text, first.text, 'asked once more after the pointer: in full')
+    assert.equal(p.raw.length, 1, 'from memory, not upstream')
+    await p.call('reverse_feature_list', { feature: 'Base' })
+    assert.equal(p.raw.length, 2, 'other arguments, another read')
+    await p.call('guide_read', { topic: 'model', section: 'Building' })
+    await p.call('reverse_feature_add')
+    await p.call('reverse_feature_list')
+    assert.equal(p.raw.length, 5, 'the list is read again after a change')
+    assert.match((await p.call('guide_read', { topic: 'model', section: 'Building' })).text, /^Unchanged/, 'a guide does not change with the model')
+    p.proxy.newSession()
+    await p.call('reverse_feature_list')
+    await p.call('guide_read', { topic: 'model', section: 'Building' })
+    assert.equal(p.raw.length, 7, 'a new conversation has none of the earlier answers')
+  } finally {
+    await p.close()
+  }
+})
+
+test('batched calls get the compact answer too; an answer past the limit is cut, saying how to ask for less', async () => {
+  const p = await setup({ rawText: 'y'.repeat(MCP_OUTPUT_TOKENS * 4) })
+  try {
+    const r = await p.call('scanruler_batch', { calls: [{ tool: 'reverse_feature_add', arguments: { feature: { kind: 'extrude' } } }, { tool: 'reverse_feature_add', arguments: { detail: 'none' } }] })
+    assert.deepEqual(p.raw[0][1], { calls: [{ tool: 'reverse_feature_add', arguments: { feature: { kind: 'extrude' }, detail: 'brief' } }, { tool: 'reverse_feature_add', arguments: { detail: 'none' } }] })
+    assert.ok(r.text.length < MCP_OUTPUT_TOKENS * 3)
+    assert.match(r.text, /cut at \d+ of 32000 characters\. Ask for less/)
+  } finally {
+    await p.close()
+  }
+})
+
+test('the note tools and wiping the feature list are refused', async () => {
+  const p = await setup()
+  try {
+    for (const tool of ['reverse_note_add', 'reverse_feature_clear', 'element_remove']) assert.match((await p.call(tool)).text, new RegExp(`Not available in Eitri: ${tool}\\.`))
+    assert.deepEqual(p.raw, [])
+  } finally {
+    await p.close()
+  }
+})
+
+test('the snapshot of a change comes after the agent has its answer, and before its next call', async () => {
+  const p = await setup({ snapshotEveryMs: 0 })
+  try {
+    await p.call('reverse_feature_add')
+    await p.call('report_progress', { message: 'next' })
+    const order = p.journal.events().map((e) => e.type).filter((t) => t === 'tool.result' || t === 'snapshot.created')
+    assert.deepEqual(order, ['tool.result', 'snapshot.created', 'tool.result'])
   } finally {
     await p.close()
   }

@@ -7,6 +7,7 @@
 // eitri fixtures [--dir path]     synthetic scans
 // eitri regress [--agent mock|claude] [--only name]   the end-to-end regression set
 // eitri sync-pin                  pin the upstream the checkout holds (after a green sync:check)
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { writeSyntheticFixtures } from './fixtures.ts'
@@ -15,7 +16,7 @@ import { recoverJob, runJob, type RunOptions } from './run.ts'
 import { Queue } from './queue.ts'
 import { loadConfig, saveSettings, settingsOf } from './config.ts'
 import { apiKeyConfigured } from './agent.ts'
-import { regress, regressTable, saveRegress } from './regress.ts'
+import { benchFromJob, compareRegress, regress, regressTable, saveRegress } from './regress.ts'
 import { pinUpstream } from './sync-check.ts'
 import { REPO } from './upstream-adapter/index.ts'
 
@@ -24,7 +25,8 @@ const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [-
        eitri serve [--inbox dir] [same options as run]
        eitri pilot [--root dir] [--pilot-port n]
        eitri fixtures [--dir path]
-       eitri regress [--agent mock|claude] [--only name]
+       eitri regress [--agent mock|claude] [--only name] [--model m] [--compare saved.json]
+       eitri bench-add <jobId> [--root dir]     a real job's scan, brief, notes and result into fixtures/
        eitri sync-pin`
 
 const { positionals, values } = parseArgs({
@@ -44,6 +46,7 @@ const { positionals, values } = parseArgs({
     'no-pilot': { type: 'boolean', default: false },
     inbox: { type: 'string' },
     only: { type: 'string' },
+    compare: { type: 'string' },
   },
 })
 const [command, target] = positionals
@@ -106,10 +109,14 @@ const runOptions = (): RunOptions => ({
 
 if (command === 'regress') {
   const agent = oneOf('agent', values.agent ?? 'mock', ['claude', 'mock'] as const)
-  const results = await regress({ agent, only: values.only, config, log: (l) => console.error(`[eitri] ${l}`) })
+  const results = await regress({ agent, only: values.only, model: values.model, config, log: (l) => console.error(`[eitri] ${l}`) })
   console.log(regressTable(results))
-  console.log(`saved: ${saveRegress(results, agent)}`)
+  if (values.compare) console.log(`\nagainst ${values.compare}:\n${compareRegress(JSON.parse(readFileSync(values.compare, 'utf8')), { results })}`)
+  console.log(`saved: ${saveRegress(results, agent, values.model)}`)
   process.exit(results.every((r) => r.ok) ? 0 : 1)
+} else if (command === 'bench-add') {
+  if (!target) throw new Error('bench-add needs a job id')
+  console.log(`fixture: ${benchFromJob(target, values.root)} (expectations in fixtures/expectations.json)`)
 } else if (command === 'sync-pin') {
   console.log(`pinned upstream ${pinUpstream()} in orchestrator/upstream.lock.json`)
 } else if (command === 'fixtures') {
