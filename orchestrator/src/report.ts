@@ -9,6 +9,9 @@ import { profileOf, type Config } from './config.ts'
 import { fr } from './locale-fr.ts'
 
 const all = <T extends JournalEvent['type']>(events: JournalEvent[], type: T) => events.filter((e) => e.type === type) as JournalEvent<T>[]
+/** The latest run's events, from its job.started on (a recovery carries the same run on, writing none):
+ *  the budgets, corrections, questions and spend of earlier runs are not this result's. */
+const runOf = (events: JournalEvent[]) => events.slice(Math.max(0, events.findLastIndex((e) => e.type === 'job.started')))
 const last = <T extends JournalEvent['type']>(events: JournalEvent[], type: T) => all(events, type).at(-1)
 const n = (v: number | undefined | null, digits = 3) => (v === undefined || v === null ? fr.notMeasured : v.toFixed(digits))
 const cell = (s: unknown) => String(s ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ')
@@ -37,6 +40,7 @@ export function reportData(events: JournalEvent[], cfg: Config): ReportData {
   const s = jobState(events)
   const end = last(events, 'job.finished')
   const finished = s.finished
+  const run = runOf(events)
   const snapshot = last(events, 'snapshot.created')
   const listed = Array.isArray(snapshot?.data.features) ? (snapshot!.data.features as { name?: string; kind?: string }[]) : []
   const labels = new Map((finished?.features ?? []).map((f) => [f.name, f]))
@@ -45,7 +49,7 @@ export function reportData(events: JournalEvent[], cfg: Config): ReportData {
     ...listed.map((f) => ({ name: String(f.name), kind: String(f.kind ?? ''), support: labels.get(String(f.name))?.support ?? null, basis: labels.get(String(f.name))?.basis ?? null })),
     ...(finished?.features ?? []).filter((f) => !listed.some((l) => l.name === f.name)).map((f) => ({ name: f.name, kind: '', support: f.support, basis: f.basis ?? null })),
   ]
-  const usage = all(events, 'usage.recorded').filter((e) => !e.data.total)
+  const usage = all(run, 'usage.recorded').filter((e) => !e.data.total)
   const sum = (k: 'input_tokens' | 'output_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens') => usage.reduce((t, e) => t + (e.data.usage[k] ?? 0), 0)
   const p = profileOf(cfg, s.profile)
   return {
@@ -57,10 +61,10 @@ export function reportData(events: JournalEvent[], cfg: Config): ReportData {
     validation: all(events, 'validation.result').filter((e) => e.data.phase === 'final').at(-1)?.data ?? null,
     features,
     roundings: finished?.roundings ?? [],
-    questions: all(events, 'question.opened').map((e) => e.data),
+    questions: all(run, 'question.opened').map((e) => e.data),
     notes: s.notes,
-    corrections: all(events, 'correction.tried').map((e) => e.data),
-    budgets: all(events, 'budget.exceeded').map((e) => e.data),
+    corrections: all(run, 'correction.tried').map((e) => e.data),
+    budgets: all(run, 'budget.exceeded').map((e) => e.data),
     usage: {
       turns: usage.filter((e) => e.data.turn > 0).length,
       input: sum('input_tokens') + sum('cache_read_input_tokens') + sum('cache_creation_input_tokens'),
@@ -113,7 +117,7 @@ export function reportMarkdown(d: ReportData, events: JournalEvent[]): string {
   out.push(`## ${fr.corrections}`, '')
   out.push(d.corrections.length ? d.corrections.map((c) => `- ${fr.correctionLine(c.feature, c.how, `${n(c.before.withinPct, 1)} %`, `${n(c.after.withinPct, 1)} %`, c.kept)}`).join('\n') : fr.noCorrections, '')
 
-  const validations = all(events, 'validation.result')
+  const validations = all(runOf(events), 'validation.result')
   if (validations.length) out.push(`## ${fr.validations}`, '', validations.map((v) => `- ${fr.validationLine(v.data.phase, v.data.iteration, v.data.met, `${n(v.data.metrics.withinPct, 1)} %`)}`).join('\n'), '')
 
   const analysis = last(events, 'analysis.created')

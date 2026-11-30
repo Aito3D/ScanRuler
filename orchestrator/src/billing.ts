@@ -6,7 +6,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AuthMode, JournalEvent } from '../../shared/src/journal.ts'
-import { JOB_ID, readJournal } from './journal.ts'
+import { cachedDerived, JOB_ID } from './journal.ts'
 
 export interface Billing {
   /** The billing new jobs take when they choose none; null: the config's. */
@@ -44,22 +44,16 @@ export function apiSpendSince(events: JournalEvent[], asOf: string): number {
   return spent
 }
 
-const spends = new Map<string, { key: string; spent: number }>()
-
 /** The balance entered, what was spent on API credits since, and what is left. */
 export function creditsLeft(root: string, b: Billing = readBilling(root)): { balanceUsd: number; asOf: string; spentUsd: number; leftUsd: number } | null {
   if (!b.credits) return null
   const dir = join(root, 'jobs')
   let spent = 0
   for (const id of statSync(dir, { throwIfNoEntry: false }) ? readdirSync(dir) : []) {
-    const path = join(dir, id, 'journal.jsonl')
-    const st = JOB_ID.test(id) ? statSync(path, { throwIfNoEntry: false }) : undefined
-    if (!st) continue
+    if (!JOB_ID.test(id)) continue
     // Each journal is read again only when it changed: the window asks every second.
-    const key = `${st.size}:${st.mtimeMs}:${b.credits.asOf}`
-    let hit = spends.get(path)
-    if (hit?.key !== key) spends.set(path, (hit = { key, spent: apiSpendSince(readJournal(path), b.credits.asOf) }))
-    spent += hit.spent
+    const asOf = b.credits.asOf
+    spent += cachedDerived(join(dir, id, 'journal.jsonl'), `spend:${asOf}`, (events) => apiSpendSince(events, asOf))
   }
   return { ...b.credits, spentUsd: spent, leftUsd: b.credits.balanceUsd - spent }
 }

@@ -7,13 +7,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { closeSync, createReadStream, createWriteStream, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
-import { basename, dirname, extname, join, normalize, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { made, runningMeshTasks } from './mesh-worker.ts'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { JOB_ID, jobState, readJournal, type JournalEvent } from './journal.ts'
+import { cachedDerived, cachedEvents, JOB_ID, jobState, type JournalEvent } from './journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
-import { appendRequest, NOTE_TEXT_MAX, parseRequest } from './inbox.ts'
+import { appendRequest, completeLines, NOTE_TEXT_MAX, parseRequest } from './inbox.ts'
 import { SCAN_EXTENSIONS } from './queue.ts'
 import type { Pricing, Settings } from './config.ts'
 import { creditsLeft, readBilling, writeBilling } from './billing.ts'
@@ -89,6 +89,8 @@ export interface QueueControl {
   add(scanPath: string, source?: string): string
   takenPath(name: string): string
   paused: string | null
+  /** The billing every run takes over its own choice since the API credit ran out (fallback_subscription); null: none. */
+  authOverride?: 'subscription' | 'api_key' | null
 }
 
 /** The tolerance profiles the window offers. */
@@ -138,25 +140,23 @@ export async function startPilotServer({
           ? 'no API key in orchestrator/.env'
           : null
   const jobDir = (id: string) => (JOB_ID.test(id) ? join(jobsDir, id) : null)
+  /** Whether a path the journal names lies in the job's own folder or deliverables: the journal is written by
+   *  a job whose agent wrote files too, so a path read from it is served only from there. */
+  const ownFile = (id: string, p: string) =>
+    [join(jobsDir, id), join(root, 'outbox', id)].some((d) => {
+      const rel = relative(resolve(d), resolve(p))
+      return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+    })
 
   // Each job's summary is kept until its journal changes: the window asks every 3 s, and most journals are done growing.
-  const summaries = new Map<string, { key: string; summary: Omit<JobSummary, 'position' | 'held'> }>()
   const listJobs = (): JobSummary[] => {
     const order = queue?.order() ?? []
     const ids = (existsSync(jobsDir) ? readdirSync(jobsDir) : []).filter((id) => JOB_ID.test(id) && existsSync(join(jobsDir, id, 'journal.jsonl')))
-    for (const id of summaries.keys()) if (!ids.includes(id)) summaries.delete(id)
     return ids
       .map((jobId) => {
-        const path = join(jobsDir, jobId, 'journal.jsonl')
-        const st = statSync(path)
-        const key = `${st.size}:${st.mtimeMs}`
-        let hit = summaries.get(jobId)
-        if (hit?.key !== key) {
-          hit = { key, summary: summarize(jobId, readJournal(path)) }
-          summaries.set(jobId, hit)
-        }
+        const summary = cachedDerived(join(jobsDir, jobId, 'journal.jsonl'), 'summary', (events) => summarize(jobId, events))
         const at = order.indexOf(jobId)
-        return { ...hit.summary, position: at >= 0 ? at : null, held: at >= 0 && Boolean(queue?.held.has(jobId)) }
+        return { ...summary, position: at >= 0 ? at : null, held: at >= 0 && Boolean(queue?.held.has(jobId)) }
       })
       .sort((a, b) => String(b.created).localeCompare(String(a.created)))
   }
@@ -189,23 +189,9 @@ export async function startPilotServer({
     }
   }
 
-  // A job's journal, read again only when it has changed: each file the window asks for (a scan, a
-  // deviation map, a snapshot's STEP) needs it, and scrubbing a long job asks for many.
-  const JOURNALS_KEPT = 8
-  const journals = new Map<string, { key: string; events: JournalEvent[] }>()
-  const eventsOf = (dir: string): JournalEvent[] => {
-    const path = join(dir, 'journal.jsonl')
-    if (!existsSync(path)) return []
-    const st = statSync(path)
-    const key = `${st.size}:${st.mtimeMs}`
-    let hit = journals.get(dir)
-    if (hit?.key !== key) hit = { key, events: readJournal(path) }
-    // Most recently used last, so the first is the one to forget.
-    journals.delete(dir)
-    journals.set(dir, hit)
-    while (journals.size > JOURNALS_KEPT) journals.delete(journals.keys().next().value!)
-    return hit.events
-  }
+  // A job's journal, read again only when it has changed (shared with the queue and the billing): each file
+  // the window asks for (a scan, a deviation map, a snapshot's STEP) needs it, and scrubbing a long job asks for many.
+  const eventsOf = (dir: string): JournalEvent[] => cachedEvents(join(dir, 'journal.jsonl'))
 
   /** The scan as one indexed mesh, made once per job. */
   const scanMesh = (dir: string): Promise<string> => {
@@ -245,7 +231,7 @@ export async function startPilotServer({
 
   const billingInfo = () => {
     const b = readBilling(root)
-    return { defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b) }
+    return { defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b), override: queue?.authOverride ?? null }
   }
   const queueInfo = () => ({ serving: Boolean(queue), paused: queue?.paused ?? null })
 
@@ -316,6 +302,8 @@ export async function startPilotServer({
             b.credits = body.balanceUsd === null ? null : { balanceUsd: body.balanceUsd, asOf: new Date().toISOString() }
           }
           writeBilling(root, b)
+          // The person has seen to the billing (a top-up, another default): the credit fallback is theirs to undo.
+          if (queue) queue.authOverride = null
           return send(res, 200, JSON.stringify(billingInfo()))
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
@@ -484,14 +472,14 @@ export async function startPilotServer({
             const finished = eventsOf(dir).filter((e): e is JournalEvent<'job.finished'> => e.type === 'job.finished').at(-1)
             return finished ? join(dirname(finished.data.step), 'report.md') : null
           })()
-          return report && existsSync(report) ? sendFile(req, res, report, 'text/markdown; charset=utf-8') : send(res, 404, '{"error":"no report yet"}')
+          return report && ownFile(parts[2], report) && existsSync(report) ? sendFile(req, res, report, 'text/markdown; charset=utf-8') : send(res, 404, '{"error":"no report yet"}')
         }
         const dir = parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
         if (!dir || !existsSync(dir)) return send(res, 404, '{"error":"no such job"}')
         if (parts[3] === 'scan.bin') return sendFile(req, res, await scanMesh(dir), undefined, 'no-cache')
         if (parts[3] === 'model.step' && parts.length === 4) {
           const step = jobState(eventsOf(dir)).lastResult?.step
-          if (!step || !existsSync(step)) return send(res, 404, '{"error":"no STEP yet"}')
+          if (!step || !ownFile(parts[2], step) || !existsSync(step)) return send(res, 404, '{"error":"no STEP yet"}')
           res.setHeader('content-disposition', `attachment; filename="${basename(step).replace(/"/g, '')}"`)
           return sendFile(req, res, step, 'model/step')
         }
@@ -559,7 +547,10 @@ export async function startPilotServer({
   const watchLive = (ws: WebSocket) => {
     watchers.add(ws)
     try {
-      for (const msg of Object.values((sent = liveMessages()))) ws.send(msg)
+      // To this window only: `sent` stays what the others have, so a change they have not had yet still reaches them.
+      const now = liveMessages()
+      for (const msg of Object.values(now)) ws.send(msg)
+      if (watchers.size === 1) sent = now
     } catch {
       // A job folder half written: the next look sends it.
     }
@@ -575,19 +566,20 @@ export async function startPilotServer({
 
   const tail = (ws: WebSocket, path: string, after: number) => {
     let offset = 0
-    let partial = ''
+    // Bytes, not text: a chunk may end inside a multibyte character, which decoded alone would be lost.
+    let partial: Buffer = Buffer.alloc(0)
     const pump = () => {
       // The job was deleted from the queue: its window is closed, the server goes on.
-      if (!existsSync(path)) return ws.close()
-      const size = statSync(path).size
+      const size = statSync(path, { throwIfNoEntry: false })?.size
+      if (size === undefined) return ws.close()
       if (size <= offset) return
       const fd = openSync(path, 'r')
       const buf = Buffer.alloc(size - offset)
       readSync(fd, buf, 0, buf.length, offset)
       closeSync(fd)
       offset = size
-      const lines = (partial + buf.toString('utf8')).split('\n')
-      partial = lines.pop() ?? ''
+      const [lines, rest] = completeLines(Buffer.concat([partial, buf]))
+      partial = rest
       const events = lines.flatMap((l) => {
         try {
           const e = l.trim() ? JSON.parse(l) : null

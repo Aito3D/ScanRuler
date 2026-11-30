@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
-import { forgetSession, runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
+import { CREDIT_EXHAUSTED, forgetSession, runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
 import { loadConfig, profileOf, type Config } from './config.ts'
 import { buildFeatureGraph } from './core/feature-graph.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
@@ -18,7 +18,7 @@ import { writeReport } from './report.ts'
 import { validate } from './validate.ts'
 import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
-import { Journal, applyEvent, jobState, type JournalEvent } from './journal.ts'
+import { Journal, JOB_ID, applyEvent, jobState, readJournal, type JournalEvent } from './journal.ts'
 import type { Criteria, Plan, RunMode } from '../../shared/src/journal.ts'
 import { watchInbox } from './inbox.ts'
 import { startProxy } from './proxy.ts'
@@ -40,6 +40,7 @@ import {
   readScan,
   saveProject,
   startUpstream,
+  agentDirOf,
   scanPoseOf,
   upstreamVersion,
   PROJECT_EXT,
@@ -48,8 +49,10 @@ import {
 export interface RunOptions {
   agent: 'claude' | 'mock'
   auth: AuthMode
-  /** What a job left on the default billing takes now (the window's or the credit fallback's choice); `auth` when absent. */
+  /** What a job left on the default billing takes now (the window's choice); `auth` when absent. */
   defaultAuth?: () => AuthMode
+  /** Billing that wins over the job's own choice now (the queue's credit fallback); null: none. */
+  authOverride?: () => AuthMode | null
   model?: string
   /** Override the config's budgets for this run. */
   maxTurns?: number
@@ -84,8 +87,9 @@ export const STOP_GRACE_MS = 60_000
 
 const dirs = (root: string, jobId: string) => ({ jobDir: join(root, 'jobs', jobId), outDir: join(root, 'outbox', jobId) })
 
-/** Creates a job for a scan, queued; returns its id. */
-export function createJob(scanPath: string, root: string, source?: string, profile?: string): string {
+/** Creates a job for a scan, queued; returns its id. `owned`: this process runs it at once (eitri run), so
+ *  runtime.json says so before the job exists as queued, and a serve polling the jobs never starts it too. */
+export function createJob(scanPath: string, root: string, source?: string, profile?: string, owned = false): string {
   const scan = resolve(scanPath)
   if (!existsSync(scan)) throw new Error(`No such scan: ${scan}`)
   // A scan taken from the inbox folder is named after the file the person dropped.
@@ -94,32 +98,46 @@ export function createJob(scanPath: string, root: string, source?: string, profi
   let jobId = `${stamp}-${stem}`
   // Two scans of the same name in the same second.
   for (let n = 2; existsSync(join(root, 'jobs', jobId)); n++) jobId = `${stamp}-${stem}-${n}`
+  if (owned) {
+    mkdirSync(join(root, 'jobs', jobId), { recursive: true })
+    writeFileSync(join(root, 'jobs', jobId, 'runtime.json'), JSON.stringify({ pid: process.pid, start: startedAt(process.pid), pids: [], starts: {} }))
+  }
   new Journal(join(root, 'jobs', jobId, 'journal.jsonl')).append('job.created', { jobId, scan, units: 'mm', ...(source ? { source } : {}), ...(profile ? { profile } : {}) })
   return jobId
 }
 
 /** Creates the job and runs it. */
 export async function runJob(scanPath: string, o: RunOptions & { profile?: string }): Promise<RunResult> {
-  return execute(createJob(scanPath, o.root ?? REPO, undefined, o.profile), o, 'fresh')
+  return execute(createJob(scanPath, o.root ?? REPO, undefined, o.profile, true), o, 'fresh')
 }
 
 /** Runs a queued job, in the mode it was queued for (from the scan, or a correction pass). */
 export async function startQueuedJob(jobId: string, o: RunOptions): Promise<RunResult> {
-  const state = jobState(new Journal(join(dirs(o.root ?? REPO, jobId).jobDir, 'journal.jsonl')).events())
+  const { jobDir } = dirs(o.root ?? REPO, checkJobId(jobId))
+  const state = jobState(readJournal(join(jobDir, 'journal.jsonl')))
+  if (!state.jobId) throw new Error(`No journal for job ${jobId} in ${jobDir}`)
   if (state.status !== 'queued') throw new Error(`Job ${jobId} is ${state.status}, not queued`)
+  const owner = jobOwner(jobDir)
+  if (owner) throw new Error(`Job ${jobId} is run by process ${owner}`)
   return execute(jobId, o, state.mode === 'correction' && state.lastResult ? 'correction' : 'fresh')
 }
 
 /** Picks up a job whose process died, from its journal. */
 export async function recoverJob(jobId: string, o: RunOptions): Promise<RunResult> {
-  const { jobDir } = dirs(o.root ?? REPO, jobId)
-  const state = jobState(new Journal(join(jobDir, 'journal.jsonl')).events())
+  const { jobDir } = dirs(o.root ?? REPO, checkJobId(jobId))
+  // Read only: a mistyped id must not leave a folder behind.
+  const state = jobState(readJournal(join(jobDir, 'journal.jsonl')))
   if (!state.jobId) throw new Error(`No journal for job ${jobId} in ${jobDir}`)
   if (state.status !== 'running' && state.status !== 'paused') throw new Error(`Job ${jobId} already ended: ${state.status}`)
   const owner = jobOwner(jobDir)
   if (owner) throw new Error(`Job ${jobId} is still run by process ${owner}; stop it first`)
   killLeftovers(join(jobDir, 'runtime.json'))
   return execute(jobId, o, 'recover')
+}
+
+const checkJobId = (jobId: string) => {
+  if (!JOB_ID.test(jobId)) throw new Error(`Not a job id: ${jobId}`)
+  return jobId
 }
 
 /** What jobs/<jobId>/runtime.json holds: the process running the job, and the processes it started (Chrome,
@@ -203,16 +221,13 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   else journal.append('agent.switched', { model: agentModel ?? null, auth: o.auth })
   const stopInbox = watchInbox(join(jobDir, 'inbox.jsonl'), journal, live, undefined, o.mayResume)
   journal.append('stage.started', { stage: 'ingest' })
+  // The server writes into the whole job folder (Eitri's own snapshots too); the agent names files only in its folder (refusedInCall).
+  agentDirOf(jobDir)
   const up = await startUpstream({ outDir: jobDir }).catch((e) => {
     stopInbox()
     throw e
   })
-  ownPids(up.pids())
-  const appVersion = await upstreamVersion(up)
-  const pin = readPin()
-  if (pin && appVersion && pin.appVersion !== appVersion) {
-    journal.append('progress.reported', { message: `upstream ${appVersion} is not the pinned ${pin.appVersion}: run npm --prefix orchestrator run sync:check` })
-  }
+  let appVersion: string | null = null
   let proxy: Awaited<ReturnType<typeof startProxy>> | undefined
   let stopTimer: ReturnType<typeof setTimeout> | undefined
   let offStop = () => {}
@@ -264,6 +279,13 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   }
 
   try {
+    ownPids(up.pids())
+    appVersion = await upstreamVersion(up)
+    // In the try: a malformed upstream.lock.json must not leave Chrome and the MCP server running.
+    const pin = readPin()
+    if (pin && appVersion && pin.appVersion !== appVersion) {
+      journal.append('progress.reported', { message: `upstream ${appVersion} is not the pinned ${pin.appVersion}: run npm --prefix orchestrator run sync:check` })
+    }
     let task: string
     if (recovering) {
       const from = state.lastProject
@@ -313,12 +335,16 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
             timeoutMs: 5 * 60_000,
           }).finally(() => rmSync(planCwd, { recursive: true, force: true }))
           used.tokens += weightedTokens(answer.usage)
+          journal.append('usage.recorded', { usage: answer.usage, model: answer.model, turn: 0 })
+          // The call's total too, with its cost: the job's spend and the API credit left count totals only.
+          journal.append('usage.recorded', { usage: answer.usage, model: answer.model, turn: 0, total: true, ...(answer.costUsd !== undefined ? { costUsd: answer.costUsd } : {}) })
           plan = parsePlan(answer.text)
           journal.append('plan.created', { plan, by: answer.model ?? 'claude', usage: answer.usage, ms: Date.now() - t1 })
-          journal.append('usage.recorded', { usage: answer.usage, model: answer.model, turn: 0 })
         }
         journal.append('stage.finished', { stage: 'plan', ok: true })
       } catch (e) {
+        // The key ran dry already: the build agent would fail the same way, the queue decides what next.
+        if (o.auth === 'api_key' && CREDIT_EXHAUSTED.test(e instanceof Error ? e.message : String(e))) creditExhausted = true
         // Without a plan the build agent plans for itself, as upstream's guides teach it.
         journal.append('stage.finished', { stage: 'plan', ok: false, info: { error: e instanceof Error ? e.message : String(e) } })
       }
@@ -350,7 +376,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     writeFileSync(mcpConfigPath, JSON.stringify(proxy.mcpConfig(), null, 2), { mode: 0o600 })
 
     /** What the person wants the agent on now: the window's choice, else the defaults. */
-    const wanted = () => ({ model: live.agentModel ?? o.model ?? cfg.agent.model ?? null, auth: live.agentAuth ?? o.defaultAuth?.() ?? o.auth })
+    const wanted = () => ({ model: live.agentModel ?? o.model ?? cfg.agent.model ?? null, auth: o.authOverride?.() ?? live.agentAuth ?? o.defaultAuth?.() ?? o.auth })
     let current = { model: agentModel ?? null, auth: o.auth }
 
     /** One agent session through the proxy; returns how it ended. A change of model or billing
@@ -422,7 +448,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('stage.started', { stage: 'build' })
     log(`agent (${o.agent}) modelling…`)
     // Stopped already (during the plan, or before a recovery): no agent is started only to be told to stop.
-    const agent = live.stopRequested ? null : await session(task)
+    const agent = live.stopRequested || creditExhausted ? null : await session(task)
     handedOverOk = Boolean(agent?.ok) && live.finished !== null
     journal.append('stage.finished', { stage: 'build', ok: agent?.ok ?? false })
     log(agent ? `agent finished: ${agent.ok ? 'ok' : 'not ok'}, ${agent.turns} turns` : 'stopped before the agent started')
@@ -462,9 +488,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('stage.started', { stage: 'export' })
     if ((await bodyCount(up)) === 0) throw new Error('The agent built no solid body.')
     mkdirSync(outDir, { recursive: true })
-    const step = await exportStep(up, join(outDir, `${stem}.step`))
+    const step = await exportStep(up, join(outDir, `${stem}.step`), join(jobDir, 'export'))
     result.step = step.path
-    result.project = await saveProject(up, join(outDir, `${stem}${PROJECT_EXT}`))
+    result.project = await saveProject(up, join(outDir, `${stem}${PROJECT_EXT}`), join(jobDir, 'export'))
     journal.append('stage.finished', { stage: 'export', ok: true, info: { step: step.path, bytes: step.bytes, verify: step.verify } })
     const hit = journal.events().find((e): e is JournalEvent<'budget.exceeded'> => e.type === 'budget.exceeded' && e.seq > (before.at(-1)?.seq ?? 0))
     const reason = live.accepted
@@ -481,7 +507,6 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
               ? `budget exhausted (${hit.data.what})`
               : undefined
     result.status = reason ? 'needs_review' : 'done'
-    result.creditExhausted = creditExhausted
     journal.append('job.finished', { status: result.status, step: result.step, project: result.project, durationMs: Date.now() - started, ...(reason ? { reason: hit && !live.stopRequested && !reason.startsWith('budget') ? `${reason} (budget: ${hit.data.what})` : reason } : {}) })
     // Accepted during the run: approved as the person said, whatever the criteria (the report still shows them).
     if (live.accepted) journal.append('job.approved', {})
@@ -496,6 +521,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       log(`failed: ${result.error}`)
     }
   } finally {
+    // Here, not on the way to the export: a run that ran dry mostly ends by throwing (no body built).
+    result.creditExhausted = creditExhausted
     clearTimeout(stopTimer)
     offStop()
     stopInbox()

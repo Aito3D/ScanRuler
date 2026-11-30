@@ -6,7 +6,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentTools, openScanForModelling, startUpstream, type Upstream, type UpstreamTool } from './index.ts'
+import { AGENT_BLOCKED, agentTools, openScanForModelling, startUpstream, type Upstream, type UpstreamTool } from './index.ts'
 
 /** Tools by name, with the parameters Eitri passes to them. */
 export const TOOLS_USED: Record<string, string[]> = {
@@ -41,7 +41,7 @@ export const TOOLS_USED: Record<string, string[]> = {
 }
 
 /** Tools refused to the agent: if upstream renamed one, the refusal would quietly lapse. */
-export const BLOCKED_MUST_EXIST = ['scan_open', 'session_reset', 'scanruler_open', 'scanruler_write', 'reverse_export_step', 'reverse_export_stl', 'reverse_import_step']
+export const BLOCKED_MUST_EXIST = [...AGENT_BLOCKED]
 
 /** The guides the system prompt sends the agent to. */
 export const GUIDES_USED = ['model', 'scan-to-cad']
@@ -82,7 +82,7 @@ export function checkTools(tools: UpstreamTool[]): ContractItem[] {
 }
 
 /** The live half: on a scan whose answer is known, the answers carry the fields Eitri reads. */
-export async function checkAnswers(up: Upstream, scanPath: string): Promise<ContractItem[]> {
+export async function checkAnswers(up: Upstream, scanPath: string, outDir: string): Promise<ContractItem[]> {
   const out: ContractItem[] = []
   const expect = async (item: string, run: () => Promise<unknown>, fields: string[]) => {
     try {
@@ -123,7 +123,8 @@ export async function checkAnswers(up: Upstream, scanPath: string): Promise<Cont
   const mark = (await expect('answer history_checkpoint', () => up.call('history_checkpoint'), ['checkpoint'])) as { checkpoint?: string } | null
   await expect('answer reverse_feature_refit', () => up.call('reverse_feature_refit', { feature: 'C plate', fields: ['extent.to'], detail: 'none' }), ['fitted'])
   if (mark?.checkpoint) await expect('answer history_restore', () => up.call('history_restore', { checkpoint: mark.checkpoint }), [])
-  const dir = mkdtempSync(join(tmpdir(), 'eitri-contract-'))
+  // Inside the server's output folder: it writes nowhere else but the scan's folder.
+  const dir = outDir
   await expect('answer reverse_export_stl', () => up.call('reverse_export_stl', { resolution: 'draft', path: join(dir, 'm.stl') }), ['file.path'])
   await expect('answer reverse_export_step', () => up.call('reverse_export_step', { verify: true, path: join(dir, 'm.step') }), ['file.path'])
   const saved = (await expect('answer project_save', () => up.call('project_save', { path: join(dir, 'p.scanruler') }), ['file.path'])) as { file?: { path: string } } | null
@@ -133,10 +134,11 @@ export async function checkAnswers(up: Upstream, scanPath: string): Promise<Cont
 
 /** The whole contract against a fresh headless tab. */
 export async function checkContract(scanPath: string): Promise<{ items: ContractItem[]; appVersion: string | null }> {
-  const up = await startUpstream({ outDir: mkdtempSync(join(tmpdir(), 'eitri-contract-')) })
+  const outDir = mkdtempSync(join(tmpdir(), 'eitri-contract-'))
+  const up = await startUpstream({ outDir })
   try {
     const items = checkTools(await up.tools())
-    items.push(...(await checkAnswers(up, scanPath)))
+    items.push(...(await checkAnswers(up, scanPath, outDir)))
     const appVersion = (await up.call('session_state').catch(() => null))?.app?.version ?? null
     return { items, appVersion }
   } finally {

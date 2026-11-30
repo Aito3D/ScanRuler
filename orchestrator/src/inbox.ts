@@ -84,6 +84,12 @@ export function parseRequest(raw: unknown): InboxRequest {
   return { rid, type: 'note', text, priority: r.priority, anchor }
 }
 
+/** The whole lines in `data`, decoded, and the bytes after the last newline (a line still being written). */
+export function completeLines(data: Buffer): [string[], Buffer] {
+  const end = data.lastIndexOf(0x0a) + 1
+  return [end ? data.subarray(0, end - 1).toString('utf8').split('\n') : [], data.subarray(end)]
+}
+
 export function appendRequest(path: string, req: InboxRequest): void {
   endTornLine(path)
   appendFileSync(path, `${JSON.stringify({ ...req, ts: new Date().toISOString() })}\n`)
@@ -93,7 +99,8 @@ export function appendRequest(path: string, req: InboxRequest): void {
  *  a resume asked while every slot is taken waits for one, so resuming never runs past queue.maxParallel. */
 export function watchInbox(path: string, journal: Journal, state: JobState, everyMs = 250, mayResume: () => boolean = () => true): () => void {
   let offset = 0
-  let partial = ''
+  // Bytes, not text: a chunk may end inside a multibyte character, which decoded alone would be lost.
+  let partial: Buffer = Buffer.alloc(0)
   let resumeWaiting: string | null = null
   const resumeIfFree = () => {
     if (state.status !== 'paused') resumeWaiting = null
@@ -172,8 +179,8 @@ export function watchInbox(path: string, journal: Journal, state: JobState, ever
     readSync(fd, buf, 0, buf.length, offset)
     closeSync(fd)
     offset = size
-    const lines = (partial + buf.toString('utf8')).split('\n')
-    partial = lines.pop() ?? ''
+    const [lines, rest] = completeLines(Buffer.concat([partial, buf]))
+    partial = rest
     for (const line of lines) {
       try {
         if (line.trim()) apply(parseRequest(JSON.parse(line)))
@@ -182,10 +189,18 @@ export function watchInbox(path: string, journal: Journal, state: JobState, ever
       }
     }
   }
+  const safePump = () => {
+    try {
+      pump()
+    } catch (e) {
+      // A disk error writing the journal must not end the process (serve runs every job), nor skip a run's clean-up.
+      console.error(`inbox ${path}: ${e instanceof Error ? e.message : e}`)
+    }
+  }
   pump()
-  const timer = setInterval(pump, everyMs)
+  const timer = setInterval(safePump, everyMs)
   return () => {
-    pump()
     clearInterval(timer)
+    safePump()
   }
 }

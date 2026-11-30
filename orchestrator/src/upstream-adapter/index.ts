@@ -3,10 +3,10 @@
 // are, how a headless tab is paired, the tool names and the shape of their
 // answers. Everything else in Eitri talks to upstream through this module.
 import type { ReviewPlace } from '../core/criteria.ts'
-import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -23,7 +23,7 @@ const DIST = join(REPO, 'dist')
  *  schema per turn. */
 const AGENT_NAMESPACES = new Set(['scan', 'element', 'align', 'section', 'reverse', 'session', 'history', 'guide', 'view', 'workspace', 'scanruler'])
 /** Tools the agent may not call: Eitri opens the scan and writes every file. */
-const AGENT_BLOCKED = new Set(['scan_open', 'scan_scale', 'session_reset', 'scanruler_open', 'scanruler_write', 'reverse_export_step', 'reverse_export_stl', 'reverse_import_step'])
+export const AGENT_BLOCKED = new Set(['scan_open', 'scan_scale', 'session_reset', 'scanruler_open', 'scanruler_write', 'reverse_export_step', 'reverse_export_stl', 'reverse_import_step'])
 /** Server tools that only wait or read, though not marked read-only. */
 const SERVER_READS = new Set(['scanruler_status', 'scanruler_wait', 'scanruler_files', 'scanruler_read'])
 
@@ -35,14 +35,6 @@ const PAGE_PREFERENCES: Record<string, string> = {
   'scanruler.askstlunits': '0',
   'scanruler.supportask': '0',
   'scanruler.supportcard': '0',
-}
-
-export class UpstreamError extends Error {
-  readonly code: string
-  constructor(code: string, message: string) {
-    super(message)
-    this.code = code
-  }
 }
 
 export function checkUpstreamBuilt(): void {
@@ -91,7 +83,7 @@ export interface RawResult {
 }
 
 export interface Upstream {
-  /** A tool call; throws UpstreamError on a refusal, waits out queued jobs. */
+  /** A tool call; throws on a refusal, waits out queued jobs. */
   call(tool: string, args?: Record<string, unknown>): Promise<any>
   /** A tool call answered as MCP content, refusals included, for the proxy. */
   raw(tool: string, args?: Record<string, unknown>): Promise<RawResult>
@@ -185,10 +177,7 @@ function makeCall(client: Client) {
   }
   const call = async (tool: string, args: Record<string, unknown> = {}) => {
     const r = await raw(tool, args)
-    if (r.isError) {
-      const code = /"code"\s*:\s*"(\w+)"/.exec(textOf(r))?.[1] ?? 'failed'
-      throw new UpstreamError(code, `${tool}: ${textOf(r)}`)
-    }
+    if (r.isError) throw new Error(`${tool}: ${textOf(r)}`)
     return jsonOf(r)
   }
   return { call, raw }
@@ -235,28 +224,38 @@ export function batchedTools(args: Record<string, unknown>): string[] {
 /** Arguments upstream writes or reads a file at (a call's path, a session kept with saveTo, a batch's file). */
 const PATH_ARGS = ['path', 'saveTo', 'file']
 
-/** Whether a path the agent named lies in the job's folder. Relative paths are refused: upstream takes them
+/** The one folder the agent may name files in: its own, inside the job's. The rest of the job's folder (the
+ *  journal, the inbox, runtime.json, the proxy's MCP config, the snapshots) is Eitri's, and the window trusts it.
+ *  Upstream's output folder stays the job's (it writes Eitri's snapshots): a file saved without a path lands there
+ *  under a new name upstream gives it, never over one of Eitri's. Made as needed. */
+export function agentDirOf(jobDir: string): string {
+  const dir = join(jobDir, 'agent')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+/** Whether a path the agent named lies in its folder of the job. Relative paths are refused: upstream takes them
  *  from the folder the scan was opened from, not the job's. */
-const insideJob = (p: unknown, jobDir: string) => {
+const insideAgentDir = (p: unknown, jobDir: string) => {
   if (typeof p !== 'string' || !isAbsolute(p)) return false
-  const rel = relative(resolve(jobDir), resolve(p))
+  const rel = relative(resolve(jobDir, 'agent'), resolve(p))
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
 }
 
 /** What in an agent's call Eitri refuses, as lines for the agent; empty when the call may run. Blocked tools,
- *  batches Eitri cannot read, and files named outside the job's folder (top level and inside each batched call:
- *  its arguments, and `to`, where a batched call's answer is written). */
+ *  batches Eitri cannot read, and files named outside the agent's folder of the job (top level and inside each
+ *  batched call: its arguments, and `to`, where a batched call's answer is written). */
 export function refusedInCall(tool: string, args: Record<string, unknown>, jobDir: string): string[] {
   const out: string[] = []
   if (!agentMayCall(tool)) out.push(tool)
-  const where = `an absolute path inside ${jobDir}`
-  for (const k of PATH_ARGS) if (args[k] !== undefined && !insideJob(args[k], jobDir)) out.push(`${tool} ${k} ${JSON.stringify(args[k])} (only ${where})`)
+  const where = `an absolute path inside ${join(jobDir, 'agent')}`
+  for (const k of PATH_ARGS) if (args[k] !== undefined && !insideAgentDir(args[k], jobDir)) out.push(`${tool} ${k} ${JSON.stringify(args[k])} (only ${where})`)
   if (tool !== BATCH_TOOL) return out
   const calls = readableCalls(args)
   if (!calls) return [...out, `${tool} unless calls is a list of { tool, arguments } objects (no JSON string, no file)`]
   for (const c of calls) {
     out.push(...refusedInCall(c.tool, c.arguments ?? {}, jobDir))
-    if (c.to !== undefined && !insideJob(c.to, jobDir)) out.push(`${c.tool} to ${JSON.stringify(c.to)} (only ${where})`)
+    if (c.to !== undefined && !insideAgentDir(c.to, jobDir)) out.push(`${c.tool} to ${JSON.stringify(c.to)} (only ${where})`)
   }
   return out
 }
@@ -454,18 +453,26 @@ export interface StepExport {
   verify: unknown
 }
 
-export async function exportStep(up: Upstream, path: string): Promise<StepExport> {
-  const r = await up.call('reverse_export_step', { verify: true, path })
-  return { path: r?.file?.path ?? path, bytes: r?.file?.size ?? 0, verify: r?.verify ?? r?.verified ?? null }
+/** Upstream writes only into its output folder (the job's) and the scan's: Eitri's deliverables are written into
+ *  `stage`, a folder of the job's the agent may not name, then renamed into the outbox. */
+const staged = (stage: string, path: string) => {
+  mkdirSync(stage, { recursive: true })
+  return join(stage, basename(path).replace(/(\.[^./]+)$/, `.saving-${process.pid}-${Date.now()}$1`))
 }
 
-export async function saveProject(up: Upstream, path: string): Promise<string> {
+export async function exportStep(up: Upstream, path: string, stage = dirname(path)): Promise<StepExport> {
+  const fresh = staged(stage, path)
+  const r = await up.call('reverse_export_step', { verify: true, path: fresh })
+  renameSync(r?.file?.path ?? fresh, path)
+  return { path, bytes: r?.file?.size ?? 0, verify: r?.verify ?? r?.verified ?? null }
+}
+
+export async function saveProject(up: Upstream, path: string, stage = dirname(path)): Promise<string> {
   // A re-run or correction pass saves to the same outbox name. Written under a fresh name, then renamed over it:
   // the outbox never holds half a project, and the app's own no-overwrite rule for projects never comes into play.
-  const fresh = path.replace(/(\.[^./]+)$/, `.saving-${process.pid}-${Date.now()}$1`)
+  const fresh = staged(stage, path)
   const r = await up.call('project_save', { path: fresh })
-  const written = r?.file?.path ?? fresh
-  renameSync(written, path)
+  renameSync(r?.file?.path ?? fresh, path)
   return path
 }
 

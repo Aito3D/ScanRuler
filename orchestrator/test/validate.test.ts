@@ -117,6 +117,10 @@ test('a mesh run that fails rejects, leaves no file, and can be asked again', as
   await assert.rejects(made(out, { kind: 'scan', scanPath: join(dir, 'missing.stl') }))
   assert.equal(existsSync(out), false)
   assert.equal(runningMeshTasks().length, 0)
+  // Asked again with nothing changed: the failure is remembered, no worker is spawned to fail again.
+  const again = made(out, { kind: 'scan', scanPath: join(dir, 'missing.stl') })
+  assert.equal(runningMeshTasks().length, 0)
+  await assert.rejects(again)
   writeFileSync(join(dir, 'missing.stl'), binaryStl(block(10, 10, 10, 5)))
   assert.equal(await made(out, { kind: 'scan', scanPath: join(dir, 'missing.stl') }), out)
 })

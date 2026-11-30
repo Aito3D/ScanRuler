@@ -2,13 +2,21 @@
 // The heavy mesh work (the scan as an indexed mesh, a deviation map), run in a
 // worker thread so the event loop serving the agent's proxy never waits on it,
 // each result written once to a file. Concurrent asks for one file share the run.
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { Worker } from 'node:worker_threads'
 import type { Pose } from './mesh.ts'
 
 export type MeshTask = { kind: 'scan'; scanPath: string } | { kind: 'deviation'; scanMeshPath: string; modelPath: string; pose: Pose | null }
 
 const pending = new Map<string, Promise<string>>()
+/** Why a file could not be made, with its inputs as they were: asked again (the window scrubbing), it fails at once
+ *  instead of spawning another worker to fail the same way, until an input changes (a missing file appears). */
+const failed = new Map<string, { inputs: string; error: Error }>()
+const inputsOf = (task: MeshTask) =>
+  JSON.stringify([task, ...(task.kind === 'scan' ? [task.scanPath] : [task.scanMeshPath, task.modelPath]).map((p) => {
+    const st = statSync(p, { throwIfNoEntry: false })
+    return st ? `${st.size}:${st.mtimeMs}` : null
+  })])
 
 /** Runs at most `n` tasks at once, the rest in turn as they were asked. */
 export function limiter(n: number) {
@@ -31,6 +39,9 @@ const inTurn = limiter(2)
 
 export function made(outPath: string, task: MeshTask): Promise<string> {
   if (existsSync(outPath)) return Promise.resolve(outPath)
+  const inputs = inputsOf(task)
+  const was = failed.get(outPath)
+  if (was?.inputs === inputs) return Promise.reject(was.error)
   let run = pending.get(outPath)
   if (!run) {
     run = inTurn(
@@ -40,7 +51,12 @@ export function made(outPath: string, task: MeshTask): Promise<string> {
           w.once('error', fail)
           w.once('exit', (code) => (code === 0 ? done(outPath) : fail(new Error(`mesh worker exited ${code}`))))
         }),
-    ).finally(() => pending.delete(outPath))
+    )
+      .catch((e: Error) => {
+        failed.set(outPath, { inputs, error: e })
+        throw e
+      })
+      .finally(() => pending.delete(outPath))
     pending.set(outPath, run)
   }
   return run

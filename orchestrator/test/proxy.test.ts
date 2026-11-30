@@ -138,10 +138,10 @@ test('blocked tools are refused, batched ones too, and nothing reaches upstream'
   }
 })
 
-test('files the agent names are refused outside the job folder, at the top level and inside a batch', async () => {
+test('files the agent names are refused outside its folder of the job, at the top level and inside a batch', async () => {
   const p = await setup()
   try {
-    const inJob = join(p.jobDir, 'answers', 'list.json')
+    const inJob = join(p.jobDir, 'agent', 'answers', 'list.json')
     for (const [tool, args] of [
       ['reverse_feature_list', { path: '/etc/x.json' }],
       ['reverse_feature_list', { path: 'relative.json' }],
@@ -150,6 +150,8 @@ test('files the agent names are refused outside the job folder, at the top level
       ['scanruler_batch', { calls: [{ tool: 'reverse_feature_list', arguments: { path: '/etc/x.json' } }] }],
       ['scanruler_batch', { calls: [{ tool: 'reverse_feature_list', to: join(tmpdir(), 'x.json') }] }],
       ['scanruler_batch', { to: inJob, calls: [{ tool: 'reverse_feature_list' }], file: inJob }],
+      ['reverse_feature_list', { path: join(p.jobDir, 'journal.jsonl') }],
+      ['scanruler_batch', { calls: [{ tool: 'reverse_feature_list', to: join(p.jobDir, 'runtime.json') }] }],
     ] as const) {
       const r = await p.call(tool, args)
       assert.ok(r.isError, JSON.stringify(args))

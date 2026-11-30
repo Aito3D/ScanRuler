@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { appendRequest, parseRequest } from './inbox.ts'
-import { cachedJobState, Journal, JOB_ID, journalOf, type JobState, type JournalEvent } from './journal.ts'
+import { cachedJobState, Journal, JOB_ID, jobState, journalOf, readJournal, type JobState, type JournalEvent } from './journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
 import { createJob, jobOwner, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
 import type { Config } from './config.ts'
@@ -72,6 +72,16 @@ export function settledFiles(dir: string, seen: Map<string, { size: number; sinc
   return ready
 }
 
+/** Whether an ended job holds notes still pending that were journalled after its last job.finished. */
+export function notesAfterEnd(root: string, jobId: string): boolean {
+  const events = readJournal(journalOf(root, jobId))
+  const s = jobState(events)
+  if ((s.status !== 'done' && s.status !== 'needs_review') || !s.lastResult) return false
+  const end = events.findLast((e) => e.type === 'job.finished')?.seq ?? Infinity
+  const pending = new Set(s.notes.filter((n) => n.status === 'pending').map((n) => n.noteId))
+  return events.some((e) => e.type === 'note.created' && e.seq > end && pending.has((e as JournalEvent<'note.created'>).data.noteId))
+}
+
 export class Queue {
   private readonly o: QueueOptions
   private readonly orderPath: string
@@ -87,8 +97,9 @@ export class Queue {
   readonly held = new Set<string>()
   /** Set when the API key ran out of credit (auth.onCreditExhausted: pause_queue). */
   paused: string | null = null
-  /** The subscription stands in for the key once its credit ran out (fallback_subscription). */
-  private authOverride: RunOptions['auth'] | null = null
+  /** The subscription stands in for the key once its credit ran out (fallback_subscription), over every job's
+   *  own choice, until the person resumes the queue or sees to the billing in the window. */
+  authOverride: RunOptions['auth'] | null = null
 
   constructor(o: QueueOptions) {
     this.o = o
@@ -163,6 +174,7 @@ export class Queue {
 
   resume() {
     this.paused = null
+    this.authOverride = null
     this.save(this.order())
     this.wake?.()
   }
@@ -248,6 +260,7 @@ export class Queue {
     const s = this.stateOf(jobId)
     if (s.status === 'queued') {
       new Journal(journalOf(this.o.root, jobId)).append('job.failed', { error: 'cancelled by the person', durationMs: 0 })
+      if (this.held.delete(jobId)) this.save(this.order())
     } else if (s.status === 'running' || s.status === 'paused') {
       appendRequest(join(this.o.root, 'jobs', jobId, 'inbox.jsonl'), parseRequest({ type: 'stop' }))
     } else throw new Error(`${jobId} has ended already (${s.status})`)
@@ -259,8 +272,8 @@ export class Queue {
     const s = this.stateOf(jobId)
     if (s.status === 'queued' || s.status === 'running' || s.status === 'paused') throw new Error(`${jobId} is ${s.status}`)
     const m = mode === 'correction' && s.lastResult ? 'correction' : 'fresh'
-    this.held.delete(jobId)
     new Journal(journalOf(this.o.root, jobId)).append('job.queued', { reason, mode: m })
+    if (this.held.delete(jobId)) this.save(this.order())
     this.wake?.()
   }
 
@@ -370,7 +383,8 @@ export class Queue {
       const free = this.slotFree()
       const recover = free ? crashed.shift() : undefined
       // A job just started is still queued in its journal until its run writes job.started: running keeps it from starting twice.
-      const next = recover ?? (free && !this.paused ? this.order().find((id) => !this.running.has(id) && !this.held.has(id)) : undefined)
+      // Nor one an `eitri run` owns: it is queued in its journal only until that process writes job.started.
+      const next = recover ?? (free && !this.paused ? this.order().find((id) => !this.running.has(id) && !this.held.has(id) && !jobOwner(join(this.o.root, 'jobs', id))) : undefined)
       if (!next) {
         await new Promise<void>((done) => {
           this.wake = done
@@ -392,16 +406,17 @@ export class Queue {
 
   private async runOne(next: string, recover: boolean) {
     // The credit fallback wins over the job's own choice: a key run dry cannot pay for it.
-    const defaultAuth = () => this.authOverride ?? readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
+    const authOverride = () => this.authOverride
+    const defaultAuth = () => readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
     const auth = this.authOverride ?? this.stateOf(next).agentAuth ?? defaultAuth()
     // A paused job resumes only into a free slot (it waits, paused, for one): resuming never runs past maxParallel.
     const mayResume = () => this.busy < this.o.config.queue.maxParallel
     try {
-      const r = recover ? await recoverJob(next, { ...this.o, auth, defaultAuth, mayResume }) : await startQueuedJob(next, { ...this.o, auth, defaultAuth, mayResume })
+      const r = recover ? await recoverJob(next, { ...this.o, auth, defaultAuth, authOverride, mayResume }) : await startQueuedJob(next, { ...this.o, auth, defaultAuth, authOverride, mayResume })
       this.o.log?.(`${next}: ${r.status}${r.error ? ` (${r.error})` : ''}`)
       if (r.creditExhausted) {
-        // The job goes back to the front: it is not the part's fault the key ran dry.
-        this.requeue(next, 'fresh', 'API credit exhausted')
+        // The job goes back to the front: it is not the part's fault the key ran dry. A correction pass stays one.
+        this.requeue(next, this.stateOf(next).mode === 'correction' ? 'correction' : 'fresh', 'API credit exhausted')
         this.save([next, ...this.order().filter((id) => id !== next)])
         if (this.o.config.auth.onCreditExhausted === 'fallback_subscription') {
           this.authOverride = 'subscription'
@@ -411,12 +426,21 @@ export class Queue {
           this.pause('API credit exhausted')
           this.o.log?.('API credit exhausted: the queue is paused until resumed from the pilot window')
         }
+      } else if (notesAfterEnd(this.o.root, next)) {
+        // Notes the run took in after it had ended (sent while it exported): the window, which saw the job
+        // running, queued no correction for them, so they would stay pending for good.
+        this.requeue(next, 'correction', 'notes on the result')
       }
     } catch (e) {
       this.o.log?.(`${next}: could not run: ${e instanceof Error ? e.message : e}`)
       // A job that cannot even start must not block the queue.
       const s = this.stateOf(next)
-      if (s.status === 'queued' || s.status === 'running' || s.status === 'paused') new Journal(journalOf(this.o.root, next)).append('job.failed', { error: e instanceof Error ? e.message : String(e), durationMs: 0 })
+      try {
+        if (s.status === 'queued' || s.status === 'running' || s.status === 'paused') new Journal(journalOf(this.o.root, next)).append('job.failed', { error: e instanceof Error ? e.message : String(e), durationMs: 0 })
+      } catch (e2) {
+        // A disk error here must not become an unhandled rejection that ends serve.
+        this.o.log?.(`${next}: could not journal the failure: ${e2 instanceof Error ? e2.message : e2}`)
+      }
     }
   }
 }

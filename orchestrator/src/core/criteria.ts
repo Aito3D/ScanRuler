@@ -8,7 +8,8 @@ export const DEVIATION_REACH = 5
 /** |d| at quantile q (0..1). A NaN reading (the model beyond reach of that scan point) counts as infinitely far:
  *  dropping it would let an unmodelled boss read as a small deviation. */
 export function quantileAbs(d: Float32Array, q: number): number | undefined {
-  const a = Array.from(d, (v) => (Number.isNaN(v) ? Infinity : Math.abs(v))).sort((x, y) => x - y)
+  // A typed copy and its numeric sort: a JS array of every vertex with a comparator is many times slower and larger.
+  const a = Float32Array.from(d, (v) => (Number.isNaN(v) ? Infinity : Math.abs(v))).sort()
   return a.length ? a[Math.min(a.length - 1, Math.floor(q * a.length))] : undefined
 }
 

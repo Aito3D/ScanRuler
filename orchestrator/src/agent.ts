@@ -3,7 +3,7 @@
 // (`claude -p`), or the mock agent. Both print stream-json lines; the last is
 // the result with its usage. Credentials are never read or logged here beyond
 // passing ANTHROPIC_API_KEY through in api_key mode.
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createWriteStream, existsSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -58,6 +58,18 @@ export const weightedTokens = (u: { input_tokens?: number; output_tokens?: numbe
 
 /** How the API says an account has no credit left: its own words only, not any mention of billing (a part's brief, a tool's answer). */
 export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|balance)/i
+
+/** How long a process told to end (SIGTERM) has before it is killed: a CLI stuck in a hook or a hung request ignores the polite signal. */
+export const KILL_GRACE_MS = 10_000
+
+/** SIGTERM, then SIGKILL if the process is still there after the grace. */
+export function endProcess(child: ChildProcess, graceMs = KILL_GRACE_MS) {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  child.kill('SIGTERM')
+  const kill = setTimeout(() => child.exitCode === null && child.signalCode === null && child.kill('SIGKILL'), graceMs)
+  kill.unref()
+  child.once('close', () => clearTimeout(kill))
+}
 
 const ENV_FILE = fileURLToPath(new URL('../.env', import.meta.url))
 
@@ -117,7 +129,7 @@ export interface PlannerOptions {
 }
 
 /** One call with no tools and no MCP server: the planner. Returns its text and usage. */
-export function runPlanner(o: PlannerOptions): Promise<{ text: string; usage: AgentResult['usage']; model?: string }> {
+export function runPlanner(o: PlannerOptions): Promise<{ text: string; usage: AgentResult['usage']; model?: string; costUsd?: number }> {
   const args = [
     '-p', o.input,
     '--output-format', 'json',
@@ -133,7 +145,7 @@ export function runPlanner(o: PlannerOptions): Promise<{ text: string; usage: Ag
     const child = spawn('claude', args, { cwd: o.cwd, env: agentEnv(o.auth), stdio: ['ignore', 'pipe', 'pipe'] })
     let out = ''
     child.stdout.on('data', (c: Buffer) => (out += c.toString('utf8')))
-    const timer = setTimeout(() => child.kill('SIGTERM'), o.timeoutMs)
+    const timer = setTimeout(() => endProcess(child), o.timeoutMs)
     child.once('error', (e) => {
       clearTimeout(timer)
       fail(e)
@@ -143,7 +155,7 @@ export function runPlanner(o: PlannerOptions): Promise<{ text: string; usage: Ag
       try {
         const r = JSON.parse(out)
         if (r.is_error) throw new Error(String(r.result ?? 'planner error'))
-        done({ text: String(r.result ?? ''), usage: r.usage ?? { input_tokens: 0, output_tokens: 0 }, model: r.modelUsage ? Object.keys(r.modelUsage)[0] : undefined })
+        done({ text: String(r.result ?? ''), usage: r.usage ?? { input_tokens: 0, output_tokens: 0 }, model: r.modelUsage ? Object.keys(r.modelUsage)[0] : undefined, costUsd: typeof r.total_cost_usd === 'number' ? r.total_cost_usd : undefined })
       } catch (e) {
         fail(new Error(`planner ended ${code}: ${e instanceof Error ? e.message : e}`))
       }
@@ -160,6 +172,8 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
   const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: String(24 * 3600_000), ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
   if (child.pid) o.onSpawn?.(child.pid)
   const transcript = createWriteStream(o.transcriptPath)
+  // The transcript is a record only: a full disk loses it, not the run (an unhandled 'error' would end the process).
+  transcript.on('error', () => {})
   let last: any = null
   let timedOut = false
   let pending = ''
@@ -188,11 +202,11 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
   const timer = setInterval(() => {
     if (!o.isPaused?.()) active += 1000
     if (active >= o.timeoutMs) {
+      if (!timedOut) endProcess(child)
       timedOut = true
-      child.kill('SIGTERM')
     }
   }, 1000)
-  const abort = () => child.kill('SIGTERM')
+  const abort = () => endProcess(child)
   if (o.signal?.aborted) abort()
   o.signal?.addEventListener('abort', abort, { once: true })
   return new Promise((done, fail) => {

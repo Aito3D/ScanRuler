@@ -40,19 +40,54 @@ export function endTornLine(path: string): void {
   if (last[0] !== 0x0a) appendFileSync(path, '\n')
 }
 
-const states = new Map<string, { key: string; state: JobState }>()
+/** What is known of each journal as it last was on disk: its job state and values derived from its events
+ *  (the window's summary, the API spend), each worked out once per change of the file. */
+const known = new Map<string, { key: string; state?: JobState; derived: Map<string, unknown> }>()
+/** The events of the journals read last, so the queue, the window and the billing that all look after a
+ *  change read the file once between them. Few: every job's events in memory would grow without end. */
+const EVENTS_KEPT = 8
+const recent = new Map<string, { key: string; events: JournalEvent[] }>()
+
+const entryOf = (path: string) => {
+  const st = statSync(path, { throwIfNoEntry: false })
+  if (!st) {
+    known.delete(path)
+    recent.delete(path)
+    return null
+  }
+  const key = `${st.size}:${st.mtimeMs}`
+  let hit = known.get(path)
+  if (hit?.key !== key) known.set(path, (hit = { key, derived: new Map() }))
+  return hit
+}
+
+/** A journal's events, read again only when the file changed. Shared: callers must not change them. */
+export function cachedEvents(path: string): JournalEvent[] {
+  const entry = entryOf(path)
+  if (!entry) return []
+  let hit = recent.get(path)
+  if (hit?.key !== entry.key) hit = { key: entry.key, events: readJournal(path) }
+  // Most recently used last, so the first is the one to forget.
+  recent.delete(path)
+  recent.set(path, hit)
+  while (recent.size > EVENTS_KEPT) recent.delete(recent.keys().next().value!)
+  return hit.events
+}
+
 /** A journal's job state, read again only when the file changed: the queue and the window ask every second,
  *  and most journals are done growing. Shared: callers must not change it. */
 export function cachedJobState(path: string): JobState {
-  const st = statSync(path, { throwIfNoEntry: false })
-  if (!st) {
-    states.delete(path)
-    return jobState([])
-  }
-  const key = `${st.size}:${st.mtimeMs}`
-  let hit = states.get(path)
-  if (hit?.key !== key) states.set(path, (hit = { key, state: jobState(readJournal(path)) }))
-  return hit.state
+  const entry = entryOf(path)
+  if (!entry) return jobState([])
+  return (entry.state ??= jobState(cachedEvents(path)))
+}
+
+/** `make(events)` for a journal, worked out again only when the file changed; `name` tells the values apart. */
+export function cachedDerived<T>(path: string, name: string, make: (events: JournalEvent[]) => T): T {
+  const entry = entryOf(path)
+  if (!entry) return make([])
+  if (!entry.derived.has(name)) entry.derived.set(name, make(cachedEvents(path)))
+  return entry.derived.get(name) as T
 }
 
 export class Journal {
