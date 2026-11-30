@@ -84,6 +84,8 @@ export const t = {
   legendWithin: (pct: string, tol: string) => `map: ${pct}% within ±${tol} mm`,
   display: {
     layers: 'Layers',
+    colorPick: 'Colour the scan by: nothing, its deviation from the model, or its wall thickness',
+    colorNone: 'No colour',
     compare: 'Scan / model comparison',
     mode: { overlay: 'Overlay', curtain: 'Curtain', side: 'Side by side' },
     modeHint: {
@@ -245,6 +247,14 @@ export const t = {
   timeline: 'Timeline',
   timelineChart: 'Share of the scan within tolerance, snapshot by snapshot',
   compareWith: 'Compare with',
+  restart: {
+    button: 'Restart…',
+    hint: 'Run this job again from its scan, with another brief, tolerance profile or AI model',
+    title: 'Restart from the scan',
+    explain: 'A new run models the part again from the scan, from scratch. The snapshots so far stay in the timeline; the new result replaces the current one when the run ends.',
+    send: 'Restart',
+    needsServe: 'Restarting a job needs the queue: start Eitri with eitri serve.',
+  },
   rescue: {
     hint: (n: number) => `The model of snapshot ${n} is right: it becomes the job's result (its STEP and project) and the job is marked done. Scrub the timeline to pick another snapshot.`,
     confirm: (n: number) => `Validate snapshot ${n}`,

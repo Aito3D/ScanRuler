@@ -9,6 +9,7 @@ import { JobPicker } from './JobPicker.tsx'
 import { BriefCard, CriteriaCard, FeaturesCard, HotspotsCard, Questions, UsageCard, VerdictCard } from './Cards.tsx'
 import { Feed } from './Feed.tsx'
 import { AgentPicker, Controls, Elapsed, ProfilePicker, Rescue, Review, RunUsage } from './Header.tsx'
+import { Restart } from './Restart.tsx'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { EMPTY_DRAFT, isDone, NotesPanel, PLACES_MAX, QuickNote, type Draft } from './Notes.tsx'
@@ -290,6 +291,9 @@ export function App() {
           </button>
         )}
         {jobId && connected && <Controls key={`controls:${jobId}`} jobId={jobId} state={state} />}
+        {jobId && connected && (state.status === 'done' || state.status === 'needs_review' || state.status === 'failed') && (
+          <Restart key={`restart:${jobId}`} jobId={jobId} state={state} serving={queueInfo.serving} />
+        )}
         {jobId && connected && state.status === 'failed' && snap && (
           <Rescue
             key={`rescue:${jobId}`}

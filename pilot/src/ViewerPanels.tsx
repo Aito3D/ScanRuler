@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The 3D view's panels that hold no 3D state: the display style menu, the
 // deviation legend and its histogram, the section bar and the shortcut list.
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Histogram } from './deviation.ts'
 import type { ThicknessStats } from './thickness.ts'
 import { Icon } from './icons.tsx'
@@ -276,6 +276,61 @@ export function ThicknessLegend({ stats, failed, minWall, setMinWall }: { stats:
           mm
         </label>
       </div>
+    </div>
+  )
+}
+
+export type ScanColor = 'none' | 'deviation' | 'thickness'
+const COLORINGS: ScanColor[] = ['none', 'deviation', 'thickness']
+
+/** What the scan is coloured by, at the end of the layers: the button turns the map last chosen on or off,
+ *  the caret before it opens the choice of map. */
+export function ColorMenu({ color, last, set }: { color: ScanColor; last: Exclude<ScanColor, 'none'>; set: (c: ScanColor) => void }) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (e: PointerEvent) => !root.current?.contains(e.target as Node) && setOpen(false)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && (e.stopPropagation(), setOpen(false))
+    window.addEventListener('pointerdown', away)
+    window.addEventListener('keydown', esc, true)
+    return () => {
+      window.removeEventListener('pointerdown', away)
+      window.removeEventListener('keydown', esc, true)
+    }
+  }, [open])
+  const shown = color === 'none' ? last : color
+  const name = (c: ScanColor) => (c === 'none' ? t.display.colorNone : t.show[c])
+  return (
+    <div className="color-menu" ref={root}>
+      <button className={`color-caret${open ? ' open' : ''}`} onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} aria-label={t.display.colorPick} title={t.display.colorPick}>
+        <Icon name="chevron" size={12} />
+      </button>
+      <button className={color !== 'none' ? 'on' : ''} aria-pressed={color !== 'none'} onClick={() => set(color === 'none' ? last : 'none')} title={`${t.show[shown]} (${t.keys.layer[shown]})`}>
+        <span className={`swatch swatch-${shown}`} />
+        {t.show[shown]}
+      </button>
+      {open && (
+        <div className="color-pop" role="menu" aria-label={t.display.colorPick}>
+          {COLORINGS.map((c) => (
+            <button
+              key={c}
+              role="menuitemradio"
+              aria-checked={color === c}
+              className={color === c ? 'on' : ''}
+              onClick={() => {
+                set(c)
+                setOpen(false)
+              }}
+            >
+              <span className={`swatch swatch-${c}`} />
+              <span className="color-name">{name(c)}</span>
+              {c !== 'none' && <kbd>{t.keys.layer[c]}</kbd>}
+              <span className="color-check" aria-hidden="true">{color === c ? '✓' : ''}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

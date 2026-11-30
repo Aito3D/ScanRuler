@@ -20,7 +20,7 @@ import { litFace, modelGroup, originGroup, pinsGroup, thickEdge } from './layers
 import { sectionSegments } from './section.ts'
 import { SectionProfile, type Profile } from './SectionProfile.tsx'
 import { typing, useSaved } from './util.ts'
-import { KeysHelp, Legend, LookMenu, MeasurePanel, SectionBar, ThicknessLegend, type Clip } from './ViewerPanels.tsx'
+import { ColorMenu, KeysHelp, Legend, LookMenu, MeasurePanel, SectionBar, ThicknessLegend, type Clip, type ScanColor } from './ViewerPanels.tsx'
 import { createWorld, type Cast, type Click, type CompareMode, type World } from './world.ts'
 
 export type { CompareMode }
@@ -225,9 +225,14 @@ export const Viewer = memo(function Viewer({
   const [fromCad, setFromCad] = useState(false)
 
   const [shown, setShown] = useSaved<Shown>('eitri.view.shown', { scan: true, model: true, deviation: true, notes: true, thickness: false })
-  // The two colourings of the scan exclude each other: turning one on turns the other off.
-  const showLayer = (k: keyof Shown, on: boolean) =>
-    setShown({ ...shown, [k]: on, ...(on && k === 'thickness' ? { deviation: false } : {}), ...(on && k === 'deviation' ? { thickness: false } : {}) })
+  // The scan is coloured by one map at a time, or none: the menu at the end of the layers chooses it.
+  const color: ScanColor = shown.deviation ? 'deviation' : shown.thickness ? 'thickness' : 'none'
+  /** The map last shown, what the menu's button turns back on. */
+  const [lastColor, setLastColor] = useSaved<Exclude<ScanColor, 'none'>>('eitri.view.lastColor', 'deviation')
+  const setColor = (c: ScanColor) => {
+    setShown({ ...shown, deviation: c === 'deviation', thickness: c === 'thickness' })
+    if (c !== 'none') setLastColor(c)
+  }
   const [minWall, setMinWall] = useSaved('eitri.view.minWall', 1)
   /** The scan's wall thickness once worked out, for the scan it was worked out on (`scanReady`). */
   const [thick, setThick] = useState<{ of: number; t: Float32Array | null } | null>(null)
@@ -971,8 +976,8 @@ export const Viewer = memo(function Viewer({
       s: () => setShown({ ...shown, scan: !shown.scan }),
       m: () => setShown({ ...shown, model: !shown.model }),
       n: () => setShown({ ...shown, notes: !shown.notes }),
-      e: () => showLayer('deviation', !shown.deviation),
-      t: () => showLayer('thickness', !shown.thickness),
+      e: () => setColor(color === 'deviation' ? 'none' : 'deviation'),
+      t: () => setColor(color === 'thickness' ? 'none' : 'thickness'),
       h: () => setOutOnly(!outOnly),
       v: () => setMode(mode === 'overlay' ? 'curtain' : mode === 'curtain' ? 'side' : 'overlay'),
       i: savePicture,
@@ -1077,12 +1082,13 @@ export const Viewer = memo(function Viewer({
       {/* What is shown, and how scan and model are compared. */}
       <div className="viewer-display">
         <div className="seg" role="group" aria-label={t.display.layers}>
-          {(Object.keys(shown) as (keyof Shown)[]).map((k) => (
-            <button key={k} className={shown[k] ? 'on' : ''} aria-pressed={shown[k]} onClick={() => showLayer(k, !shown[k])} title={`${t.show[k]} (${t.keys.layer[k]})`}>
+          {(['scan', 'model', 'notes'] as const).map((k) => (
+            <button key={k} className={shown[k] ? 'on' : ''} aria-pressed={shown[k]} onClick={() => setShown({ ...shown, [k]: !shown[k] })} title={`${t.show[k]} (${t.keys.layer[k]})`}>
               <span className={`swatch swatch-${k}`} />
               {t.show[k]}
             </button>
           ))}
+          <ColorMenu color={color} last={lastColor} set={setColor} />
         </div>
         <div className="seg" role="group" aria-label={t.display.compare}>
           {(['overlay', 'curtain', 'side'] as const).map((m) => (

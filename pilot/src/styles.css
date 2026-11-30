@@ -452,6 +452,21 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 
 /* Notes on the scan */
 .swatch-notes { background: var(--warn); border-radius: 50%; }
+.swatch-none { background: #9aa0a6; opacity: 0.5; }
+/* The scan's colouring, last in the layers: a caret for the choice, then the map's own toggle. */
+.color-menu { position: relative; display: inline-flex; align-items: center; margin-left: 2px; padding-left: 4px; border-left: 1px solid var(--line); }
+.seg .color-menu .color-caret { padding: 4px 4px; }
+.color-caret svg { transform: rotate(90deg); transition: transform 150ms var(--ease-out); }
+.color-caret.open svg { transform: rotate(-90deg); }
+.color-caret.open { color: var(--text); background: var(--raise); }
+.color-pop { position: absolute; z-index: 6; top: calc(100% + 6px); left: 0; min-width: 200px; padding: 4px; display: grid; gap: 2px; background: rgba(21, 24, 28, 0.96); backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5); transform-origin: top left; animation: color-pop-in 140ms var(--ease-out); }
+.seg .color-pop button { width: 100%; justify-content: flex-start; padding: 6px 8px; }
+.color-pop .color-name { flex: 1; text-align: left; }
+.color-pop kbd { font: 11px ui-monospace, monospace; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.color-pop .color-check { width: 12px; color: var(--accent); text-align: right; }
+.seg .color-pop button:not(.on) .swatch { opacity: 1; }
+@keyframes color-pop-in { from { opacity: 0; transform: scale(0.97); } }
+@media (prefers-reduced-motion: reduce) { .color-pop { animation: none; } }
 .note-label {
   position: absolute; left: 0; top: 0; pointer-events: auto; display: flex; align-items: baseline; gap: 6px; max-width: 260px;
   margin: -34px 0 0 10px; padding: 3px 9px; border-radius: 8px 8px 8px 2px; font-size: 12px; text-align: left; line-height: 1.3;
