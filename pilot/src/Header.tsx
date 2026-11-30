@@ -231,3 +231,36 @@ export function Review({ jobId, openNotes, onHold }: { jobId: string; openNotes:
     </div>
   )
 }
+
+/** A failed run whose model is right all the same (the export failed, say): the snapshot on show becomes the
+ *  job's result and the job is done, as Set as the final part does from the timeline. */
+export function Rescue({ n, usable, later, serving, onChoose }: { n: number; usable: boolean; later: number; serving: boolean; onChoose: (n: number) => Promise<string | null> }) {
+  const [confirming, setConfirming] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => setConfirming(false), [n])
+  const blocked = !usable ? t.chooseResult.noProject : !serving ? t.chooseResult.needsServe : null
+  const go = async () => {
+    setSending(true)
+    setError(await onChoose(n))
+    setSending(false)
+    setConfirming(false)
+  }
+  return (
+    <div className="controls">
+      {confirming ? (
+        <>
+          <button className="good" disabled={sending} onClick={go} title={t.chooseResult.confirmText(n, later)}>
+            {t.rescue.confirm(n)}
+          </button>
+          <button onClick={() => setConfirming(false)}>{t.controls.cancel}</button>
+        </>
+      ) : (
+        <button className="good" disabled={Boolean(blocked)} onClick={() => setConfirming(true)} title={blocked ?? t.rescue.hint(n)}>
+          {t.controls.accept}
+        </button>
+      )}
+      {error && <span className="warn">{t.sendFailed(error)}</span>}
+    </div>
+  )
+}

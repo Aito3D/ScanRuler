@@ -242,6 +242,10 @@ export const t = {
   timeline: 'Timeline',
   timelineChart: 'Share of the scan within tolerance, snapshot by snapshot',
   compareWith: 'Compare with',
+  rescue: {
+    hint: (n: number) => `The model of snapshot ${n} is right: it becomes the job's result (its STEP and project) and the job is marked done. Scrub the timeline to pick another snapshot.`,
+    confirm: (n: number) => `Validate snapshot ${n}`,
+  },
   chooseResult: {
     action: 'Set as the final part',
     confirm: 'Set as final',

@@ -8,7 +8,7 @@ import { SettingsView } from './Settings.tsx'
 import { JobPicker } from './JobPicker.tsx'
 import { BriefCard, CriteriaCard, FeaturesCard, HotspotsCard, Questions, UsageCard, VerdictCard } from './Cards.tsx'
 import { Feed } from './Feed.tsx'
-import { AgentPicker, Controls, Elapsed, ProfilePicker, Review, RunUsage } from './Header.tsx'
+import { AgentPicker, Controls, Elapsed, ProfilePicker, Rescue, Review, RunUsage } from './Header.tsx'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { EMPTY_DRAFT, isDone, NotesPanel, PLACES_MAX, QuickNote, type Draft } from './Notes.tsx'
@@ -128,6 +128,11 @@ export function App() {
   const live = chosen === null
   const snapIdx = live ? snaps.length - 1 : snaps.findIndex((s) => s.data.n === chosen)
   const snap = snaps[snapIdx]
+  /** A snapshot taken as the job's result, approved: from the timeline's menu, or the Good part button of a failed job. */
+  const chooseResult = (n: number) => {
+    const s = snaps.find((x) => x.data.n === n)!
+    return sendToJob(jobId!, 'control', { type: 'choose', n }, 'job.result_chosen', (rid) => ({ rid, n, step: s.data.step!, project: s.data.project! }))
+  }
   const compareTo = compare === 'none' || !snap ? null : compare === 'prev' ? (snaps[snapIdx - 1]?.data.n ?? null) : compare === 'first' ? (snaps.find((s) => s.data.model)?.data.n ?? null) : compare
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
   const [picking, setPicking] = useState(false)
@@ -285,6 +290,16 @@ export function App() {
           </button>
         )}
         {jobId && connected && <Controls key={`controls:${jobId}`} jobId={jobId} state={state} />}
+        {jobId && connected && state.status === 'failed' && snap && (
+          <Rescue
+            key={`rescue:${jobId}`}
+            n={snap.data.n}
+            usable={Boolean(snap.data.step && snap.data.project)}
+            later={snaps.length - 1 - snapIdx}
+            serving={queueInfo.serving}
+            onChoose={chooseResult}
+          />
+        )}
         {jobId && connected && state.status === 'needs_review' && (
           <Review
             key={`review:${jobId}`}
@@ -341,10 +356,7 @@ export function App() {
             compareTo={compareTo}
             target={state.lastValidation?.criteria.minWithinPct ?? null}
             chosen={state.chosenSnapshot}
-            onChoose={(n) => {
-              const s = snaps.find((x) => x.data.n === n)!
-              return sendToJob(jobId!, 'control', { type: 'choose', n }, 'job.result_chosen', (rid) => ({ rid, n, step: s.data.step!, project: s.data.project! }))
-            }}
+            onChoose={chooseResult}
             chooseBlocked={
               running ? t.chooseResult.stopFirst : state.status === 'queued' ? t.chooseResult.notRun : !queueInfo.serving ? t.chooseResult.needsServe : null
             }

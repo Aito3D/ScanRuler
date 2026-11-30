@@ -8,7 +8,7 @@ import { emptyJobState, type JobState } from '../../shared/src/jobState.ts'
 import { updateBilling } from './server.ts'
 import { render, text } from './testRender.ts'
 
-const { Elapsed, RunUsage, AgentPicker, ProfilePicker, Controls, Review } = await import('./Header.tsx')
+const { Elapsed, RunUsage, AgentPicker, ProfilePicker, Controls, Review, Rescue } = await import('./Header.tsx')
 
 const state = (o: Partial<JobState> = {}): JobState => ({ ...emptyJobState(), jobId: 'j1', ...o })
 let seq = 0
@@ -75,4 +75,13 @@ test('who pays by default follows the billing the server sent', async () => {
   globalThis.fetch = (async () => new Response(JSON.stringify({ defaultAuth: 'api_key', chosen: 'api_key', apiKey: true, credits: null }))) as typeof fetch
   assert.equal(await updateBilling({}), null)
   assert.equal(text(render(h(AgentPicker, { jobId: 'j1', state: state(), events: [] }))), 'This job · Default · API credits')
+})
+
+test('a failed job offers its snapshot on show as the good part, when it can be one', () => {
+  const rescue = (o: { usable?: boolean; serving?: boolean } = {}) =>
+    render(h(Rescue, { n: 95, usable: o.usable ?? true, later: 0, serving: o.serving ?? true, onChoose: async () => null }))
+  assert.match(rescue(), /<button class="good" title="The model of snapshot 95 is right[^"]*">Good part ✓<\/button>/)
+  // No project saved with it, or no queue to write the choice: said, and the button is off.
+  assert.match(rescue({ usable: false }), /<button class="good" disabled="" title="No project was saved with this snapshot[^"]*">/)
+  assert.match(rescue({ serving: false }), /<button class="good" disabled="" title="Choosing a final part needs the queue[^"]*">/)
 })
