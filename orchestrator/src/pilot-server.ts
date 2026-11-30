@@ -11,7 +11,7 @@ import { basename, dirname, extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { made, runningMeshTasks } from './mesh-worker.ts'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { jobState, readJournal, type JournalEvent } from './journal.ts'
+import { JOB_ID, jobState, readJournal, type JournalEvent } from './journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
 import { appendRequest, NOTE_TEXT_MAX, parseRequest } from './inbox.ts'
 import { SCAN_EXTENSIONS } from './queue.ts'
@@ -21,7 +21,6 @@ import { creditsLeft, readBilling, writeBilling } from './billing.ts'
 const PILOT_DIST = fileURLToPath(new URL('../../pilot/dist/', import.meta.url))
 const TAIL_MS = 300
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.wasm': 'application/wasm' }
-const JOB_ID = /^[\w.-]+$/
 const BODY_MAX = 64 * 1024
 /** A scan sent from the window; real scans run to a few hundred megabytes. */
 const UPLOAD_MAX = 2 * 1024 ** 3
@@ -99,6 +98,10 @@ export interface ProfileInfo {
   maxDeviation: number
   maxVolumeErrorPct: number
 }
+
+/** A control the job's inbox (watchInbox) would drop: pause only while running, resume only while paused, stop and accept once. */
+const ignoredByInbox = (type: string, s: { status: string; stopRequested: boolean; accepted: boolean }) =>
+  (type === 'pause' && s.status !== 'running') || (type === 'resume' && s.status !== 'paused') || (type === 'stop' && s.stopRequested) || (type === 'accept' && s.accepted)
 
 export async function startPilotServer({
   root,
@@ -187,7 +190,7 @@ export async function startPilotServer({
   // deviation map, a snapshot's STEP) needs it, and scrubbing a long job asks for many.
   const JOURNALS_KEPT = 8
   const journals = new Map<string, { key: string; events: JournalEvent[] }>()
-  const journalOf = (dir: string): JournalEvent[] => {
+  const eventsOf = (dir: string): JournalEvent[] => {
     const path = join(dir, 'journal.jsonl')
     if (!existsSync(path)) return []
     const st = statSync(path)
@@ -203,14 +206,14 @@ export async function startPilotServer({
 
   /** The scan as one indexed mesh, made once per job. */
   const scanMesh = (dir: string): Promise<string> => {
-    const scanPath = jobState(journalOf(dir)).scan
+    const scanPath = jobState(eventsOf(dir)).scan
     if (!scanPath) throw new Error('job has no scan')
     return made(join(dir, 'scan-mesh.bin'), { kind: 'scan', scanPath })
   }
 
   /** A snapshot's deviation map: each scan vertex's signed distance to its model. */
   const deviation = async (dir: string, n: number): Promise<string | null> => {
-    const event = journalOf(dir).find((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && e.data.n === n)
+    const event = eventsOf(dir).find((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && e.data.n === n)
     if (!event?.data.model || !existsSync(event.data.model)) return null
     const scanMeshPath = await scanMesh(dir)
     return made(join(dir, 'snapshots', String(n), 'deviation.bin'), { kind: 'deviation', scanMeshPath, modelPath: event.data.model, pose: event.data.scanPose ?? null })
@@ -363,8 +366,9 @@ export async function startPilotServer({
           if (!size) throw new Error('empty scan')
           renameSync(partial, target)
         } catch (e) {
-          // A cut or refused upload leaves nothing behind.
+          // A cut or refused upload leaves nothing behind, not even the name it reserved.
           rmSync(partial, { force: true })
+          rmSync(target, { force: true })
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
         const jobId = queue.add(target, name)
@@ -386,7 +390,7 @@ export async function startPilotServer({
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
-        const status = jobState(journalOf(dir)).status
+        const status = jobState(eventsOf(dir)).status
         const live = status === 'running' || status === 'paused'
         if (request.type === 'profile') {
           if (!profiles.some((p) => p.name === request.profile)) return send(res, 400, JSON.stringify({ error: `no profile ${request.profile}` }))
@@ -431,6 +435,8 @@ export async function startPilotServer({
           return send(res, 202, JSON.stringify({ rid: request.rid }))
         }
         if (request.type !== 'note' && !live) return send(res, 409, JSON.stringify({ error: `the job is ${status}` }))
+        // What the job's inbox would ignore is refused here, so the window takes back what it showed.
+        if (request.type !== 'note' && ignoredByInbox(request.type, jobState(eventsOf(dir)))) return send(res, 409, JSON.stringify({ error: `${request.type}: the job is ${status}` }))
         // A note on a queued job waits in its inbox for the run; one on a finished job re-queues it for a correction pass.
         const ended = !live && status !== 'queued'
         if (request.type === 'note' && ended && !queue) return send(res, 409, JSON.stringify({ error: `the job is ${status}; notes on a result need eitri serve` }))
@@ -450,7 +456,7 @@ export async function startPilotServer({
           const report = (() => {
             if (!dir || !existsSync(join(dir, 'journal.jsonl'))) return null
             // The run's own export folder: a snapshot chosen as the result since has no report of its own.
-            const finished = journalOf(dir).filter((e): e is JournalEvent<'job.finished'> => e.type === 'job.finished').at(-1)
+            const finished = eventsOf(dir).filter((e): e is JournalEvent<'job.finished'> => e.type === 'job.finished').at(-1)
             return finished ? join(dirname(finished.data.step), 'report.md') : null
           })()
           return report && existsSync(report) ? sendFile(req, res, report, 'text/markdown; charset=utf-8') : send(res, 404, '{"error":"no report yet"}')
@@ -459,7 +465,7 @@ export async function startPilotServer({
         if (!dir || !existsSync(dir)) return send(res, 404, '{"error":"no such job"}')
         if (parts[3] === 'scan.bin') return sendFile(req, res, await scanMesh(dir), undefined, 'no-cache')
         if (parts[3] === 'model.step' && parts.length === 4) {
-          const step = jobState(journalOf(dir)).lastResult?.step
+          const step = jobState(eventsOf(dir)).lastResult?.step
           if (!step || !existsSync(step)) return send(res, 404, '{"error":"no STEP yet"}')
           res.setHeader('content-disposition', `attachment; filename="${basename(step).replace(/"/g, '')}"`)
           return sendFile(req, res, step, 'model/step')

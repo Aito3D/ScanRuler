@@ -130,7 +130,8 @@ if (command === 'regress') {
     // A second Ctrl-C leaves at once; the job running is recovered from its journal next time.
     if (stopping) process.exit(130)
     stopping = true
-    console.error(queue.current.length ? `[eitri] finishing ${queue.current.join(', ')}; Ctrl-C again to quit now` : '[eitri] stopping')
+    // Paused runs are not waited for: the next serve recovers them, still paused.
+    console.error(queue.busy ? `[eitri] finishing the running jobs; Ctrl-C again to quit now` : '[eitri] stopping')
     await queue.stop()
     await server.close()
     process.exit(0)

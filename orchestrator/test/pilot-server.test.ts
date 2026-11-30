@@ -203,26 +203,36 @@ test('a file the browser has is not sent again', async () => {
   }
 })
 
-/** The messages a socket gets within `ms`. */
-const listen = (url: string, ms = 600) =>
+/** The messages a socket gets until `enough` says they are all there, or
+ *  the deadline passes; `onOpen` runs once the first message has arrived. */
+const listen = (url: string, enough: (got: any[]) => boolean, onOpen?: () => void, ms = 10_000) =>
   new Promise<any[]>((done, fail) => {
     const got: any[] = []
     const ws = new WebSocket(url, { headers: { origin: new URL(url.replace('ws', 'http')).origin } })
-    ws.on('message', (m) => got.push(JSON.parse(String(m))))
-    ws.on('error', fail)
-    setTimeout(() => {
+    const finish = () => {
+      clearTimeout(deadline)
       ws.close()
       done(got)
-    }, ms)
+    }
+    const deadline = setTimeout(finish, ms)
+    ws.on('message', (m) => {
+      got.push(JSON.parse(String(m)))
+      if (got.length === 1) onOpen?.()
+      if (enough(got)) finish()
+    })
+    ws.on('error', fail)
   })
+const eventsOf = (msgs: any[]) => msgs.flatMap((m) => m.events ?? [])
 
 test('a window that reconnects gets only the events it missed', async () => {
   const pilot = await startPilotServer({ root, port: 0 })
   const ws = pilot.url.replace('http', 'ws')
   try {
-    const all = (await listen(`${ws}ws?job=live`)).flatMap((m) => m.events)
+    const lines = readFileSync(join(root, 'jobs', 'live', 'journal.jsonl'), 'utf8').trim().split('\n').length
+    const all = eventsOf(await listen(`${ws}ws?job=live`, (got) => eventsOf(got).length >= lines))
     assert.ok(all.length >= 2)
-    const rest = (await listen(`${ws}ws?job=live&after=${all[0].seq}`)).flatMap((m) => m.events)
+    assert.equal(all.length, lines, 'the whole journal arrives')
+    const rest = eventsOf(await listen(`${ws}ws?job=live&after=${all[0].seq}`, (got) => eventsOf(got).length >= lines - 1))
     assert.deepEqual(rest, all.slice(1))
   } finally {
     await pilot.close()
@@ -232,14 +242,15 @@ test('a window that reconnects gets only the events it missed', async () => {
 test('the live socket sends the job list, the queue and the billing, then each change', async () => {
   const pilot = await startPilotServer({ root, port: 0 })
   const late = new Journal(join(root, 'jobs', 'late', 'journal.jsonl'))
+  const hasLate = (m: any) => m.type === 'jobs' && m.data.some((j: { jobId: string }) => j.jobId === 'late')
   try {
-    const got = listen(`${pilot.url.replace('http', 'ws')}ws?live=1`, 1800)
-    await new Promise((r) => setTimeout(r, 300))
-    late.append('job.created', { jobId: 'late', scan: '/s.stl', units: 'mm' })
-    const msgs = await got
+    // The new job is written once the socket is open, so it comes as a change.
+    const msgs = await listen(`${pilot.url.replace('http', 'ws')}ws?live=1`, (got) => got.length >= 3 && got.some(hasLate), () =>
+      late.append('job.created', { jobId: 'late', scan: '/s.stl', units: 'mm' }),
+    )
     assert.deepEqual(msgs.slice(0, 3).map((m) => m.type).sort(), ['billing', 'jobs', 'queue'])
     const lists = msgs.filter((m) => m.type === 'jobs')
-    assert.ok(lists.at(-1).data.some((j: { jobId: string }) => j.jobId === 'late'), 'the new job is pushed')
+    assert.ok(hasLate(lists.at(-1)), 'the new job is pushed')
   } finally {
     await pilot.close()
   }

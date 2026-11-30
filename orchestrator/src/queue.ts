@@ -8,9 +8,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { appendRequest, parseRequest } from './inbox.ts'
-import { Journal, jobState, readJournal, type JobState, type JournalEvent } from './journal.ts'
+import { cachedJobState, Journal, JOB_ID, journalOf, type JobState, type JournalEvent } from './journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
-import { createJob, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
+import { createJob, jobOwner, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
 import type { Config } from './config.ts'
 import { readBilling } from './billing.ts'
 
@@ -35,15 +35,13 @@ const alive = (pid: number) => {
   }
 }
 
-const journalOf = (root: string, jobId: string) => join(root, 'jobs', jobId, 'journal.jsonl')
-
 /** Every job on disk with its state, oldest first. */
 export function readJobs(root: string): { jobId: string; state: JobState }[] {
   const dir = join(root, 'jobs')
   if (!existsSync(dir)) return []
   return readdirSync(dir)
-    .filter((id) => /^[\w.-]+$/.test(id) && existsSync(journalOf(root, id)))
-    .map((jobId) => ({ jobId, state: jobState(readJournal(journalOf(root, jobId))) }))
+    .filter((id) => JOB_ID.test(id) && existsSync(journalOf(root, id)))
+    .map((jobId) => ({ jobId, state: cachedJobState(journalOf(root, jobId)) }))
     .sort((a, b) => String(a.state.created).localeCompare(String(b.state.created)))
 }
 
@@ -207,8 +205,8 @@ export class Queue {
   }
 
   private stateOf(jobId: string): JobState {
-    if (!/^[\w.-]+$/.test(jobId) || !existsSync(journalOf(this.o.root, jobId))) throw new Error(`no job ${jobId}`)
-    return jobState(readJournal(journalOf(this.o.root, jobId)))
+    if (!JOB_ID.test(jobId) || !existsSync(journalOf(this.o.root, jobId))) throw new Error(`no job ${jobId}`)
+    return cachedJobState(journalOf(this.o.root, jobId))
   }
 
   /** Adds a scan as a queued job; returns its id. */
@@ -262,11 +260,21 @@ export class Queue {
     this.o.log?.(`deleted ${jobId}`)
   }
 
-  /** Where a scan named `name` is kept once taken: inbox/taken/<time>-<name>. */
+  /** Where a scan named `name` is kept once taken: inbox/taken/<time>-<name>, reserved as an empty file
+   *  so two scans of one name in the same second (dropped, or sent from two windows) never share it. */
   takenPath(name: string): string {
     const taken = join(this.inboxDir, 'taken')
     mkdirSync(taken, { recursive: true })
-    return join(taken, `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')}-${name}`)
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')
+    for (let n = 1; ; n++) {
+      const path = join(taken, n === 1 ? `${stamp}-${name}` : `${stamp}-${n}-${name}`)
+      try {
+        writeFileSync(path, '', { flag: 'wx' })
+        return path
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+      }
+    }
   }
 
   /** Takes settled scans from the inbox folder: each moves to inbox/taken/ and becomes a job. */
@@ -281,12 +289,22 @@ export class Queue {
 
   /** jobs/serve.lock holds the pid of the queue that owns the jobs: a second one would recover the same jobs,
    *  kill the first one's ScanRuler on the way and run past maxParallel. */
-  private lock() {
+  private lock(retry = true) {
     const path = join(this.o.root, 'jobs', 'serve.lock')
     mkdirSync(dirname(path), { recursive: true })
-    const pid = Number(existsSync(path) ? readFileSync(path, 'utf8') : 0)
-    if (pid && pid !== process.pid && alive(pid)) throw new Error(`another eitri serve (pid ${pid}) runs these jobs; stop it first`)
-    writeFileSync(path, String(process.pid))
+    try {
+      // wx: of two serves starting together, only one creates the file.
+      return writeFileSync(path, String(process.pid), { flag: 'wx' })
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+    }
+    const pid = Number(readFileSync(path, 'utf8'))
+    if (pid === process.pid) return
+    if (pid && alive(pid)) throw new Error(`another eitri serve (pid ${pid}) runs these jobs (jobs/serve.lock); stop it first`)
+    // A stale lock, left by a serve that died: removed, then taken the same way, once.
+    rmSync(path, { force: true })
+    if (!retry) throw new Error('jobs/serve.lock: another eitri serve took it just now')
+    this.lock(false)
   }
 
   start() {
@@ -302,7 +320,8 @@ export class Queue {
     this.loopDone = this.loop()
   }
 
-  /** Stops taking new jobs and waits for those running to end. */
+  /** Stops taking new jobs and waits for those running to end; paused runs are not waited for (they may wait on
+   *  the person for days): their journals have no end, so the next serve recovers them, still paused. */
   async stop() {
     this.stopped = true
     if (this.watcher) clearInterval(this.watcher)
@@ -312,8 +331,10 @@ export class Queue {
   }
 
   private async loop() {
-    // Jobs a crash left running are picked up first, from their journals.
-    const crashed = readJobs(this.o.root).filter((j) => j.state.status === 'running' || j.state.status === 'paused').map((j) => j.jobId)
+    // Jobs a crash left running are picked up first, from their journals; not one another process (an eitri run) still runs.
+    const crashed = readJobs(this.o.root)
+      .filter((j) => (j.state.status === 'running' || j.state.status === 'paused') && !jobOwner(join(this.o.root, 'jobs', j.jobId)))
+      .map((j) => j.jobId)
     while (!this.stopped) {
       // Read each time: the settings page changes it while the queue runs.
       // running.size first: the journals are only read when every slot looks taken.
@@ -337,15 +358,17 @@ export class Queue {
         }),
       )
     }
-    await Promise.all(this.running.values())
+    while (this.busy > 0) await Promise.race([...this.running.values(), new Promise((r) => setTimeout(r, this.o.pollMs ?? 1000))])
   }
 
   private async runOne(next: string, recover: boolean) {
     // The credit fallback wins over the job's own choice: a key run dry cannot pay for it.
     const defaultAuth = () => this.authOverride ?? readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
     const auth = this.authOverride ?? this.stateOf(next).agentAuth ?? defaultAuth()
+    // A paused job resumes only into a free slot (it waits, paused, for one): resuming never runs past maxParallel.
+    const mayResume = () => this.busy < this.o.config.queue.maxParallel
     try {
-      const r = recover ? await recoverJob(next, { ...this.o, auth, defaultAuth }) : await startQueuedJob(next, { ...this.o, auth, defaultAuth })
+      const r = recover ? await recoverJob(next, { ...this.o, auth, defaultAuth, mayResume }) : await startQueuedJob(next, { ...this.o, auth, defaultAuth, mayResume })
       this.o.log?.(`${next}: ${r.status}${r.error ? ` (${r.error})` : ''}`)
       if (r.creditExhausted) {
         // The job goes back to the front: it is not the part's fault the key ran dry.
@@ -363,8 +386,8 @@ export class Queue {
     } catch (e) {
       this.o.log?.(`${next}: could not run: ${e instanceof Error ? e.message : e}`)
       // A job that cannot even start must not block the queue.
-      const s = jobState(readJournal(journalOf(this.o.root, next)))
-      if (s.status === 'queued' || s.status === 'running') new Journal(journalOf(this.o.root, next)).append('job.failed', { error: e instanceof Error ? e.message : String(e), durationMs: 0 })
+      const s = this.stateOf(next)
+      if (s.status === 'queued' || s.status === 'running' || s.status === 'paused') new Journal(journalOf(this.o.root, next)).append('job.failed', { error: e instanceof Error ? e.message : String(e), durationMs: 0 })
     }
   }
 }

@@ -3,10 +3,10 @@
 // nothing of its organisation's balance, so the person enters the balance the
 // Console shows (after a top-up, say) and Eitri takes off what each run on
 // API credits cost since, as the claude CLI reports it. Kept in jobs/billing.json.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AuthMode, JournalEvent } from '../../shared/src/journal.ts'
-import { readJournal } from './journal.ts'
+import { JOB_ID, readJournal } from './journal.ts'
 
 export interface Billing {
   /** The billing new jobs take when they choose none; null: the config's. */
@@ -42,15 +42,22 @@ export function apiSpendSince(events: JournalEvent[], asOf: string): number {
   return spent
 }
 
+const spends = new Map<string, { key: string; spent: number }>()
+
 /** The balance entered, what was spent on API credits since, and what is left. */
 export function creditsLeft(root: string, b: Billing = readBilling(root)): { balanceUsd: number; asOf: string; spentUsd: number; leftUsd: number } | null {
   if (!b.credits) return null
   const dir = join(root, 'jobs')
   let spent = 0
-  // shortcut: reads every journal on each ask (the window asks every few seconds); cache by size if jobs pile up.
-  for (const id of existsSync(dir) ? readdirSync(dir) : []) {
+  for (const id of statSync(dir, { throwIfNoEntry: false }) ? readdirSync(dir) : []) {
     const path = join(dir, id, 'journal.jsonl')
-    if (/^[\w.-]+$/.test(id) && existsSync(path)) spent += apiSpendSince(readJournal(path), b.credits.asOf)
+    const st = JOB_ID.test(id) ? statSync(path, { throwIfNoEntry: false }) : undefined
+    if (!st) continue
+    // Each journal is read again only when it changed: the window asks every second.
+    const key = `${st.size}:${st.mtimeMs}:${b.credits.asOf}`
+    let hit = spends.get(path)
+    if (hit?.key !== key) spends.set(path, (hit = { key, spent: apiSpendSince(readJournal(path), b.credits.asOf) }))
+    spent += hit.spent
   }
   return { ...b.credits, spentUsd: spent, leftUsd: b.credits.balanceUsd - spent }
 }

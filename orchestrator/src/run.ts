@@ -6,7 +6,7 @@
 // agent carries on from there.
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { forgetSession, runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
@@ -41,6 +41,8 @@ import {
   saveProject,
   startUpstream,
   scanPoseOf,
+  upstreamVersion,
+  PROJECT_EXT,
 } from './upstream-adapter/index.ts'
 
 export interface RunOptions {
@@ -59,6 +61,8 @@ export interface RunOptions {
   agentEnv?: Record<string, string>
   /** Profiles, budgets, models; orchestrator/config.json by default. */
   config?: Config
+  /** Whether a parallel slot is free for a paused job to resume into (the queue's); always, by default. */
+  mayResume?: () => boolean
 }
 
 export interface RunResult {
@@ -72,6 +76,9 @@ export interface RunResult {
   /** The API key ran out of credit: the queue decides what next. */
   creditExhausted?: boolean
 }
+
+/** The proxy halts the agent at its next tool call; an agent deep in a long turn is ended after this all the same. */
+export const STOP_GRACE_MS = 60_000
 
 const dirs = (root: string, jobId: string) => ({ jobDir: join(root, 'jobs', jobId), outDir: join(root, 'outbox', jobId) })
 
@@ -107,19 +114,53 @@ export async function recoverJob(jobId: string, o: RunOptions): Promise<RunResul
   const state = jobState(new Journal(join(jobDir, 'journal.jsonl')).events())
   if (!state.jobId) throw new Error(`No journal for job ${jobId} in ${jobDir}`)
   if (state.status !== 'running' && state.status !== 'paused') throw new Error(`Job ${jobId} already ended: ${state.status}`)
+  const owner = jobOwner(jobDir)
+  if (owner) throw new Error(`Job ${jobId} is still run by process ${owner}; stop it first`)
   killLeftovers(join(jobDir, 'runtime.json'))
   return execute(jobId, o, 'recover')
 }
 
-/** The headless Chrome and MCP server a killed orchestrator left running. */
+/** What jobs/<jobId>/runtime.json holds: the process running the job, and the processes it started (Chrome,
+ *  the MCP server, the agent), each with its start time, which tells it from a later process given the same pid. */
+interface Runtime {
+  pid?: number
+  start?: string | null
+  pids?: number[]
+  starts?: Record<string, string | null>
+}
+
+const readRuntime = (path: string): Runtime => {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as Runtime
+  } catch {
+    return {}
+  }
+}
+
+/** When a process started, as ps tells it; null when there is no such process. */
+export function startedAt(pid: number): string | null {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' }).trim() || null
+  } catch {
+    return null
+  }
+}
+
+/** Another live process that runs this job (an `eitri run` still going): recovering it would make two writers on one journal. */
+export function jobOwner(jobDir: string): number | null {
+  const { pid, start } = readRuntime(join(jobDir, 'runtime.json'))
+  return pid && pid !== process.pid && start && startedAt(pid) === start ? pid : null
+}
+
+/** The headless Chrome, MCP server and agent a killed orchestrator left running. */
 function killLeftovers(runtimePath: string) {
-  if (!existsSync(runtimePath)) return
-  const { pids = [] } = JSON.parse(readFileSync(runtimePath, 'utf8')) as { pids?: number[] }
+  const { pids = [], starts = {} } = readRuntime(runtimePath)
   for (const pid of pids) {
+    // Only what we started: a pid since reused (the person's own Chrome after a reboot) has another start time.
+    const start = starts[pid]
+    if (!start || startedAt(pid) !== start) continue
     try {
-      // Only what we started: a pid since reused by something else is left alone.
-      const comm = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8' })
-      if (/chrom|node/i.test(comm)) process.kill(pid, 'SIGKILL')
+      process.kill(pid, 'SIGKILL')
     } catch {
       /* gone already */
     }
@@ -145,20 +186,31 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   // The model chosen for this job in the window wins over the command line and the config.
   const agentModel = state.agentModel ?? o.model ?? cfg.agent.model ?? undefined
   log(`job ${jobId}: ${mode === 'recover' ? 'recovering' : mode === 'correction' ? 'correction pass' : 'starting'}`)
+  // Written before anything starts: a recovery or a serve elsewhere sees this process owns the job.
+  const runtimePath = join(jobDir, 'runtime.json')
+  const runtime: Required<Runtime> = { pid: process.pid, start: startedAt(process.pid), pids: [], starts: {} }
+  const ownPids = (pids: number[]) => {
+    runtime.pids = pids
+    runtime.starts = Object.fromEntries(pids.map((p) => [p, startedAt(p)]))
+    writeFileSync(runtimePath, JSON.stringify(runtime))
+  }
+  ownPids([])
   if (!recovering) journal.append('job.started', { mode, attempt: state.attempts + 1, auth: o.auth, model: agentModel ?? null })
-  const stopInbox = watchInbox(join(jobDir, 'inbox.jsonl'), journal, live)
+  const stopInbox = watchInbox(join(jobDir, 'inbox.jsonl'), journal, live, undefined, o.mayResume)
   journal.append('stage.started', { stage: 'ingest' })
   const up = await startUpstream({ outDir: jobDir }).catch((e) => {
     stopInbox()
     throw e
   })
-  writeFileSync(join(jobDir, 'runtime.json'), JSON.stringify({ pid: process.pid, pids: up.pids() }))
-  const appVersion = (await up.call('session_state').catch(() => null))?.app?.version ?? null
+  ownPids(up.pids())
+  const appVersion = await upstreamVersion(up)
   const pin = readPin()
   if (pin && appVersion && pin.appVersion !== appVersion) {
     journal.append('progress.reported', { message: `upstream ${appVersion} is not the pinned ${pin.appVersion}: run npm --prefix orchestrator run sync:check` })
   }
   let proxy: Awaited<ReturnType<typeof startProxy>> | undefined
+  let stopTimer: ReturnType<typeof setTimeout> | undefined
+  let offStop = () => {}
   const criteria = (): Criteria => {
     const { label: _label, ...c } = profileOf(cfg, live.profile).profile
     return c
@@ -175,7 +227,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     if (minutes >= budgets.maxWallClockMin) return { what: 'wall_clock', used: Math.round(minutes), limit: budgets.maxWallClockMin }
     return null
   }
-  let pausedSince: number | null = null
+  // A job recovered while paused is still waiting on the person: that time does not count either.
+  let pausedSince: number | null = state.status === 'paused' ? Date.now() : null
   let pausedTotal = 0
   journal.onEvent((e) => {
     if (e.type === 'job.paused') pausedSince = Date.now()
@@ -244,14 +297,15 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           journal.append('plan.created', { plan, by: 'mock', ms: Date.now() - t1 })
         } else {
           const notes = live.notes.filter((n) => n.status === 'pending').map((n) => ({ text: n.text, priority: n.priority }))
+          const planCwd = mkdtempSync(join(tmpdir(), 'eitri-plan-'))
           const answer = await runPlanner({
             systemPrompt: PLANNER_SYSTEM_PROMPT,
             input: plannerInput(graph, criteria(), notes, live.brief),
-            cwd: mkdtempSync(join(tmpdir(), 'eitri-plan-')),
+            cwd: planCwd,
             auth: o.auth,
             model: state.agentModel ?? cfg.agent.planModel ?? agentModel,
             timeoutMs: 5 * 60_000,
-          })
+          }).finally(() => rmSync(planCwd, { recursive: true, force: true }))
           used.tokens += weightedTokens(answer.usage)
           plan = parsePlan(answer.text)
           journal.append('plan.created', { plan, by: answer.model ?? 'claude', usage: answer.usage, ms: Date.now() - t1 })
@@ -267,6 +321,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     if (mode !== 'fresh') journal.append('stage.finished', { stage: 'ingest', ok: true })
 
     const stop = new AbortController()
+    const armStop = () => (stopTimer ??= setTimeout(() => stop.abort(), STOP_GRACE_MS))
+    if (live.stopRequested) armStop()
+    offStop = journal.onEvent((e) => e.type === 'job.stop_requested' && armStop())
     // The agent was told to end; it gets a moment to say so, then it is ended.
     proxy = await startProxy({
       up,
@@ -325,6 +382,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
             maxTurns: Math.max(1, budgets.maxAgentTurns - used.turns + 5),
             timeoutMs: Math.max(60_000, (budgets.maxWallClockMin + 2) * 60_000 - (Date.now() - started - pausedMs())),
             env: o.agentEnv,
+            // The agent too is recorded, so a recovery after a crash ends it.
+            onSpawn: (pid) => ownPids([...up.pids(), pid]),
             signal: AbortSignal.any([stop.signal, swap.signal]),
             isPaused: () => live.status === 'paused',
             onEvent: (event) => {
@@ -355,10 +414,11 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
 
     journal.append('stage.started', { stage: 'build' })
     log(`agent (${o.agent}) modelling…`)
-    const agent = await session(task)
-    handedOverOk = agent.ok && live.finished !== null
-    journal.append('stage.finished', { stage: 'build', ok: agent.ok })
-    log(`agent finished: ${agent.ok ? 'ok' : 'not ok'}, ${agent.turns} turns`)
+    // Stopped already (during the plan, or before a recovery): no agent is started only to be told to stop.
+    const agent = live.stopRequested ? null : await session(task)
+    handedOverOk = Boolean(agent?.ok) && live.finished !== null
+    journal.append('stage.finished', { stage: 'build', ok: agent?.ok ?? false })
+    log(agent ? `agent finished: ${agent.ok ? 'ok' : 'not ok'}, ${agent.turns} turns` : 'stopped before the agent started')
 
     // Validate, then correct: numbers first (no LLM), the LLM only for what numbers cannot fix.
     journal.append('stage.started', { stage: 'validate' })
@@ -389,7 +449,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     mkdirSync(outDir, { recursive: true })
     const step = await exportStep(up, join(outDir, `${stem}.step`))
     result.step = step.path
-    result.project = await saveProject(up, join(outDir, `${stem}.scanruler`))
+    result.project = await saveProject(up, join(outDir, `${stem}${PROJECT_EXT}`))
     journal.append('stage.finished', { stage: 'export', ok: true, info: { step: step.path, bytes: step.bytes, verify: step.verify } })
     const hit = journal.events().find((e): e is JournalEvent<'budget.exceeded'> => e.type === 'budget.exceeded' && e.seq > (before.at(-1)?.seq ?? 0))
     const reason = live.accepted
@@ -417,6 +477,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('job.failed', { error: result.error, durationMs: Date.now() - started })
     log(`failed: ${result.error}`)
   } finally {
+    clearTimeout(stopTimer)
+    offStop()
     stopInbox()
     await proxy?.close()
     await up.close()

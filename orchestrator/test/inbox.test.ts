@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { appendRequest, parseRequest, watchInbox } from '../src/inbox.ts'
 import { Journal, applyEvent, jobState } from '../src/journal.ts'
+import type { JobState } from '../../shared/src/jobState.ts'
 
 test('requests are checked field by field', () => {
   assert.equal(parseRequest({ type: 'pause' }).type, 'pause')
@@ -98,4 +99,75 @@ test('accepting the model stops the run as approved, even after a plain stop', (
   watchInbox(inbox, journal, live)()
   assert.equal(journal.events().filter((e) => e.type === 'job.stop_requested').length, 2, 'the second accept is a repeat')
   assert.ok(live.stopRequested && live.accepted)
+})
+
+/** A started job with a live state, its inbox, and a reader over both. */
+function startedJob() {
+  const dir = mkdtempSync(join(tmpdir(), 'eitri-inbox-'))
+  const inbox = join(dir, 'inbox.jsonl')
+  const journal = new Journal(join(dir, 'journal.jsonl'))
+  journal.append('job.created', { jobId: 'j', scan: '/s.stl', units: 'mm' })
+  journal.append('job.started', { mode: 'fresh', attempt: 1 })
+  const live = jobState(journal.events())
+  journal.onEvent((e) => applyEvent(live, e))
+  const ask = (...reqs: unknown[]) => reqs.forEach((r) => appendRequest(inbox, parseRequest(r)))
+  return { inbox, journal, live, ask, types: () => journal.events().slice(2).map((e) => e.type) }
+}
+
+test('a stop or an accept on a paused job also ends the pause, so the run is seen finishing', () => {
+  for (const stop of [{ type: 'stop' }, { type: 'accept' }, { type: 'note', text: 'halt', priority: 'stop' }]) {
+    const j = startedJob()
+    j.ask({ type: 'pause' }, stop)
+    watchInbox(j.inbox, j.journal, j.live)()
+    assert.equal(j.live.status, 'running', JSON.stringify(stop))
+    assert.ok(j.live.stopRequested)
+    assert.deepEqual(j.types().filter((t) => t.startsWith('job.')), ['job.paused', 'job.stop_requested', 'job.resumed'])
+  }
+})
+
+test('a job stopping cannot be paused or resumed', () => {
+  const j = startedJob()
+  j.ask({ type: 'stop' }, { type: 'pause' }, { type: 'resume' })
+  watchInbox(j.inbox, j.journal, j.live)()
+  assert.deepEqual(j.types(), ['job.stop_requested'])
+  assert.equal(j.live.status, 'running')
+})
+
+test('a resume with no free slot says it waits, once, then resumes when a slot frees up', () => {
+  const j = startedJob()
+  let free = false
+  j.ask({ type: 'pause' }, { type: 'resume' })
+  const stop = watchInbox(j.inbox, j.journal, j.live, 10_000, () => free)
+  stop()
+  stop()
+  assert.deepEqual(j.types(), ['job.paused', 'job.resume_waiting'])
+  assert.ok(j.live.resumeWaiting && j.live.status === 'paused')
+  free = true
+  stop()
+  assert.deepEqual(j.types(), ['job.paused', 'job.resume_waiting', 'job.resumed'])
+  // A fresh read: the asserts above narrowed the live state's type to paused.
+  const now = j.live as JobState
+  assert.ok(!now.resumeWaiting && now.status === 'running')
+})
+
+test('a resume still waiting is honoured by a recovered process (its rid was not taken as applied)', () => {
+  const j = startedJob()
+  j.ask({ type: 'pause' }, { type: 'resume' })
+  watchInbox(j.inbox, j.journal, j.live, 10_000, () => false)()
+  j.journal.append('job.recovered', { fromSnapshot: null, project: null })
+  const again = jobState(j.journal.events())
+  assert.equal(again.status, 'paused')
+  assert.ok(!again.resumeWaiting, 'the new process has not said it waits yet')
+  j.journal.onEvent((e) => applyEvent(again, e))
+  watchInbox(j.inbox, j.journal, again)()
+  assert.equal(again.status, 'running')
+})
+
+test('a stop asked before the process died stands after its recovery', () => {
+  const j = startedJob()
+  j.ask({ type: 'accept' })
+  watchInbox(j.inbox, j.journal, j.live)()
+  j.journal.append('job.recovered', { fromSnapshot: 3, project: '/p' })
+  const s = jobState(j.journal.events())
+  assert.ok(s.stopRequested && s.accepted)
 })

@@ -12,7 +12,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Journal, JobState, NoteState } from './journal.ts'
 import type { Stage, Support } from '../../shared/src/journal.ts'
-import { agentMayCall, agentTools, batchedTools, captureSnapshot, changesModel, locateScanPoint, modelFeatureNames, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
+import { agentMayCall, agentTools, BODY_REVIEW_TOOL, captureSnapshot, FEATURE_LIST_TOOL, toolsInCall, changesModel, locateScanPoint, modelFeatureNames, type RawResult, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
 
 export const PROXY_SERVER_NAME = 'eitri'
 /** Claude Code names an MCP server's tools mcp__<server>__<tool>; this allows them all. */
@@ -61,7 +61,7 @@ const OWN_TOOLS = [
   },
   {
     name: 'finish_job',
-    description: 'Hand the finished model over, once, at the end. Eitri then exports the STEP and the project and writes the report from this. features: one entry per feature of the model, named exactly as reverse_feature_list names it (sketches included), each with its support and basis.',
+    description: `Hand the finished model over, once, at the end. Eitri then exports the STEP and the project and writes the report from this. features: one entry per feature of the model, named exactly as ${FEATURE_LIST_TOOL} names it (sketches included), each with its support and basis.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -81,7 +81,7 @@ const OWN_TOOLS = [
         deliberate: {
           type: 'array',
           description:
-            "Excess places of reverse_body_review the model keeps on purpose: material the scan lacks because the part is broken or the scan did not reach it, restored as the brief or a note asks. at: the place's at, as the review gave it; why: which brief line or note, in a few words. Eitri leaves these out of the exit criteria and lists them in the report for the person to check. Never a place the model simply fits badly.",
+            `Excess places of ${BODY_REVIEW_TOOL} the model keeps on purpose: material the scan lacks because the part is broken or the scan did not reach it, restored as the brief or a note asks. at: the place's at, as the review gave it; why: which brief line or note, in a few words. Eitri leaves these out of the exit criteria and lists them in the report for the person to check. Never a place the model simply fits badly.`,
           items: { type: 'object', properties: { at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, why: { type: 'string' } }, required: ['at', 'why'] },
         },
       },
@@ -289,7 +289,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
       journal.append('tool.called', { id, tool, args, by: 'agent' })
       let result: RawResult
       const isOwn = OWN_TOOLS.some((t) => t.name === tool)
-      const refused = isOwn ? [] : [tool, ...(tool === 'scanruler_batch' ? batchedTools(args) : [])].filter((t) => !agentMayCall(t))
+      const refused = isOwn ? [] : toolsInCall(tool, args).filter((t) => !agentMayCall(t))
       try {
         if (refused.length) result = text(`Not available in Eitri: ${refused.join(', ')}. Eitri opens the scan and writes every file itself.`, true)
         else result = isOwn ? await own(tool, args) : await up.raw(tool, args)

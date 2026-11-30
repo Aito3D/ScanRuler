@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import type { AuthMode, NoteAnchor, NotePriority } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
-import type { Journal } from './journal.ts'
+import { endTornLine, type Journal } from './journal.ts'
+import { MODEL_ID } from './config.ts'
 
 export type InboxRequest =
   | { rid: string; type: 'note'; text: string; priority: NotePriority; anchor: NoteAnchor }
@@ -23,6 +24,7 @@ export type InboxRequest =
   | { rid: string; type: 'note_priority'; noteId: string; priority: 'info' | 'correction' }
 
 const PRIORITIES: NotePriority[] = ['info', 'correction', 'stop']
+const CONTROLS = ['pause', 'resume', 'stop', 'accept', 'approve'] as const
 export const NOTE_TEXT_MAX = 4000
 /** A region note's reach, mm. */
 const RADIUS_MAX = 1000
@@ -37,7 +39,7 @@ export function parseRequest(raw: unknown): InboxRequest {
   if (!raw || typeof raw !== 'object') throw new Error('expected an object')
   const r = raw as Record<string, any>
   const rid = typeof r.rid === 'string' && /^[\w-]{8,64}$/.test(r.rid) ? r.rid : randomUUID()
-  if (r.type === 'pause' || r.type === 'resume' || r.type === 'stop' || r.type === 'accept' || r.type === 'approve') return { rid, type: r.type }
+  if (CONTROLS.includes(r.type)) return { rid, type: r.type }
   if (r.type === 'choose') {
     if (!Number.isInteger(r.n) || r.n < 0) throw new Error('n: the snapshot to take as the result')
     return { rid, type: 'choose', n: r.n }
@@ -58,7 +60,7 @@ export function parseRequest(raw: unknown): InboxRequest {
     return { rid, type: 'note_priority', noteId: r.noteId, priority: r.priority }
   }
   if (r.type === 'agent') {
-    if (r.model !== null && (typeof r.model !== 'string' || !/^[\w.:\[\]-]{1,80}$/.test(r.model))) throw new Error('model: a model id, or null for the default')
+    if (r.model !== null && (typeof r.model !== 'string' || !MODEL_ID.test(r.model))) throw new Error('model: a model id, or null for the default')
     if (r.auth !== null && r.auth !== 'subscription' && r.auth !== 'api_key') throw new Error('auth: subscription, api_key, or null for the default')
     return { rid, type: 'agent', model: r.model, auth: r.auth }
   }
@@ -83,35 +85,59 @@ export function parseRequest(raw: unknown): InboxRequest {
 }
 
 export function appendRequest(path: string, req: InboxRequest): void {
+  endTornLine(path)
   appendFileSync(path, `${JSON.stringify({ ...req, ts: new Date().toISOString() })}\n`)
 }
 
-/** Reads the inbox as it grows and journals each new request. */
-export function watchInbox(path: string, journal: Journal, state: JobState, everyMs = 250): () => void {
+/** Reads the inbox as it grows and journals each new request. `mayResume`: whether a parallel slot is free;
+ *  a resume asked while every slot is taken waits for one, so resuming never runs past queue.maxParallel. */
+export function watchInbox(path: string, journal: Journal, state: JobState, everyMs = 250, mayResume: () => boolean = () => true): () => void {
   let offset = 0
   let partial = ''
+  let resumeWaiting: string | null = null
+  const resumeIfFree = () => {
+    if (state.status !== 'paused') resumeWaiting = null
+    if (!resumeWaiting) return
+    if (!mayResume()) {
+      // Said once, so the window shows the job waiting for a slot rather than a resume that did nothing.
+      if (!state.resumeWaiting) journal.append('job.resume_waiting', { rid: resumeWaiting })
+      return
+    }
+    journal.append('job.resumed', { rid: resumeWaiting })
+    resumeWaiting = null
+  }
+  /** A stop, plain or accepted, ends a pause too: the run must reach its end, and a paused job would neither
+   *  show that it is finishing nor be counted in the parallel slots while it exports. */
+  const stop = (data: { rid?: string; noteId?: string; accepted?: boolean }) => {
+    resumeWaiting = null
+    journal.append('job.stop_requested', data)
+    if (state.status === 'paused') journal.append('job.resumed', {})
+  }
   const apply = (req: InboxRequest) => {
     if (state.rids.has(req.rid)) return
     switch (req.type) {
       case 'note':
         journal.append('note.created', { noteId: req.rid, text: req.text, priority: req.priority, anchor: req.anchor })
-        if (req.priority === 'stop') journal.append('job.stop_requested', { noteId: req.rid })
+        if (req.priority === 'stop' && !state.stopRequested) stop({ noteId: req.rid })
         break
       case 'note_priority':
         journal.append('note.priority_set', { noteId: req.noteId, priority: req.priority, rid: req.rid })
         break
       case 'pause':
-        if (state.status === 'running') journal.append('job.paused', { rid: req.rid })
+        resumeWaiting = null
+        // A job stopping is finishing: pausing it would only hide that, the proxy no longer holds its calls.
+        if (state.status === 'running' && !state.stopRequested) journal.append('job.paused', { rid: req.rid })
         break
       case 'resume':
-        if (state.status === 'paused') journal.append('job.resumed', { rid: req.rid })
+        resumeWaiting = state.status === 'paused' && !state.stopRequested ? req.rid : null
+        resumeIfFree()
         break
       case 'stop':
-        if (!state.stopRequested) journal.append('job.stop_requested', { rid: req.rid })
+        if (!state.stopRequested) stop({ rid: req.rid })
         break
       case 'accept':
         // Also after a plain stop: the person may still say the model is good.
-        if (!state.accepted) journal.append('job.stop_requested', { rid: req.rid, accepted: true })
+        if (!state.accepted) stop({ rid: req.rid, accepted: true })
         break
       case 'profile':
         journal.append('job.profile_set', { profile: req.profile, rid: req.rid })
@@ -127,6 +153,10 @@ export function watchInbox(path: string, journal: Journal, state: JobState, ever
     }
   }
   const pump = () => {
+    pumpRequests()
+    resumeIfFree()
+  }
+  const pumpRequests = () => {
     if (!existsSync(path)) return
     const size = statSync(path).size
     if (size <= offset) return

@@ -16,7 +16,7 @@ export const TOOLS_USED: Record<string, string[]> = {
   workspace_set: ['workspace'],
   session_state: [],
   project_load: ['path', 'discard'],
-  project_save: ['path'],
+  project_save: ['path', 'overwrite'],
   scan_qa: [],
   scan_segment: ['limit'],
   reverse_build: ['features'],
@@ -28,7 +28,7 @@ export const TOOLS_USED: Record<string, string[]> = {
   reverse_body_review: ['tolerance', 'picture'],
   reverse_body_probe: ['points'],
   reverse_export_step: ['verify', 'path'],
-  reverse_export_stl: ['resolution', 'path'],
+  reverse_export_stl: ['resolution', 'path', 'overwrite'],
   history_checkpoint: [],
   history_restore: ['checkpoint'],
   // Named in the agent's system prompt.

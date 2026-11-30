@@ -82,7 +82,10 @@ test('a killed job recovers from its journal and carries on from its checkpoint'
     if (id && jobState(readJournal(join(root, 'jobs', id, 'journal.jsonl'))).lastProject) jobId = id
   }
   assert.ok(jobId, 'the job reached its first checkpoint')
+  const exited = new Promise((r) => child.once('exit', r))
   process.kill(-child.pid!, 'SIGKILL')
+  // Reaped first: until then the dead process is a zombie, still seen as the job's owner.
+  await exited
   const journalPath = join(root, 'jobs', jobId, 'journal.jsonl')
   assert.equal(jobState(readJournal(journalPath)).status, 'running', 'killed: no end in the journal')
   const { pids } = JSON.parse(readFileSync(join(root, 'jobs', jobId, 'runtime.json'), 'utf8')) as { pids: number[] }
@@ -136,9 +139,11 @@ test('the pilot window follows a running job, scrubs and maps deviation, and the
 
     const r = await job
     assert.equal(r.status, 'done', r.error)
-    await new Promise((done) => setTimeout(done, 800))
-    ws.close()
+    // The socket trails the journal by a tick or two: wait until it has as
+    // many events as the finished journal, or the deadline, then compare.
     const seqs = readJournal(join(r.jobDir, 'journal.jsonl')).map((e) => e.seq)
+    for (const until = Date.now() + 10_000; received.length < seqs.length && Date.now() < until; ) await new Promise((done) => setTimeout(done, 50))
+    ws.close()
     assert.deepEqual(received, seqs, 'the window saw every event, in order, once')
   } finally {
     await pilot.close()

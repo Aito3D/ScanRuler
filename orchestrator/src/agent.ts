@@ -33,6 +33,8 @@ export interface AgentOptions {
   isPaused?: () => boolean
   /** Each stream-json event as it arrives. */
   onEvent?: (event: any) => void
+  /** The agent process's pid, once started. */
+  onSpawn?: (pid: number) => void
   /** The conversation this process starts (`resume` false) or carries on, so the model or billing can change between processes. */
   session?: { id: string; resume: boolean }
 }
@@ -54,8 +56,8 @@ export interface AgentResult {
 export const weightedTokens = (u: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }) =>
   (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) / 10
 
-/** How the API says an account has no credit left. */
-export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|balance)|billing/i
+/** How the API says an account has no credit left: its own words only, not any mention of billing (a part's brief, a tool's answer). */
+export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|balance)/i
 
 const ENV_FILE = fileURLToPath(new URL('../.env', import.meta.url))
 
@@ -156,6 +158,7 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
       : ['claude', claudeArgs(o)]
   // A tool call held by a pause can wait for hours: the client must not give up on it.
   const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: String(24 * 3600_000), ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  if (child.pid) o.onSpawn?.(child.pid)
   const transcript = createWriteStream(o.transcriptPath)
   let last: any = null
   let timedOut = false
@@ -211,7 +214,8 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
         model: last?.model ?? (last?.modelUsage ? Object.keys(last.modelUsage)[0] : undefined),
         usage: last?.usage ?? { input_tokens: 0, output_tokens: 0 },
         costUsd: last?.total_cost_usd,
-        creditExhausted: o.auth === 'api_key' && (CREDIT_EXHAUSTED.test(String(last?.result ?? '')) || CREDIT_EXHAUSTED.test(stderrTail)),
+        // The result's text only when it is an error: otherwise it is the agent's own summary.
+        creditExhausted: o.auth === 'api_key' && ((last?.is_error === true && CREDIT_EXHAUSTED.test(String(last.result ?? ''))) || CREDIT_EXHAUSTED.test(stderrTail)),
       })
     })
   })

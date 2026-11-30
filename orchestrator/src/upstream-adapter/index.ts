@@ -3,7 +3,7 @@
 // are, how a headless tab is paired, the tool names and the shape of their
 // answers. Everything else in Eitri talks to upstream through this module.
 import type { ReviewPlace } from '../core/criteria.ts'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -109,9 +109,15 @@ export interface Upstream {
  *  default port is never touched. */
 export async function startUpstream({ outDir }: { outDir: string }): Promise<Upstream> {
   checkUpstreamBuilt()
+  // The free port is found, then released, then taken by the server: another process can take it in between; a second try gets another.
+  return startUpstreamOnce(outDir).catch(() => startUpstreamOnce(outDir))
+}
+
+async function startUpstreamOnce(outDir: string): Promise<Upstream> {
   const port = await freePort()
   const token = randomBytes(18).toString('base64url')
-  const env = { SCANRULER_MCP_TOKEN: token, SCANRULER_MCP_CONFIG_DIR: mkdtempSync(join(tmpdir(), 'eitri-mcp-')) }
+  const configDir = mkdtempSync(join(tmpdir(), 'eitri-mcp-'))
+  const env = { SCANRULER_MCP_TOKEN: token, SCANRULER_MCP_CONFIG_DIR: configDir }
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [MCP_BIN, '--port', String(port), '--serve', DIST, '--out', outDir, '--no-update'],
@@ -119,14 +125,15 @@ export async function startUpstream({ outDir }: { outDir: string }): Promise<Ups
     stderr: 'ignore',
   })
   const client = new Client({ name: 'eitri-orchestrator', version: '0.1.0' })
-  await client.connect(transport)
 
   let browser: Browser | undefined
   const close = async () => {
     await browser?.close().catch(() => {})
     await client.close().catch(() => {})
+    rmSync(configDir, { recursive: true, force: true })
   }
   try {
+    await client.connect(transport)
     // Puppeteer would close Chrome on any SIGINT/SIGTERM/SIGHUP, under a job still modelling in it; the CLI decides when the job stops.
     browser = await puppeteer.launch({ executablePath: findChrome(), headless: true, args: ['--no-sandbox'], protocolTimeout: 900_000, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false })
     const page = await browser.newPage()
@@ -187,6 +194,19 @@ function makeCall(client: Client) {
   return { call, raw }
 }
 
+/** Where a saved project's file name ends. */
+export const PROJECT_EXT = '.scanruler'
+/** Tools Eitri's own tool descriptions send the agent to. */
+export const FEATURE_LIST_TOOL = 'reverse_feature_list'
+export const BODY_REVIEW_TOOL = 'reverse_body_review'
+const BATCH_TOOL = 'scanruler_batch'
+
+/** The running app's version; null when it does not say. */
+export const upstreamVersion = async (up: Upstream): Promise<string | null> => (await up.call('session_state').catch(() => null))?.app?.version ?? null
+
+/** Every tool a call runs: the tool, and for a batch each tool inside it. */
+export const toolsInCall = (tool: string, args: Record<string, unknown>): string[] => [tool, ...(tool === BATCH_TOOL ? batchedTools(args) : [])]
+
 /** The upstream tools the agent is offered. */
 export const agentTools = (all: UpstreamTool[]) => all.filter((t) => AGENT_NAMESPACES.has(t.name.split('_')[0]) && !AGENT_BLOCKED.has(t.name))
 export const agentMayCall = (tool: string) => AGENT_NAMESPACES.has(tool.split('_')[0]) && !AGENT_BLOCKED.has(tool)
@@ -195,7 +215,7 @@ export const agentMayCall = (tool: string) => AGENT_NAMESPACES.has(tool.split('_
  *  batch counts when any of its calls would. Blocked tools inside a batch are
  *  refused by the caller (batchedTools). */
 export function changesModel(tool: string, args: Record<string, unknown>, byName: Map<string, UpstreamTool>): boolean {
-  if (tool === 'scanruler_batch') return batchedTools(args).some((t) => changesModel(t, {}, byName))
+  if (tool === BATCH_TOOL) return batchedTools(args).some((t) => changesModel(t, {}, byName))
   if (SERVER_READS.has(tool)) return false
   return byName.get(tool)?.annotations?.readOnlyHint !== true
 }
@@ -273,7 +293,7 @@ export async function captureSnapshot(up: Upstream, dir: string, { saveProject: 
   let metrics: Snapshot['metrics'] = { bodies: nBodies }
   if (nBodies > 0) {
     // normal (0.02 mm chord, 5.7°): curved faces look smooth in the pilot window; still a few MB against the project's tens.
-    const stl = await quiet(up.call('reverse_export_stl', { resolution: 'normal', path: join(dir, 'model.stl') }))
+    const stl = await quiet(up.call('reverse_export_stl', { resolution: 'normal', path: join(dir, 'model.stl'), overwrite: true }))
     model = stl?.file?.path ?? null
     if (wantStep) {
       const t0 = Date.now()
@@ -285,7 +305,7 @@ export async function captureSnapshot(up: Upstream, dir: string, { saveProject: 
     const share = num(c?.withinShare)
     if (c) metrics = { bodies: nBodies, withinPct: share === undefined ? undefined : share * 100, tolerance: num(c.tolerance), rms: num(c.rms), p95: num(c.p95) }
   }
-  const project = save ? ((await quiet(up.call('project_save', { path: join(dir, 'project.scanruler') })))?.file?.path ?? null) : null
+  const project = save ? ((await quiet(up.call('project_save', { path: join(dir, 'project.scanruler'), overwrite: true })))?.file?.path ?? null) : null
   return { model, step, stepMs, project, features: list?.features ?? list, metrics, scanPose: await scanPoseOf(up) }
 }
 
@@ -371,7 +391,7 @@ export async function reviewModel(up: Upstream, tolerance: number): Promise<Mode
 
 /** The model tessellated finely enough to measure against (chord well under any tolerance). */
 export async function exportModelMesh(up: Upstream, path: string): Promise<string | null> {
-  const r = await up.call('reverse_export_stl', { resolution: 'fine', path }).catch(() => null)
+  const r = await up.call('reverse_export_stl', { resolution: 'fine', path, overwrite: true }).catch(() => null)
   return r?.file?.path ?? null
 }
 
@@ -412,7 +432,8 @@ export async function exportStep(up: Upstream, path: string): Promise<StepExport
 }
 
 export async function saveProject(up: Upstream, path: string): Promise<string> {
-  const r = await up.call('project_save', { path })
+  // A re-run or correction pass saves to the same outbox name: the job's own file, replaced on purpose.
+  const r = await up.call('project_save', { path, overwrite: true })
   return r?.file?.path ?? path
 }
 

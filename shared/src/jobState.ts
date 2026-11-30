@@ -28,6 +28,8 @@ export interface JobState {
   stopRequested: boolean
   /** The stop is the person accepting the model as it stands. */
   accepted: boolean
+  /** Paused, with a resume asked that waits for a free parallel slot. */
+  resumeWaiting: boolean
   /** Request ids from the pilot window already applied. */
   rids: Set<string>
   /** Runs begun so far, and the mode the next (or current) run takes. */
@@ -70,6 +72,7 @@ export const emptyJobState = (): JobState => ({
   notes: [],
   stopRequested: false,
   accepted: false,
+  resumeWaiting: false,
   rids: new Set(),
   attempts: 0,
   mode: 'fresh',
@@ -125,6 +128,7 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.mode = e.data.mode
       s.stopRequested = false
       s.accepted = false
+      s.resumeWaiting = false
       break
     case 'job.started':
       s.runStarted = e.ts
@@ -137,24 +141,31 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.finished = null
       s.stopRequested = false
       s.accepted = false
+      s.resumeWaiting = false
       s.endReason = null
       break
     case 'job.recovered':
       s.runStarted = e.ts
       s.runEnded = null
-      s.status = 'running'
-      s.stopRequested = false
-      s.accepted = false
+      // A job paused when its process died stays paused, and a stop asked stands: the person has not said to go on.
+      if (s.status !== 'paused') s.status = 'running'
+      s.resumeWaiting = false
       break
     case 'job.paused':
       s.status = 'paused'
+      s.resumeWaiting = false
       if (e.data.rid) s.rids.add(e.data.rid)
       break
     case 'job.resumed':
       s.status = 'running'
+      s.resumeWaiting = false
       if (e.data.rid) s.rids.add(e.data.rid)
       break
+    case 'job.resume_waiting':
+      s.resumeWaiting = true
+      break
     case 'job.stop_requested':
+      s.resumeWaiting = false
       s.stopRequested = true
       if (e.data.accepted) s.accepted = true
       if (e.data.rid) s.rids.add(e.data.rid)
