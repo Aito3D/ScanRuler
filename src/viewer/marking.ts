@@ -909,6 +909,9 @@ export class SurfaceMarking {
   }
 
   private onPaintUp = (e: PointerEvent): void => {
+    // A cancel may carry no button (-1): the browser has taken the gesture,
+    // so it is dropped as a second finger's is, never left hanging.
+    if (e.type === 'pointercancel') return this.endGesture()
     if (!this.painting || (e.button !== 0 && e.button !== 2)) return
     this.endStroke()
   }

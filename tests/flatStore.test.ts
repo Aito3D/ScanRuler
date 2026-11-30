@@ -76,6 +76,30 @@ describe('the flat draft flow', () => {
     expect(fit.length).toBeCloseTo(50, 6)
   })
 
+  it('re-derives a half-drawn draft under a new calibration or profile', () => {
+    useFlat.getState().startDraft('line', 'flat-line-pick')
+    useFlat.getState().addDraftPick([0, 0])
+    useFlat.getState().addDraftPick([1000, 0])
+    // Calibrate mid-draft: 20 px/mm, so the draft's 1000 px edge reads 50 mm.
+    useFlat.getState().startCalibration('distance')
+    useFlat.getState().addCalPick([0, 700])
+    useFlat.getState().addCalPick([1000, 700])
+    expect(useFlat.getState().applyCalibration(50)).toBeNull()
+    let fit = useFlat.getState().draft!.fit
+    if (fit?.kind !== 'line') throw new Error('not a line')
+    expect(fit.length).toBeCloseTo(50, 6)
+
+    useFlat.setState({ profiles: [{ name: 'p', pxPerMm: { x: 40, y: 40 } }] })
+    useFlat.getState().applyProfile('p')
+    fit = useFlat.getState().draft!.fit
+    if (fit?.kind !== 'line') throw new Error('not a line')
+    expect(fit.length).toBeCloseTo(25, 6)
+    useFlat.getState().commitDraft()
+    fit = useFlat.getState().elements[0].fit
+    if (fit?.kind !== 'line') throw new Error('not a line')
+    expect(fit.length).toBeCloseTo(25, 6)
+  })
+
   it('constructs a line intersection and mourns a deleted reference', () => {
     const make = (a: [number, number], b: [number, number]) => {
       useFlat.getState().startDraft('line', 'flat-line-pick')

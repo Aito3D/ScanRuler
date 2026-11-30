@@ -139,6 +139,19 @@ describe('a stroke laid while the tree is out', () => {
     expect(regions.paintCount).toBeGreaterThan(0)
   })
 
+  it('ends a stroke the browser cancels, though the cancel names no button', () => {
+    mesh.geometry.boundsTree = new MeshBVH(mesh.geometry)
+    press(400, 300)
+    const laid = regions.paintCount
+    fire('pointercancel', { type: 'pointercancel', button: -1, clientX: 400, clientY: 300 })
+    // The gesture's end is said, with what it laid before the cancel.
+    expect(reports).toEqual([laid])
+    // The stroke is over: a move after it lays nothing more.
+    fire('pointermove', { type: 'pointermove', buttons: 1, clientX: 600, clientY: 300 })
+    marking.drainStroke()
+    expect(regions.paintCount).toBe(laid)
+  })
+
   it('marks nothing the section view cut away (issue 34)', () => {
     // The cut keeps x ≥ 0.
     ;(mesh.material as THREE.Material).clippingPlanes = [new THREE.Plane(new THREE.Vector3(1, 0, 0), 0)]

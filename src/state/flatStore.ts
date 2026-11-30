@@ -1118,12 +1118,15 @@ export const useFlat = create<FlatState>()((set, get) => ({
             })
           : diameterCalibration(t.picks, trueMm)
       // Every fit re-derives from its recorded pixels under the new scale —
-      // the measurements move with the calibration, never lag it.
+      // the measurements move with the calibration, never lag it. The draft
+      // too, or a half-drawn element would commit at the old scale.
+      const elements = evaluateFlatElements(s.elements, pxPerMm)
       set({
         pxPerMm,
         calSource: 'measured',
         tool: NO_TOOL,
-        elements: evaluateFlatElements(s.elements, pxPerMm),
+        elements,
+        draft: s.draft && { ...s.draft, ...evaluateDraft(s.draft, elements, pxPerMm) },
       })
       return null
     } catch (e) {
@@ -1153,10 +1156,12 @@ export const useFlat = create<FlatState>()((set, get) => ({
       const p = s.profiles.find((x) => x.name === name)
       // A profile describes a scanner; a section's sheet is not the scanner's.
       if (!p || s.subject.kind !== 'image') return {}
+      const elements = evaluateFlatElements(s.elements, p.pxPerMm)
       return {
         pxPerMm: { ...p.pxPerMm },
         calSource: 'measured',
-        elements: evaluateFlatElements(s.elements, p.pxPerMm),
+        elements,
+        draft: s.draft && { ...s.draft, ...evaluateDraft(s.draft, elements, p.pxPerMm) },
       }
     }),
 

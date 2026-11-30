@@ -121,7 +121,8 @@ function Half({
 
   useEffect(() => {
     sceneRef.current?.setMarkers(markers)
-  }, [markers])
+    // geometry: a new scan builds a new scene, which starts with none.
+  }, [markers, geometry])
 
   // Armed from the moment the half opens, with no gesture live: the marking
   // keeps its tint and the camera keeps both plain drags until one of the three
@@ -137,7 +138,8 @@ function Half({
       backfaces: markBackfaces,
       straight: markStraight,
     })
-  }, [marks, brushDiameter, markErase, markGesture, markBackfaces, markStraight])
+    // geometry: a new scan builds a new scene, which starts with no brush.
+  }, [marks, brushDiameter, markErase, markGesture, markBackfaces, markStraight, geometry])
 
   // Inverting the selection is done through this half while the picker is
   // open — the main viewport stands aside, as it does for every gesture.

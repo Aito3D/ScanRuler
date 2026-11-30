@@ -662,11 +662,12 @@ export class FlatScene {
             this.onDimensionMove?.(edit.id, p, !moved)
             moved = true
           }
-          const up = () => {
+          // A gesture the browser takes over is no click.
+          const up = (ev: PointerEvent) => {
             document.removeEventListener('pointermove', move)
             document.removeEventListener('pointerup', up)
             document.removeEventListener('pointercancel', up)
-            if (!moved) open()
+            if (!moved && ev.type !== 'pointercancel') open()
           }
           document.addEventListener('pointermove', move)
           document.addEventListener('pointerup', up)
@@ -891,7 +892,8 @@ export class FlatScene {
       this.container.style.cursor = this.pinHover || this.dragHover ? 'grab' : this.baseCursor
       const meta = { alt: ev.altKey, shift: ev.shiftKey, ctrl: modHeld(ev), unitsPerScreenPx: this.unitsPerScreenPx() }
       if (d?.moved) this.onSheetDragEnd?.(meta)
-      else {
+      // A gesture the browser takes over is no click: it adds no pick.
+      else if (ev.type !== 'pointercancel') {
         const p = this.pick(start.x, start.y)
         if (p) this.onPick?.(p, meta)
       }
@@ -1125,11 +1127,12 @@ export class FlatScene {
       d.moved = true
       this.onHandleDrag?.(index, end, p, { alt: ev.altKey, unitsPerScreenPx: this.unitsPerScreenPx() })
     }
-    const up = () => {
+    const up = (ev: PointerEvent) => {
       document.removeEventListener('pointermove', move)
       document.removeEventListener('pointerup', up)
       document.removeEventListener('pointercancel', up)
-      const clicked = this.handleDragging !== null && !this.handleDragging.moved
+      // A gesture the browser takes over is no click: the tangent stays.
+      const clicked = ev.type !== 'pointercancel' && this.handleDragging !== null && !this.handleDragging.moved
       this.handleDragging = null
       this.container.style.cursor = this.pinHover ? 'grab' : this.baseCursor
       if (clicked) this.onHandleReset?.(index)
@@ -1158,11 +1161,12 @@ export class FlatScene {
       d.moved = true
       this.onPickDrag?.(index, p, { alt: ev.altKey, unitsPerScreenPx: this.unitsPerScreenPx() })
     }
-    const up = () => {
+    const up = (ev: PointerEvent) => {
       document.removeEventListener('pointermove', move)
       document.removeEventListener('pointerup', up)
       document.removeEventListener('pointercancel', up)
-      const clicked = this.dragging !== null && !this.dragging.moved
+      // A gesture the browser takes over is no click: the pick stays.
+      const clicked = ev.type !== 'pointercancel' && this.dragging !== null && !this.dragging.moved
       this.dragging = null
       this.container.style.cursor = this.pinHover ? 'grab' : this.baseCursor
       if (clicked) {
@@ -1801,12 +1805,12 @@ export class FlatScene {
           const p = this.pick(ev.clientX, ev.clientY)
           if (p) this.onNoteDrag?.(item.id, [p[0] + offset[0], p[1] + offset[1]])
         }
-        const up = () => {
+        const up = (ev: PointerEvent) => {
           document.removeEventListener('pointermove', move)
           document.removeEventListener('pointerup', up)
           document.removeEventListener('pointercancel', up)
           div.classList.remove('dragging')
-          if (!moved) this.onNoteSelect?.(item.id)
+          if (!moved && ev.type !== 'pointercancel') this.onNoteSelect?.(item.id)
         }
         document.addEventListener('pointermove', move)
         document.addEventListener('pointerup', up)

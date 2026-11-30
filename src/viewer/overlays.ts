@@ -148,6 +148,13 @@ const _pinCoords = new THREE.Vector2()
 const _viewUp = new THREE.Vector3()
 const _partTurn = new THREE.Quaternion()
 
+/** What a mark built in pixels was built for: a pixel's worth on the part
+ *  and the operator's factor. */
+interface SizeKey {
+  px: number
+  scale: number
+}
+
 /** The geometry a shape mesh had built for itself alone — the unit shapes are
  *  shared and long-lived, but a cone's frustum is per-element and must go when
  *  its mesh does. */
@@ -252,6 +259,10 @@ export class Overlays {
   private markScale = 1
   private previewHeld: (() => void)[] = []
   private probeHeld: (() => void)[] = []
+  /** The sizes the selection strokes and the preview's rims were built at
+   *  (see sizeKey), so a zoom rebuilds them only once they have drifted. */
+  private outlinesSize: SizeKey | null = null
+  private endsSize: SizeKey | null = null
   /** The pinned readings on the part, kept so a turn of the camera can put
    *  away the ones it can no longer see. */
   private probePins: ProbePin[] = []
@@ -603,6 +614,7 @@ export class Overlays {
   }
 
   private rebuildSelectionOutlines(): void {
+    this.outlinesSize = this.sizeKey()
     for (const fn of this.selectionCleanup) fn()
     this.selectionCleanup = []
     this.selectionGroup.clear()
@@ -683,7 +695,13 @@ export class Overlays {
     }
 
     const mesh = this.buildShape(fit, mat)
-    if (fit.kind === 'sphere' || fit.kind === 'circle') {
+    if (fit.kind === 'circle') {
+      // The stroke grows the tube about the ring, as the torus's: scaling the
+      // whole ring would push it outward, off the circle.
+      ownedGeometry(mesh)?.dispose()
+      mesh.geometry = this.ringOf(fit.radius, CIRCLE_TUBE_PX + OUTLINE_PX, 12, 96)
+      mesh.userData.ownedGeometry = mesh.geometry
+    } else if (fit.kind === 'sphere') {
       mesh.scale.setScalar(Math.max(fit.radius, 1e-5) + t)
     } else if (fit.kind === 'point') {
       mesh.scale.setScalar(this.px(POINT_PX) + t)
@@ -703,6 +721,17 @@ export class Overlays {
    *  the radius differs from ring to ring. */
   private ringOf(radius: number, tubePx: number, tubeSides: number, sides: number): THREE.TorusGeometry {
     return new THREE.TorusGeometry(1, this.px(tubePx) / Math.max(radius, 1e-5), tubeSides, sides)
+  }
+
+  private sizeKey(): SizeKey {
+    return { px: this.px(1), scale: this.markScale }
+  }
+
+  /** Whether geometry built at `key` is off by more than a tenth at this
+   *  zoom, or a new factor — rebuilt on every zoom frame it would churn
+   *  new buffers for a difference of a fraction of a pixel. */
+  private drifted(key: SizeKey | null): boolean {
+    return !key || key.scale !== this.markScale || Math.abs(this.px(1) / key.px - 1) > 0.1
   }
 
   /** What `pixels` of a mark's size are worth on the part at this zoom, the
@@ -728,7 +757,10 @@ export class Overlays {
   private holdShape(list: (() => void)[], mesh: THREE.Object3D, fit: FitData): void {
     if (fit.kind === 'point') this.hold(list, () => mesh.scale.setScalar(this.px(POINT_PX)))
     else if (fit.kind === 'circle') {
+      let built = this.sizeKey()
       list.push(() => {
+        if (!this.drifted(built)) return
+        built = this.sizeKey()
         const ring = mesh as THREE.Mesh
         ownedGeometry(ring)?.dispose()
         ring.geometry = this.ringOf(fit.radius, CIRCLE_TUBE_PX, 12, 96)
@@ -1049,6 +1081,7 @@ export class Overlays {
    *  the arrow stays on top of the cap it sits on. Only a cylinder has ends
    *  to mark — a plane's edges are the bars of its grips already. */
   private rebuildPreviewEnds(): void {
+    this.endsSize = this.sizeKey()
     for (const fn of this.previewEndCleanup) fn()
     this.previewEndCleanup = []
     this.previewEnds.clear()
@@ -1223,8 +1256,8 @@ export class Overlays {
     for (const dot of this.pickMarkerDots) dot.scale.setScalar(r)
     for (const list of [this.overlayHeld, this.previewHeld, this.probeHeld]) for (const size of list) size()
     // A stroke and a rim are geometry of their own, built again for the new zoom.
-    if (this.highlightIds.size > 0) this.rebuildSelectionOutlines()
-    if (this.previewFit?.kind === 'cylinder') this.rebuildPreviewEnds()
+    if (this.highlightIds.size > 0 && this.drifted(this.outlinesSize)) this.rebuildSelectionOutlines()
+    if (this.previewFit?.kind === 'cylinder' && this.drifted(this.endsSize)) this.rebuildPreviewEnds()
     if (this.previewFit || this.pickMarkerDots.length + this.overlayHeld.length + this.probeHeld.length > 0) this.ctx.invalidate()
   }
 
@@ -1281,5 +1314,7 @@ export class Overlays {
     this.unitCylinder.dispose()
     this.unitPlane.dispose()
     this.unitDisc.dispose()
+    this.unitPlaneEdges.dispose()
+    this.unitCylinderEdges.dispose()
   }
 }

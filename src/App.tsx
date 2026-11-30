@@ -1277,14 +1277,6 @@ function Workbench() {
   // from SceneSync so its subscriptions wake that and not this; the ones here
   // are the ones the JSX below still reads itself.
   const elements = useStore((s) => s.elements)
-  // Whether a fit draft is collecting its surface by hand — it decides which
-  // hint rides above the model.
-  const painting = useStore(
-    (s) =>
-      s.selectMode === 'paint' &&
-      s.draft !== null &&
-      takesSurface(creationMethod(s.draft.kind, s.draft.method)),
-  )
   const marking = useDeviation((s) => s.marking)
   const markGesture = useMark((s) => s.gesture)
   const markStraight = useMark((s) => s.straight)
@@ -1459,6 +1451,9 @@ function Workbench() {
     const draftMode = draft ? creationMethod(draft.kind, draft.method).mode : null
     const openSlotHint = openSlotHintOf({ draft, draftMode, sectionDraft, alignDraft, dimDraft, elements: s.elements, sections: s.sections, scaleDraft })
     const editingDraft = draft?.editId !== undefined
+    // Whether a fit draft is collecting its surface by hand, read from the
+    // same snapshot as the draft so the two never disagree.
+    const painting = s.selectMode === 'paint' && draft !== null && takesSurface(creationMethod(draft.kind, draft.method))
     const paintHint = paintHintOf({ draft, painting, markGesture, markStraight, markCount, editingDraft })
     return stageHintOf({ draft, draftMode, openSlotHint, painting, paintHint, editingDraft })
   })

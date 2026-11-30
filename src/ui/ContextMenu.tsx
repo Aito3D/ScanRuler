@@ -28,7 +28,7 @@ const MENU_W = 200
  *  row. `items` is read when the menu opens. */
 export function useContextMenu(heading: string, items: () => MenuItem[]): { onContextMenu: (e: MouseEvent) => void; menu: ReactElement | null } {
   const [at, setAt] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
-  useDismiss(at !== null, () => setAt(null), { escape: 'pass', outside: '.ctx-menu' })
+  useDismiss(at !== null, () => setAt(null), { outside: '.ctx-menu' })
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
