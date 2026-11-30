@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, PAGE_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -183,4 +183,10 @@ test('the structural pass and a renewed conversation carry the part: scan box, c
   const c = continuedTask('TASK', { features: [{ name: 'Base' }], progress: ['base done'], questions: [], metrics: { withinPct: 90 } })
   assert.match(c, /^TASK\n\nThis is a fresh conversation/)
   assert.match(c, /"name":"Base"[\s\S]*- base done/)
+})
+
+test('a lost connection to the app is told from a failure of the part', () => {
+  for (const e of ['MCP error -32000: Connection closed', 'Not connected', 'MCP error -32001: Request timed out', 'reverse_body_review: unavailable: The ScanRuler page closed the connection before it answered.'])
+    assert.match(e, CONNECTION_LOST)
+  for (const e of ['The agent built no solid body.', 'project_save: invalid_input: … is already there']) assert.doesNotMatch(e, CONNECTION_LOST)
 })

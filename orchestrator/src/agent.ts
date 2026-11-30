@@ -136,6 +136,8 @@ export interface PlannerOptions {
   auth: AuthMode
   model?: string
   timeoutMs: number
+  /** May read the files of its folder (a picture put there for it), nothing else. */
+  read?: boolean
 }
 
 /** One call with no tools and no MCP server: the planner. Returns its text and usage. */
@@ -144,9 +146,10 @@ export function runPlanner(o: PlannerOptions): Promise<{ text: string; usage: Ag
     '-p', o.input,
     '--output-format', 'json',
     '--system-prompt', o.systemPrompt,
-    '--tools', '',
+    ...(o.read ? ['--tools', 'Read', '--allowedTools', 'Read'] : ['--tools', '']),
     '--strict-mcp-config',
-    '--max-turns', '1',
+    // A read takes a turn of its own before the answer.
+    '--max-turns', o.read ? '3' : '1',
     '--no-session-persistence',
     ...(o.auth === 'api_key' ? ['--bare'] : ['--setting-sources', 'local']),
     ...(o.model ? ['--model', o.model] : []),

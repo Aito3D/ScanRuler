@@ -516,6 +516,8 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 .billing.auth-subscription b { color: #cbb8ff; }
 .billing.auth-api_key b { color: #ffd88f; }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.intake { display: flex; gap: 10px; align-items: center; }
+.intake-views { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); }
 
 /* Notes on the scan */
 .swatch-notes { background: var(--warn); border-radius: 50%; }

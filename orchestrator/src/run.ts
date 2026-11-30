@@ -53,6 +53,8 @@ import {
   upstreamBuildId,
   upstreamVersion,
   PROJECT_EXT,
+  NO_BODY_TASK,
+  CONNECTION_LOST,
 } from './upstream-adapter/index.ts'
 
 export interface RunOptions {
@@ -258,6 +260,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
   const stem = basename(scan, extname(scan)).replace(/[^\w.-]+/g, '_')
   const started = Date.now()
   const result: RunResult = { jobId, jobDir, outDir, status: 'failed' }
+  let carryOn = false
 
   const cfg = o.config ?? loadConfig()
   // The model chosen for this job in the window wins over the command line and the config.
@@ -588,16 +591,22 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('stage.started', { stage: 'build' })
     log(`agent (${o.agent}) modelling…`)
     // Stopped already (during the plan, or before a recovery): no agent is started only to be told to stop.
+    /** A session, run once more, told so, when it left no solid body: 4 real runs ended so, the rest of the build on nothing. */
+    const withBody = async (t: string) => {
+      const s = await session(t)
+      if (live.finished || live.stopRequested || creditExhausted || overBudget() || (await bodyCount(up)) > 0) return s
+      journal.append('progress.reported', { stage: 'build', message: 'the session left no solid body: run once more' })
+      return session(`${t}${NO_BODY_TASK}`)
+    }
     /** The build: one session, or one per plan group, each told what the ones before did. */
     const build = async () => {
-      if (!split) return session(task)
+      if (!split) return withBody(task)
       let last: Awaited<ReturnType<typeof session>> | undefined
       for (let i = 0; i < split.plan.groups.length; i++) {
         const done = await soFar()
         journal.append('progress.reported', { stage: 'build', message: `session ${i + 1} of ${split.plan.groups.length}: ${split.plan.groups[i].name}` })
-        last = await session(
-          groupTask(split.base, split.plan, i, { ...done, summary: last?.summary ?? null }),
-        )
+        const t = groupTask(split.base, split.plan, i, { ...done, summary: last?.summary ?? null })
+        last = await (i === 0 ? withBody(t) : session(t))
         if (!last.ok || live.finished || live.stopRequested || creditExhausted || overBudget()) break
       }
       return last!
@@ -683,7 +692,12 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     result.error = e instanceof Error ? e.message : String(e)
     // Ended already, its STEP written (the report or the approval threw after): said, not turned into a failure.
     if (live.status === 'done' || live.status === 'needs_review') log(`job ${live.status}, then: ${result.error}`)
-    else {
+    else if (mode !== 'recover' && CONNECTION_LOST.test(result.error) && !live.stopRequested && !creditExhausted) {
+      // 6 of 47 real runs failed on the app's connection, not the part: carried on once from the last checkpoint.
+      carryOn = true
+      journal.append('progress.reported', { message: `the app's connection failed (${result.error}): carried on from the last checkpoint` })
+      log(`connection lost: recovering from the last checkpoint`)
+    } else {
       journal.append('job.failed', { error: result.error, durationMs: Date.now() - started })
       log(`failed: ${result.error}`)
     }
@@ -701,5 +715,5 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       log(`metrics not written: ${e instanceof Error ? e.message : e}`)
     }
   }
-  return result
+  return carryOn ? execute(jobId, o, 'recover') : result
 }

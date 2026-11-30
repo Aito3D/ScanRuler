@@ -92,6 +92,17 @@ function upload(file: File, profile: string, first: boolean, model: string, auth
   })
 }
 
+/** A question the brief's intake asks, with the answer it would assume until the person picks another. */
+export interface BriefQuestion {
+  question: string
+  options: string[]
+  answer: string
+}
+
+/** The brief the job is given: the draft as the person left it, then each question with the chosen answer; within the server's 4000 characters. */
+export const briefOf = (brief: string, questions: BriefQuestion[]) =>
+  [brief.trim(), ...questions.map((q) => `${q.question} ${q.answer}`)].filter(Boolean).join('\n').slice(0, 4000)
+
 /** The row a scan shows in the queue while it is being sent, before the server has made its job. */
 const sendingRow = (file: File, i: number, profile: string): JobSummary => ({
   // Two files of one name are two rows: the list keys rows by id.
@@ -124,6 +135,10 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
   const [model, setModel] = useState('')
   const [auth, setAuth] = useState('')
   const [brief, setBrief] = useState('')
+  /** The intake's questions and the views it looked at; the call while it runs. */
+  const [questions, setQuestions] = useState<BriefQuestion[]>([])
+  const [views, setViews] = useState<string | null>(null)
+  const [drafting, setDrafting] = useState<AbortController | null>(null)
   const [open, setOpen] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   /** Only what the person picked: left empty, the server applies its default as it stands when the scan arrives. */
@@ -191,6 +206,28 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
     setFiles([])
     setSent(new Set())
     setError(null)
+    drafting?.abort()
+    setQuestions([])
+    setViews(null)
+  }
+  /** The intake looks at the one scan and the line written so far, and puts its draft in the brief. */
+  const draft = async () => {
+    const ac = new AbortController()
+    setDrafting(ac)
+    setError(null)
+    try {
+      const q = new URLSearchParams({ name: files[0].name, line: brief.trim(), ...(profile ? { profile } : {}) })
+      const r = await fetch(`/api/intake?${q}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: files[0], signal: ac.signal })
+      const body = (await r.json().catch(() => ({}))) as { brief?: string; questions?: BriefQuestion[]; views?: string | null; error?: string }
+      if (!r.ok || !body.brief) throw new Error(body.error ?? String(r.status))
+      setBrief(body.brief)
+      setQuestions(body.questions ?? [])
+      setViews(body.views ?? null)
+    } catch (e) {
+      if (!ac.signal.aborted) setError(t.brief.intakeFailed(e instanceof Error ? e.message : String(e)))
+    } finally {
+      setDrafting(null)
+    }
   }
   // Optimistic: the dialog closes and every scan shows in the queue at once. A refused one
   // takes its row and the unsent ones' rows away and reopens the dialog with them.
@@ -208,7 +245,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
       setSending({ i, p: 0 })
       xhr.current = new XMLHttpRequest()
       try {
-        last = await upload(files[i], profile, first, model, auth, brief, (p) => setSending({ i, p }), xhr.current)
+        last = await upload(files[i], profile, first, model, auth, briefOf(brief, questions), (p) => setSending({ i, p }), xhr.current)
         done.add(i)
         setSent(new Set(done))
         await refreshJobs()
@@ -227,6 +264,8 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
     setFiles([])
     setSent(new Set())
     setBrief('')
+    setQuestions([])
+    setViews(null)
     if (last) onAdded(last)
   }
 
@@ -271,8 +310,29 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
           </ul>
           <label className="field">
             <span>{t.brief.label}</span>
-            <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} disabled={Boolean(sending)} />
+            <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} disabled={Boolean(sending || drafting)} />
           </label>
+          {files.length === 1 && (
+            <div className="intake">
+              <button onClick={drafting ? () => drafting.abort() : draft} disabled={Boolean(sending)}>
+                {drafting ? t.brief.intakeStop : t.brief.intake}
+              </button>
+              <small className="muted">{drafting ? t.brief.intakeBusy : t.brief.intakeHint}</small>
+            </div>
+          )}
+          {views && <img className="intake-views" src={views} alt={t.brief.intakeViews} />}
+          {questions.map((q, i) => (
+            <label className="field" key={q.question}>
+              <span>{q.question}</span>
+              <select value={q.answer} onChange={(e) => setQuestions(questions.map((x, j) => (j === i ? { ...x, answer: e.target.value } : x)))} disabled={Boolean(sending)}>
+                {q.options.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
           <label className="field">
             <span>{t.profile}</span>
             <select value={profile || defaultProfile || ''} onChange={(e) => setProfile(e.target.value)} disabled={Boolean(sending)} autoFocus>
@@ -295,7 +355,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
           )}
           <div className="modal-actions">
             <button onClick={() => (sending ? xhr.current?.abort() : close())}>{sending ? t.addScan.stop : t.controls.cancel}</button>
-            <button className="primary" onClick={send} disabled={Boolean(sending) || !files.length}>
+            <button className="primary" onClick={send} disabled={Boolean(sending || drafting) || !files.length}>
               {sending ? t.addScan.sending(sent.size + 1, files.length, Math.round(sending.p * 100)) : t.addScan.send(files.length)}
             </button>
           </div>

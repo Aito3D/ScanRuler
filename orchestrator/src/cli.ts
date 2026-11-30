@@ -18,6 +18,7 @@ import { loadConfig, saveSettings, settingsOf } from './config.ts'
 import { apiKeyConfigured } from './agent.ts'
 import { benchFromJob, compareRegress, regress, regressTable, saveRegress } from './regress.ts'
 import { pinUpstream } from './sync-check.ts'
+import { draftBrief } from './intake.ts'
 import { REPO } from './upstream-adapter/index.ts'
 
 const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [--auth subscription|api_key] [--model m] [--max-turns n] [--timeout-min n] [--root dir] [--pilot-port n] [--no-pilot]
@@ -86,7 +87,12 @@ async function pilot(queue?: Queue): Promise<PilotServer> {
         return config.auth.onCreditExhausted
       },
     },
-    ...(queue ? { settings: { get: () => settingsOf(config), set: (raw: unknown) => saveSettings(config, raw) } } : {}),
+    ...(queue
+      ? {
+          settings: { get: () => settingsOf(config), set: (raw: unknown) => saveSettings(config, raw) },
+          intake: (scan: string, line: string, profile: string | null) => draftBrief(scan, line, { root: values.root, config, auth: config.auth.queueMode ?? config.auth.mode, profile }),
+        }
+      : {}),
   }
   try {
     return await startPilotServer({ ...o, port })

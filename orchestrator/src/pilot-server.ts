@@ -5,8 +5,9 @@
 // or scrubbing never touches the running job. Heavy work (the scan mesh, the
 // deviation maps) is cached on disk and the deviation runs in a worker thread.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { closeSync, createReadStream, createWriteStream, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync } from 'node:fs'
+import { closeSync, createReadStream, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
+import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { made, runningMeshTasks } from './mesh-worker.ts'
@@ -16,6 +17,7 @@ import { keptSnapshots } from '../../shared/src/jobState.ts'
 import { appendRequest, completeLines, NOTE_TEXT_MAX, parseRequest } from './inbox.ts'
 import { SCAN_EXTENSIONS } from './queue.ts'
 import type { Pricing, Settings } from './config.ts'
+import type { BriefDraft } from './intake.ts'
 import { creditsLeft, readBilling, writeBilling } from './billing.ts'
 
 const PILOT_DIST = fileURLToPath(new URL('../../pilot/dist/', import.meta.url))
@@ -24,6 +26,33 @@ const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.j
 const BODY_MAX = 64 * 1024
 /** A scan sent from the window; real scans run to a few hundred megabytes. */
 const UPLOAD_MAX = 2 * 1024 ** 3
+
+/** Writes an upload to `target` whole or not at all; the reason it was refused, or null. */
+async function receiveScan(req: IncomingMessage, target: string): Promise<string | null> {
+  const partial = join(dirname(target), `.${basename(target)}.part`)
+  let size = 0
+  try {
+    await pipeline(
+      req,
+      async function* (chunks: AsyncIterable<Buffer>) {
+        for await (const c of chunks) {
+          size += c.length
+          if (size > UPLOAD_MAX) throw new Error('scan too large')
+          yield c
+        }
+      },
+      createWriteStream(partial),
+    )
+    if (!size) throw new Error('empty scan')
+    renameSync(partial, target)
+    return null
+  } catch (e) {
+    // A cut or refused upload leaves nothing behind, not even the name it reserved.
+    rmSync(partial, { force: true })
+    rmSync(target, { force: true })
+    return e instanceof Error ? e.message : String(e)
+  }
+}
 
 export interface AgentInfo {
   models: { id: string; label: string }[]
@@ -118,6 +147,7 @@ export async function startPilotServer({
   pricing = { currency: 'USD', models: {} },
   agent = { models: [], defaultModel: null, defaultAuth: 'subscription', apiKey: false, onCreditExhausted: 'pause_queue' },
   settings,
+  intake,
 }: {
   root: string
   port?: number
@@ -130,6 +160,8 @@ export async function startPilotServer({
   agent?: AgentInfo
   /** The settings page: read, and save (throws a message for the window). */
   settings?: { get(): Settings; set(raw: unknown): Settings }
+  /** The brief's intake: drafts a brief and its questions from a scan and the person's line. */
+  intake?: (scan: string, line: string, profile: string | null) => Promise<BriefDraft>
 }): Promise<PilotServer> {
   const jobsDir = join(root, 'jobs')
   /** A model and billing the window may choose: offered in the config, and a key there when it asks for credits. */
@@ -344,6 +376,31 @@ export async function startPilotServer({
         }
         return send(res, 202, '{}')
       }
+      // POST /api/intake?name=<file>&line=<text>[&profile=<p>], the scan's bytes as the body: a draft brief, no job.
+      if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'intake' && parts.length === 2) {
+        // As a scan's upload: raw bytes from our own Origin only.
+        if (!/^application\/octet-stream\b/.test(req.headers['content-type'] ?? '') || (req.headers.origin !== undefined && req.headers.origin !== `http://${req.headers.host}`))
+          return send(res, 403, '{"error":"send the scan from the pilot window"}')
+        if (!intake) return send(res, 503, '{"error":"no intake: start Eitri with eitri serve"}')
+        const name = basename(url.searchParams.get('name') ?? '').replace(/[^\w.\- ]+/g, '_').replace(/^\.+/, '')
+        if (!name || !SCAN_EXTENSIONS.includes(extname(name).toLowerCase())) return send(res, 400, JSON.stringify({ error: `a scan file: ${SCAN_EXTENSIONS.join(', ')}` }))
+        const profile = url.searchParams.get('profile') || null
+        if (profile && !profiles.some((p) => p.name === profile)) return send(res, 400, JSON.stringify({ error: `no profile ${profile}` }))
+        const line = (url.searchParams.get('line') ?? '').trim()
+        if (line.length > NOTE_TEXT_MAX) return send(res, 400, JSON.stringify({ error: `line: up to ${NOTE_TEXT_MAX} characters` }))
+        if (Number(req.headers['content-length'] ?? 0) > UPLOAD_MAX) return send(res, 413, '{"error":"scan too large"}')
+        // shortcut: the scan is sent again when the job is queued (one more local upload), rather than kept here and named by a token.
+        const dir = mkdtempSync(join(tmpdir(), 'eitri-intake-scan-'))
+        try {
+          const refused = await receiveScan(req, join(dir, name))
+          if (refused) return send(res, 400, JSON.stringify({ error: refused }))
+          return send(res, 200, JSON.stringify(await intake(join(dir, name), line, profile)))
+        } catch (e) {
+          return send(res, 502, JSON.stringify({ error: `intake: ${e instanceof Error ? e.message : String(e)}` }))
+        } finally {
+          rmSync(dir, { recursive: true, force: true })
+        }
+      }
       // POST /api/scans?name=<file>[&profile=<p>][&first=1], the scan's bytes as the body: a new queued job.
       if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'scans' && parts.length === 2) {
         // Raw bytes, but only as application/octet-stream from our own Origin: that type needs a CORS preflight, so no other site can send one.
@@ -362,28 +419,8 @@ export async function startPilotServer({
         if (brief.length > NOTE_TEXT_MAX) return send(res, 400, JSON.stringify({ error: `brief: up to ${NOTE_TEXT_MAX} characters` }))
         if (Number(req.headers['content-length'] ?? 0) > UPLOAD_MAX) return send(res, 413, '{"error":"scan too large"}')
         const target = queue.takenPath(name)
-        const partial = join(dirname(target), `.${basename(target)}.part`)
-        let size = 0
-        try {
-          await pipeline(
-            req,
-            async function* (chunks: AsyncIterable<Buffer>) {
-              for await (const c of chunks) {
-                size += c.length
-                if (size > UPLOAD_MAX) throw new Error('scan too large')
-                yield c
-              }
-            },
-            createWriteStream(partial),
-          )
-          if (!size) throw new Error('empty scan')
-          renameSync(partial, target)
-        } catch (e) {
-          // A cut or refused upload leaves nothing behind, not even the name it reserved.
-          rmSync(partial, { force: true })
-          rmSync(target, { force: true })
-          return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
-        }
+        const refused = await receiveScan(req, target)
+        if (refused) return send(res, 400, JSON.stringify({ error: refused }))
         const jobId = queue.add(target, name)
         if (profile) queue.setProfile(jobId, profile)
         if (model || auth) queue.setAgent(jobId, model, auth)

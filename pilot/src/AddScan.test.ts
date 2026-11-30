@@ -39,3 +39,10 @@ test('a file not checked says why: its format, its size, or that it could not be
   assert.match(render(h(CheckNote, { check: 'big' })), /Not checked: over 150\.0 MB/)
   assert.match(render(h(CheckNote, { check: 'failed' })), /Could not be read/)
 })
+
+test('the job is given the brief, then each question with the chosen answer, within 4000 characters', async () => {
+  const { briefOf } = await import('./AddScan.tsx')
+  assert.equal(briefOf(' Cache de pompe. ', [{ question: 'Symétrique en X = 0 ?', options: ['oui', 'non'], answer: 'non' }]), 'Cache de pompe.\nSymétrique en X = 0 ? non')
+  assert.equal(briefOf('', []), '')
+  assert.equal(briefOf('x'.repeat(3990), [{ question: 'Arêtes ?', options: ['0,2 mm', 'aucun'], answer: '0,2 mm' }]).length, 4000)
+})

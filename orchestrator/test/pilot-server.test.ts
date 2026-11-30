@@ -262,3 +262,27 @@ test('the live socket sends the job list, the queue and the billing, then each c
     await pilot.close()
   }
 })
+
+test('the intake drafts a brief from the uploaded scan and the line, and keeps no copy of the scan', async () => {
+  const seen: { scan?: string; bytes?: string; line?: string; profile?: string | null } = {}
+  const intake = async (scan: string, line: string, profile: string | null) => {
+    Object.assign(seen, { scan, bytes: readFileSync(scan, 'utf8'), line, profile })
+    return { brief: 'Cache de pompe.', questions: [{ question: 'Symétrique en X = 0 ?', options: ['oui', 'non'], answer: 'oui' }], views: null }
+  }
+  const pilot = await startPilotServer({ root, port: 0, intake, profiles: [{ name: 'usine', label: 'Usinée', tolerance: 0.1, minWithinPct: 90, maxDeviation: 0.3, maxVolumeErrorPct: 2 }] })
+  const port = Number(new URL(pilot.url).port)
+  const bin = { 'content-type': 'application/octet-stream', origin: `http://127.0.0.1:${port}` }
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/intake?name=pompe.stl&profile=usine&line=${encodeURIComponent('cache de pompe')}`, { method: 'POST', headers: bin, body: 'solid x' })
+    assert.equal(r.status, 200)
+    assert.equal((await r.json()).brief, 'Cache de pompe.')
+    assert.deepEqual([seen.bytes, seen.line, seen.profile], ['solid x', 'cache de pompe', 'usine'])
+    assert.equal(existsSync(seen.scan!), false, 'the scan copy is gone once drafted')
+    assert.equal(await post(port, '/api/intake?name=pompe.stl', 'x', { ...bin, origin: 'http://evil.example' }), 403)
+    assert.equal(await post(port, '/api/intake?name=pompe.txt', 'x', bin), 400)
+    assert.equal(await post(port, '/api/intake?name=pompe.stl&profile=nope', 'x', bin), 400)
+    assert.equal(await post(port, '/api/intake?name=pompe.stl', '', bin), 400, 'an empty scan')
+  } finally {
+    await pilot.close()
+  }
+})

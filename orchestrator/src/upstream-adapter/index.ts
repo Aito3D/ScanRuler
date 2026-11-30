@@ -530,6 +530,19 @@ export async function bodyCount(up: Upstream): Promise<number> {
   return Array.isArray(built?.bodies) ? built.bodies.length : 0
 }
 
+/** The scan from four standard views in one picture (PNG), for the brief's intake; null when the app gave none. */
+export async function scanViews(up: Upstream): Promise<Buffer | null> {
+  const r = await up.raw('view_render', { views: ['iso', 'top', 'front', 'right'], fit: true, width: 1200, show: { planes: false } })
+  const img = r.content.find((c) => c.type === 'image' && c.data)
+  return r.isError || !img?.data ? null : Buffer.from(img.data, 'base64')
+}
+
+/** Added to a session's task when the one before it, on the same task, ended with no solid body. */
+export const NO_BODY_TASK = '\n\nThe session before yours on this task ended with no solid body in the model. Build the base body first and check it exists with reverse_build before anything else.'
+
+/** Errors from the app's connection, not from the part: the run is carried on once from its last checkpoint. */
+export const CONNECTION_LOST = new RegExp(`${PAGE_LOST.source}|Connection closed|Not connected|Request timed out`, 'i')
+
 /** The app's model and scan-to-cad guides cut to what an agent needs (~8 k tokens): in the system prompt they are
  *  cached once, where the guides themselves (~33 k tokens) were over the CLI's answer limit and read piecemeal. */
 const AGENT_GUIDE = readFileSync(new URL('./agent-guide.md', import.meta.url), 'utf8').replace(/^<!--.*?-->\s*/s, '')

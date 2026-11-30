@@ -201,6 +201,12 @@ export const t = {
     none: 'No brief: the agent works from the scan alone.',
     running: 'The agent has this brief. To add something now, leave a note.',
     nextRun: 'Used by the job’s next run (a re-queue or a correction pass).',
+    intake: 'Prepare with AI',
+    intakeHint: 'Write a line, then an agent looks at the part, completes the brief and asks what it cannot see.',
+    intakeBusy: 'Looking at the part… about a minute.',
+    intakeStop: 'Stop',
+    intakeViews: 'The scan from four views, as the agent saw it',
+    intakeFailed: (why: string) => `The brief could not be prepared: ${why}`,
   },
   billing: {
     title: 'Billing',
