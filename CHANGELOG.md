@@ -7,6 +7,28 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Segmentation and nominals read the scan's own uncertainty**
+  (2026-11-30). `scan.segment`'s default `maxRms` is three times the
+  scan's noise, 0.05 mm at least, so a noisy scan's faces are no longer
+  given back as too rough; an edge rounded between two planes gives the
+  round's estimated `radius` in `neighbours`. A fitted number's nominal
+  tries quarter and tenth millimetres and inch fractions when the usual
+  step lies past 2σ and the σ is fine enough to tell. Auto Constrain puts a
+  surface on a parallel reference within twenty times its fit's RMS (a
+  quarter to one millimetre), not always a millimetre.
+- **Reverse engineer: a feature scored as it is added, and a faster review**
+  (2026-11-30). `reverse.feature.add` and `update` take `check: "score"`
+  and answer the feature's own faces against the scan beside it, so a step
+  needs no compare after it. `reverse.body.review` reads the volume compare
+  and the comparison with the scan side by side, and a comparison of the
+  same bodies again reuses their search tree.
+- **Reverse engineer: a review of an unchanged model answers at once**
+  (2026-11-30). `reverse.body.review` and `volume_compare` keep their last
+  reading and give it again while the bodies, the scan (its file, edits,
+  alignment and scale), the names and the arguments are as they were; the
+  picture is kept with it while its places are the same. A review no longer
+  sorts every scan reading for worst spots it does not ask for, and reads
+  p50 and p95 by selection instead of a sort.
 - **Agent server: writes kept to known folders** (2026-11-30). Exports, a
   picture's `path`, `saveTo` and a batch call's `to` go only into the
   output folder or a folder a scan or project was opened from, as

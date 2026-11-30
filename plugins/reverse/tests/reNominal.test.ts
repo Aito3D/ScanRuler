@@ -3,7 +3,7 @@
 // figure is rounded to, and when it is left alone.
 
 import { describe, expect, it } from 'vitest'
-import { nominalOf, nominalStep, nominalText } from '../core/nominal'
+import { nominalOf, nominalStep, nominalText, nominalWithin } from '../core/nominal'
 
 describe('nominalOf', () => {
   it('rounds lengths to the half millimetre under 10 mm and the millimetre above', () => {
@@ -44,5 +44,27 @@ describe('nominalOf', () => {
     expect(nominalText(6, 'length')).toBe('6 mm')
     expect(nominalText(6.5, 'length')).toBe('6.5 mm')
     expect(nominalText(45, 'angle')).toBe('45°')
+  })
+})
+
+describe('nominalWithin', () => {
+  it('keeps the default step when it lies within 2σ, or σ is unknown', () => {
+    expect(nominalWithin(5.98, 'length', 0.02)).toBe(6)
+    expect(nominalWithin(12.3, 'length', null)).toBe(12)
+    expect(nominalWithin(44.8, 'angle', 0.01)).toBe(45)
+  })
+
+  it('takes the coarsest finer step within 2σ: an inch fraction, a quarter, a tenth', () => {
+    expect(nominalWithin(6.351, 'length', 0.005)).toBe(6.35) // 1/4"
+    expect(nominalWithin(12.26, 'length', 0.01)).toBe(12.25)
+    expect(nominalWithin(-12.26, 'length', 0.01)).toBe(-12.25)
+    expect(nominalWithin(3.302, 'radius', 0.002)).toBe(3.3)
+  })
+
+  it('does not take a step too fine for the σ to tell from chance', () => {
+    // 0.1 mm is under 16σ: a hit there says nothing, so the default stays.
+    expect(nominalWithin(3.302, 'radius', 0.01)).toBe(3.5)
+    // Nothing within 2σ: the default, which then reads past 2σ.
+    expect(nominalWithin(12.43, 'length', 0.002)).toBe(12)
   })
 })

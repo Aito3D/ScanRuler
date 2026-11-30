@@ -21,7 +21,7 @@ import { useRePrefs } from '../state/rePrefs'
 import { bodyRows } from './reCommandAnswers'
 import { allFeatures, bodyNamed, re, ready, type Ref } from './reCommandCore'
 import { bodyRef } from './reSchemas'
-import type { ReverseSession } from './reSession'
+import { type ReverseSession, scanVersion } from './reSession'
 
 type VolumeIn = { bodies?: Ref[]; tolerance?: number; cell?: number; regions?: number; within?: { min: Vec3; max: Vec3 }; kinds?: ('excess' | 'missing' | 'unsure')[] }
 
@@ -71,19 +71,47 @@ export type VolumeMeasured = Awaited<ReturnType<typeof measureVolume>>
  * (volumeInView).
  */
 export async function measureVolume(s: ReverseSession, picked: readonly { id: number; name: string }[], { tolerance: tol, cell, regions = VOLUME_REGIONS, within, kinds }: { tolerance: number; cell?: number; regions?: number; within?: { min: Vec3; max: Vec3 }; kinds?: ('excess' | 'missing' | 'unsure')[] }, progress: (text: string) => void = () => {}) {
-  const kernel = s.client()
-  const scanClient = commandHost().session.clientRef.current
-  if (!kernel || !scanClient) throw new CommandError('unavailable', 'The CAD kernel or the mesh worker is not running.')
-
   // The part as it stands now, read before the long waits below: a change
   // made meanwhile is not what was measured, and shows as one after.
   const rows = bodyRows(s)
-  const topologies = new Map(s.topologies)
-  const bodyNames = new Map(re().bodies.map((b) => [b.id, b.name]))
-  const featureNames = new Map(allFeatures().map((f) => [f.id, f.name]))
   const file = useStore.getState().fileName
   const step = re().features.length
   const last = re().features.at(-1)?.name ?? null
+
+  // The same bodies on the same scan, asked the same: the last answer.
+  const ids = picked.map((b) => b.id)
+  const args = [tol, cell, regions, within, kinds]
+  const key = measuredOn(s, ids, args)
+  const hit = key && sameKey(lastVolume?.key, key)
+  const result = hit ? lastVolume!.result : await measureAnew(s, picked, { tol, cell, regions, within, kinds }, progress)
+  // Kept only if the part and the scan stood still while it was measured.
+  if (!hit && key && sameKey(key, measuredOn(s, ids, args) ?? [])) lastVolume = { key, result }
+  kept = {
+    file,
+    step,
+    feature: last,
+    rows: new Map(picked.map((b) => [b.id, rows.get(b.id) ?? ''])),
+    excess: result.totals.excess,
+    missing: result.totals.missing,
+    largest: result.regions.filter((r) => r.kind !== 'unsure').slice(0, KEPT_REGIONS).map((r) => ({ kind: r.kind, volume: r.volume, maxDepth: r.maxDepth, centroid: r.centroid, ...(r.face ? { face: { body: r.body?.name ?? null, index: r.face.index, madeBy: r.face.madeBy.name } } : {}) })),
+    ...(within ? { within } : {}),
+  }
+  return result
+}
+
+async function measureAnew(
+  s: ReverseSession,
+  picked: readonly { id: number; name: string }[],
+  { tol, cell, regions, within, kinds }: { tol: number; cell?: number; regions: number; within?: { min: Vec3; max: Vec3 }; kinds?: ('excess' | 'missing' | 'unsure')[] },
+  progress: (text: string) => void,
+) {
+  const kernel = s.client()
+  const scanClient = commandHost().session.clientRef.current
+  if (!kernel || !scanClient) throw new CommandError('unavailable', 'The CAD kernel or the mesh worker is not running.')
+  // Read before the waits, as measureVolume reads the part.
+  const topologies = new Map(s.topologies)
+  const bodyNames = new Map(re().bodies.map((b) => [b.id, b.name]))
+  const featureNames = new Map(allFeatures().map((f) => [f.id, f.name]))
 
   // The bodies as one mesh, each triangle with its body and face.
   progress('Meshing the bodies…')
@@ -136,16 +164,6 @@ export async function measureVolume(s: ReverseSession, picked: readonly { id: nu
   // What the mesher could not draw whole, face by face.
   const meshFaults = meshes.flatMap((m, b) => (m.faults ?? []).map((f) => meshFaultOut(picked[b].name, f, faceNamed(picked[b].id, f.hash))))
   const warnings = [...meshFaults.map((f) => f.words), ...(out.warnings ?? [])]
-  kept = {
-    file,
-    step,
-    feature: last,
-    rows: new Map(picked.map((b) => [b.id, rows.get(b.id) ?? ''])),
-    excess: out.totals.excess,
-    missing: out.totals.missing,
-    largest: named.filter((r) => r.kind !== 'unsure').slice(0, KEPT_REGIONS).map((r) => ({ kind: r.kind, volume: r.volume, maxDepth: r.maxDepth, centroid: r.centroid, ...(r.face ? { face: { body: r.body?.name ?? null, index: r.face.index, madeBy: r.face.madeBy.name } } : {}) })),
-    ...(within ? { within } : {}),
-  }
   return { ...out, regions: named, ...(meshFaults.length > 0 ? { meshFaults } : {}), ...(warnings.length > 0 ? { warnings } : {}) }
 }
 
@@ -167,6 +185,34 @@ interface VolumeKept {
 }
 
 let kept: VolumeKept | null = null
+
+/** The last measurement and what it stood on (measuredOn). */
+let lastVolume: { key: unknown[]; result: Awaited<ReturnType<typeof measureAnew>> } | null = null
+
+/**
+ * What a reading of these bodies against the scan stands on, item by item,
+ * objects by identity: each body's mesh and faces (a build hands back the
+ * very mesh of a body it left as it was, a new one for one it changed); the
+ * scan's file, size, alignment, scale and loads and swaps (an edit keeps the
+ * name and the count); the names an answer carries; and the call's own
+ * arguments. Null when a body has no mesh to tell it by — read anew then.
+ */
+export function measuredOn(s: ReverseSession, ids: readonly number[], args: unknown): unknown[] | null {
+  if (ids.some((id) => !s.meshes.has(id))) return null
+  const st = useStore.getState()
+  return [
+    scanVersion(),
+    st.fileName,
+    st.vertexCount,
+    st.triangleCount,
+    st.appliedAlignment,
+    st.scanScale,
+    ...ids.flatMap((id) => [s.meshes.get(id), s.topologies.get(id)]),
+    JSON.stringify([ids, re().bodies.map((b) => [b.id, b.name]), allFeatures().map((f) => [f.id, f.name]), args]),
+  ]
+}
+
+export const sameKey = (a: readonly unknown[] | undefined, b: readonly unknown[]): boolean => !!a && a.length === b.length && a.every((x, i) => x === b[i])
 
 /**
  * What reverse.body.compare and compare_in_deviation say of the volume

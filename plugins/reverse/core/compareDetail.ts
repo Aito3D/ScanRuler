@@ -120,7 +120,9 @@ const PATCH_VERTICES = 12
  * body face by face, a vertex on an edge there once for each face, so a
  * vertex lies on one face of one body.
  */
-function surfaceOfBodies(bodies: readonly { id: number; mesh: KernelMesh; sheet?: boolean }[]): { surface: NominalSurface; bodyOf: Float64Array; faceOf: Int32Array; sheetOf: Uint8Array | null } | null {
+export type BodiesSurface = { surface: NominalSurface; bodyOf: Float64Array; faceOf: Int32Array; sheetOf: Uint8Array | null }
+
+export function surfaceOfBodies(bodies: readonly { id: number; mesh: KernelMesh; sheet?: boolean }[]): BodiesSurface | null {
   const kept = bodies.filter((b) => b.mesh.indices.length >= 3)
   if (kept.length === 0) return null
   let vertices = 0
@@ -169,10 +171,12 @@ function surfaceOfBodies(bodies: readonly { id: number; mesh: KernelMesh; sheet?
  * `spotCount` worst places, no two nearer each other than `apart` — on
  * the faces `patches.faces` names, when it names any. With `side`, each
  * vertex is read by the way it faces (liveMap's ScanSide), and a body that
- * is a sheet (`sheet`) on its front only.
+ * is a sheet (`sheet`) on its front only. `bodies` may be their surface
+ * already made (surfaceOfBodies), kept by a caller that compares the same
+ * bodies again.
  */
 export function compareBodies(
-  bodies: readonly { id: number; mesh: KernelMesh; sheet?: boolean }[],
+  bodies: readonly { id: number; mesh: KernelMesh; sheet?: boolean }[] | BodiesSurface | null,
   positions: Float32Array,
   transform: Rigid | null,
   range: number,
@@ -190,9 +194,11 @@ export function compareBodies(
   side: ScanSide | null = null,
 ): CompareDetail {
   const empty: CompareDetail = { field: { subset: new Uint32Array(0), values: new Float32Array(0) }, faces: [], spots: [], patches: [], patchesFound: 0, over: 0, spacing: 0, features: { count: 0, shareOfExcess: 0 } }
-  const made = surfaceOfBodies(bodies)
+  const made = Array.isArray(bodies) ? surfaceOfBodies(bodies) : (bodies as BodiesSurface | null)
   if (!made) return empty
   const { surface, bodyOf, faceOf, sheetOf } = made
+  // Not narrowed to `within`: these vertices also vote on the scan's winding
+  // (sideReader), and the tree is only asked inside the box anyway.
   const near = verticesNearBox(positions, transform, surface.bboxMin, surface.bboxMax, reach)
   const reader = sideReader(surface, positions, transform, side, sheetOf, near, range)
   const m = transform ?? identityRigid()
@@ -249,7 +255,8 @@ export function compareBodies(
   const onKept = kept ? (i: number) => kept.has(`${bodyOf[faces[i]]}:${faceOf[faces[i]]}`) : null
   // The worst spots: farthest first, each at least `apart` from the ones
   // before it, so that one bad patch is one spot and not every one of them.
-  const order = Array.from({ length: w }, (_, i) => i).sort((a, b) => Math.abs(values[b]) - Math.abs(values[a]))
+  // None asked (the review's score): no sort of every reading for them.
+  const order = spotCount > 0 ? Array.from({ length: w }, (_, i) => i).sort((a, b) => Math.abs(values[b]) - Math.abs(values[a])) : []
   const spots: WorstSpot[] = []
   const apart2 = apart * apart
   for (const i of order) {

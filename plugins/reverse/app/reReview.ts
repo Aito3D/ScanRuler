@@ -29,7 +29,7 @@ import { keepReview, planRegionAt, planVerdict, setAsideInferred, usePlan } from
 import { idleParametersOut } from './reReadout'
 import { bodyRef } from './reSchemas'
 import type { ReverseSession } from './reSession'
-import { measureVolume, type VolumeMeasured } from './reVolumeCompare'
+import { measuredOn, measureVolume, sameKey, type VolumeMeasured } from './reVolumeCompare'
 
 /** How many places a review names unless told otherwise, and at most. */
 const REVIEW_PLACES = 6
@@ -228,6 +228,10 @@ async function pictureOf(places: readonly Place[], tolerance: number): Promise<P
 
 // ---- the command ------------------------------------------------------------------
 
+/** The last review's comparison and picture, and what they stood on
+ *  (measuredOn): a loop asks again on a model it has not changed. */
+let lastReview: { key: unknown[]; compared: BodiesCompared; picture?: { places: string; pictured: Pictured } } | null = null
+
 type ReviewIn = { tolerance?: number; bodies?: Ref[]; within?: { min: Vec3; max: Vec3 }; places?: number; picture?: boolean; cell?: number }
 
 export const review: Command<ReviewIn> = {
@@ -265,9 +269,19 @@ export const review: Command<ReviewIn> = {
     const started = Date.now()
     const ids = picked.map((b) => b.id)
 
-    const volume = await measureVolume(s, picked, { tolerance: T, regions: REVIEW_REGIONS, kinds: ['excess', 'missing'], ...(cell !== undefined ? { cell } : {}), ...(within ? { within } : {}) }, ctx.progress)
-    ctx.progress('Comparing with the scan…')
-    const compared = await compareBodies(s, { bodies: ids, range: T, tolerance: T, spots: 0, faces: 0, patches: REVIEW_PATCHES, features: REVIEW_FEATURES, ...(within ? { within } : {}) })
+    // What the comparison stands on, read before the waits.
+    const key = measuredOn(s, ids, [T, within])
+    const hit = key && sameKey(lastReview?.key, key) ? lastReview! : null
+    // Side by side: the volume reads on the mesh worker, the comparison on
+    // the kernel's, so neither waits for the other.
+    if (!hit) ctx.progress('Comparing with the scan…')
+    const [volume, compared] = await Promise.all([
+      measureVolume(s, picked, { tolerance: T, regions: REVIEW_REGIONS, kinds: ['excess', 'missing'], ...(cell !== undefined ? { cell } : {}), ...(within ? { within } : {}) }, ctx.progress),
+      hit ? hit.compared : compareBodies(s, { bodies: ids, range: T, tolerance: T, spots: 0, faces: 0, patches: REVIEW_PATCHES, features: REVIEW_FEATURES, ...(within ? { within } : {}) }),
+    ])
+    // Kept only if the part and the scan stood still while it was read.
+    const entry = hit ?? (key && sameKey(key, measuredOn(s, ids, [T, within]) ?? []) ? { key, compared } : null)
+    if (entry) lastReview = entry
 
     const { regions, patches } = spotsOf(volume, compared)
     // What the plan says was inferred where the scan saw nothing is told
@@ -299,7 +313,14 @@ export const review: Command<ReviewIn> = {
     const next = top ? nextStep(s, top, T) : `no place over T${met ? ' — the target is met' : ''}: compare_in_deviation for the model side, then the handover`
 
     ctx.progress('Picturing the map…')
-    const pictured: Pictured = picture ? await pictureOf(places, T) : { picture: null, pictureWhy: 'picture: false' }
+    // The same map with the same pins: the picture drawn last time.
+    const pinned = JSON.stringify(places)
+    let pictured: Pictured = { picture: null, pictureWhy: 'picture: false' }
+    if (picture && entry?.picture?.places === pinned) pictured = entry.picture.pictured
+    else if (picture) {
+      pictured = await pictureOf(places, T)
+      if (entry && pictured.file) entry.picture = { places: pinned, pictured }
+    }
 
     return {
       ...(several ? { bodies: picked.map((b) => ({ id: b.id, name: b.name })) } : {}),

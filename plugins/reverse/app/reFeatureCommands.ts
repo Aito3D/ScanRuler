@@ -20,6 +20,7 @@ import { barOut, bodiesChanged, bodyRows, type Detail, detailIn, elementAnswer, 
 import { allFeatures, bodyAt, bodyNamed, change, changesSoFar, featureNamed, gathered, type Json, planeOf, re, picksElsewhere, ready, type Ref, session, sketchNamed, solidsNamed, scoped, topologyOf, unwrapped, type Where, whereIndices, withStaged } from './reCommandCore'
 import { isWhere } from '../core/where'
 import { addFeature, addInsetTwin, updateFeature } from './reFeatureInput'
+import { featureScore } from './reBodyCommands'
 import { asksFit, FIT, type FitReading, markFitted, refitInput, resolveFits, unmarkFitted } from './reFit'
 import { bodiesOut, featureBrief, featureOut, regionsOut, resultOut } from './reReadout'
 import { EXAMPLE_NOTES, FEATURE_EXAMPLES, FEATURE_IN, FEATURE_KINDS, featureInBrief, featureOf, featureRef, handOut, partialOf, SHARED_NAMES, sharedPart, sketchAddIn, sketchFieldsNamed } from './reSchemas'
@@ -85,20 +86,34 @@ export function requireFreeName(name: unknown, self?: number, also: readonly str
  *  described once, under feature. */
 const featuresItem: JsonSchema = { type: 'object', properties: { kind: featureInBrief.properties!.kind }, required: ['kind'], additionalProperties: true }
 
-export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; after?: Ref }> = {
+/** check: "score", for add and update: the feature's own faces against the
+ *  scan in the answer, so a step needs no compare after it to be judged. */
+const checkIn = enumOf(['score'], '"score": the feature’s own faces against the scan beside the answer (score: tolerance, read, within, withinShare, mean, rms, outside, inside, over — as reverse.body.compare { feature } reads them), or score.why where there is nothing to read. One feature only, not with features. A few seconds on a large scan; off by default.')
+
+/** The answer with the feature's score beside it, when asked. */
+async function withScore(out: Json, check: 'score' | undefined): Promise<Json> {
+  if (check !== 'score') return out
+  // Detail none answers the id; brief and full the feature's row.
+  const id = (out.id ?? (out.feature as { id?: number } | null)?.id) as number | undefined
+  return id === undefined ? out : { ...out, score: await featureScore(id) }
+}
+
+export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; after?: Ref; check?: 'score' }> = {
   name: 'add',
   title: 'Add a feature',
   description:
-    'Add a feature at the end of the list (at the rollback bar), as the panel’s box makes it — or, with after, right after a feature further up the list: the part built as it stood there, the feature added, the features below rebuilt on it; several (features) go in one after another, in their order. Modelling, as in any CAD: a sketch on a plane (pieces, relations, dimensions), then features that use it (extrude or revolve its closed regions), then features on the bodies (fillet, chamfer, shell, hole, thread — edges and faces from reverse.body.describe). Numbers may be expressions over the model’s parameters (reverse.parameter.add) and change with them. Each kind’s fields, with an example: reverse.feature.schema { kind }; the model-reference guide says how a sketch is written ([u, v] on the sheet, shapes, patterns, infer joining the ends that meet, dimensions and datums to define it fully) and what a revolve, an extrude and a thread take. One undo step; returns once the bodies are rebuilt — read result.status: a feature can be made and still fail to build, and failed lists every one that did. Change a sketch piece by piece with reverse.sketch.edit.',
+    'Add a feature at the end of the list (at the rollback bar), as the panel’s box makes it — or, with after, right after a feature further up the list: the part built as it stood there, the feature added, the features below rebuilt on it; several (features) go in one after another, in their order. Modelling, as in any CAD: a sketch on a plane (pieces, relations, dimensions), then features that use it (extrude or revolve its closed regions), then features on the bodies (fillet, chamfer, shell, hole, thread — edges and faces from reverse.body.describe). Numbers may be expressions over the model’s parameters (reverse.parameter.add) and change with them. Each kind’s fields, with an example: reverse.feature.schema { kind }; the model-reference guide says how a sketch is written ([u, v] on the sheet, shapes, patterns, infer joining the ends that meet, dimensions and datums to define it fully) and what a revolve, an extrude and a thread take. One undo step; returns once the bodies are rebuilt — read result.status: a feature can be made and still fail to build, and failed lists every one that did. Change a sketch piece by piece with reverse.sketch.edit. check: "score" answers the feature’s own faces against the scan too, in place of a compare after it.',
   input: obj({
     feature: featureInBrief,
     features: arr(featuresItem, 'Several features in place of one, added in order and each built before the next (an item may name what an earlier one made); the first refused stops the rest (stopped; kept names those added).', { minItems: 1 }),
     detail: detailIn,
     after: featureRef(),
+    check: checkIn,
   }),
   label: ({ feature, features }) => (features ? `add ${features.length} features` : `add ${feature?.kind === 'moveFace' ? 'move face' : String(feature?.kind)}${typeof feature?.name === 'string' ? ` “${feature.name}”` : ''}`),
-  run: async ({ feature, features, detail = 'brief', after }) => {
+  run: async ({ feature, features, detail = 'brief', after, check }) => {
     if ((feature === undefined) === (features === undefined)) invalid('Give feature, or features — one of them.')
+    if (check && features) invalid('check: one feature at a time — give feature, or leave check out and read reverse.body.review after the batch.')
     // Names checked before anything is added: one taken, or two alike in
     // a batch, would stop it half-way.
     const names: string[] = []
@@ -145,7 +160,7 @@ export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; 
     }
     if (after === undefined) {
       const out = await addAll()
-      return detail === 'none' && !feature ? none(out) : out
+      return detail === 'none' && !feature ? none(out) : withScore(out, check)
     }
     // Inserted: the bar put under the feature named, the part built as it
     // stood there — a pick by index then names the body as it was — the
@@ -164,18 +179,18 @@ export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; 
       throw e
     }
     await change(() => re().rollTo(null))
-    if (detail === 'none') return none(out)
+    if (detail === 'none') return withScore(none(out), check)
     // What failed while the bar stood higher is told again as it stands.
     const { failed: _then, ...added } = out
     void _then
     const failed = failures()
-    return {
+    return withScore({
       ...added,
       insertedAfter: { id: anchor.id, name: anchor.name },
       rollback: barOut(),
       bodies: detail === 'full' ? bodiesOut(session()) : bodiesChanged(session(), before),
       ...(failed.length > 0 ? { failed } : {}),
-    }
+    }, check)
   },
 }
 
@@ -631,16 +646,17 @@ function editedAnswer({ f, below, before, kept }: Edited, detail: Detail): Json 
   return below && detail !== 'none' ? { ...out, rollback: barOut() } : out
 }
 
-export const update: Command<{ feature?: Ref; set?: Json; features?: { feature: Ref; set: Json }[]; detail?: Detail }> = {
+export const update: Command<{ feature?: Ref; set?: Json; features?: { feature: Ref; set: Json }[]; detail?: Detail; check?: 'score' }> = {
   name: 'update',
   title: 'Edit a feature',
   description:
-    'Change a feature as reopening it in the panel does: set holds the fields to change, named as reverse.feature.add takes them for the kind — a sketch’s whole sketch or its plane, any feature’s visible and suppressed; exprs { field: "expression" } sets expressions, { field: null } lets one go, and a number set without its expression lets that go too. The features after it are rebuilt on it, keeping their picks. A face or an edge picked by index names it on the body as it stood before the feature — what reverse.body.describe { before: this feature } lists — so a feature further up the list is edited by index too. Below the rollback bar the feature is edited as an insert is made (the bar put past it and back; the answer says where it stands). Several edits go in features: [{ feature, set }…], made in order and built once, in one undo step, each finding the part as it was built before them all; the first refused stops the rest (stopped). Returns the feature and the bodies the rebuild changed — with features, updated per edit (id, status, result, picked, fitted). To add to a sketch or take pieces out: reverse.sketch.edit.',
+    'Change a feature as reopening it in the panel does: set holds the fields to change, named as reverse.feature.add takes them for the kind — a sketch’s whole sketch or its plane, any feature’s visible and suppressed; exprs { field: "expression" } sets expressions, { field: null } lets one go, and a number set without its expression lets that go too. The features after it are rebuilt on it, keeping their picks. A face or an edge picked by index names it on the body as it stood before the feature — what reverse.body.describe { before: this feature } lists — so a feature further up the list is edited by index too. Below the rollback bar the feature is edited as an insert is made (the bar put past it and back; the answer says where it stands). Several edits go in features: [{ feature, set }…], made in order and built once, in one undo step, each finding the part as it was built before them all; the first refused stops the rest (stopped). Returns the feature and the bodies the rebuild changed — with features, updated per edit (id, status, result, picked, fitted). To add to a sketch or take pieces out: reverse.sketch.edit. check: "score" answers the feature’s own faces against the scan too, in place of a compare after it.',
   input: obj({
     feature: featureRef(),
     set: anyObject('The fields to change, named as reverse.feature.add takes them for the kind (reverse.feature.schema { kind } lists them); any feature’s visible, suppressed and exprs.'),
     features: arr(obj({ feature: featureRef(), set: anyObject('The fields to change, as set takes them.') }, ['feature', 'set']), 'Several edits in place of feature and set, made in order and built once, after the last.', { minItems: 1 }),
     detail: detailIn,
+    check: checkIn,
   }),
   label: ({ feature, features }) => {
     if (features) return `edit ${features.length} features`
@@ -650,13 +666,14 @@ export const update: Command<{ feature?: Ref; set?: Json; features?: { feature: 
       return 'edit feature'
     }
   },
-  run: async ({ feature, set, features, detail = 'brief' }) => {
+  run: async ({ feature, set, features, detail = 'brief', check }) => {
     if (features !== undefined) {
       if (feature !== undefined || set !== undefined) invalid('Give feature and set, or features — not both.')
+      if (check) invalid('check: one feature at a time — give feature and set, or leave check out and read reverse.body.review after the edits.')
       return updateMany(features, detail)
     }
     if (feature === undefined || set === undefined) invalid('Give feature and set — or features, several edits built once.')
-    return editedAnswer(await editOne(feature!, set!), detail)
+    return withScore(editedAnswer(await editOne(feature!, set!), detail), check)
   },
 }
 

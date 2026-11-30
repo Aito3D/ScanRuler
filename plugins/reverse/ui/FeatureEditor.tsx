@@ -14,7 +14,7 @@ import { InfoDot } from '../../../src/ui/InfoDot'
 import { MarkTools } from '../../../src/ui/MarkTools'
 import { RefPicker } from '../../../src/ui/RefPicker'
 import { NameField } from '../../../src/ui/RefSelect'
-import { COINCIDENCE_MM, type Relation, relationsFor, relationWords, TILT_TOLERANCE_DEG } from '../core/autoConstrain'
+import { COINCIDENCE_FLOOR_MM, COINCIDENCE_MM, COINCIDENCE_SIGMAS, type Relation, relationsFor, relationWords, TILT_TOLERANCE_DEG } from '../core/autoConstrain'
 import { type AxisRef, type ChamferMode, constrainRefs, type SketchFeature, type SplitKeep, type SurfaceShape, type ThickenSide, type TrimTool } from '../core/features'
 import { INSERT_SIZES, insertHole, insertSize } from '../core/inserts'
 import { snapFitKind } from '../core/snapFace'
@@ -1061,7 +1061,8 @@ export function FeatureEditor() {
                   are held to what the part already has: a fit that lands within {TILT_TOLERANCE_DEG}° of parallel
                   or square to a coordinate plane, a measured element or a surface fitted before it is
                   fitted again with that held, and within {mm(COINCIDENCE_MM)} of a parallel plane or axis it is
-                  put on it. A trim cuts with the whole plane or cylinder, not only the patch drawn.
+                  put on it — less on a clean fit: {COINCIDENCE_SIGMAS} times its RMS, {mm(COINCIDENCE_FLOOR_MM)} at least.
+                  A trim cuts with the whole plane or cylinder, not only the patch drawn.
                 </p>
               </InfoDot>
             </span>

@@ -49,6 +49,9 @@ onScan({
   swapped: () => void scanChanges++,
 })
 
+/** The count above, for what keeps an answer read off the scan. */
+export const scanVersion = (): number => scanChanges
+
 
 /** How long builds stay held back (session.hold) after the last change
  *  that held them, at most. */

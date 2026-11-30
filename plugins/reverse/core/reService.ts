@@ -17,7 +17,7 @@ import { isTrap } from './kernelOps'
 import type { BodyProbe, CutPiece } from './kernelProbe'
 import { trapEdgesText } from './trapEdges'
 import { Builder, stepKeys, type BodyBrief, type BodyCheck, type BuildSteps, type BuiltBody, type DrawnBody, type EdgeInfo, type FaceInfo, type FeatureResult, type FilletTries, type Overlap, type PreviewResult, type PreviewStep } from './build'
-import { compareBodies, type CompareDetail, type PatchRequest } from './compareDetail'
+import { compareBodies, surfaceOfBodies, type BodiesSurface, type CompareDetail, type PatchRequest } from './compareDetail'
 import type { BuildStep } from './features'
 import { DEFAULT_FACING_DEG, liveMap, liveMapReach, sheetTriangles, surfaceOfMeshes, type ScanSide, type SparseField } from './liveMap'
 import { kernelTeller, type ReWorkerEvent } from './reEvents'
@@ -176,6 +176,10 @@ export function createReService(loadKernel: () => Promise<ReKernel>, loadManifol
    *  was read of: a shape is another object once its body is built otherwise,
    *  and the scan once it is moved or replaced. */
   let lastMap: { scan: object; shapes: unknown[]; range: number; field: SparseField } | null = null
+  /** The last comparison's bodies as one surface, by the shapes it was made
+   *  of, as lastMap: a review loop compares the same bodies again and again,
+   *  and the tree over them is the costly part to make. */
+  let lastCompare: { ids: readonly number[]; shapes: unknown[]; made: BodiesSurface | null } | null = null
 
   const load = async (): Promise<Builder> => {
     if (builder) return builder
@@ -374,10 +378,16 @@ export function createReService(loadKernel: () => Promise<ReKernel>, loadManifol
         return answer({ type: 'map-ok', requestId: msg.requestId, field }, [field.subset.buffer, field.values.buffer, ...(field.farInside ? [field.farInside.buffer] : [])])
       }
       if (msg.type === 'compare') {
-        const bodies = msg.bodyIds.flatMap((id) => {
-          const m = b.meshById(id)
-          return m ? [{ ...m, sheet: kernel!.isSurface(b.body(id)!) }] : []
-        })
+        const shapes = msg.bodyIds.map((id) => b.body(id))
+        const same = lastCompare && lastCompare.ids.length === msg.bodyIds.length && lastCompare.ids.every((id, i) => id === msg.bodyIds[i]) && lastCompare.shapes.every((s, i) => s === shapes[i])
+        if (!same) {
+          const meshed = msg.bodyIds.flatMap((id) => {
+            const m = b.meshById(id)
+            return m ? [{ ...m, sheet: kernel!.isSurface(b.body(id)!) }] : []
+          })
+          lastCompare = { ids: [...msg.bodyIds], shapes, made: surfaceOfBodies(meshed) }
+        }
+        const bodies = lastCompare!.made
         const reach = liveMapReach(msg.range)
         const side: ScanSide | null = scan?.normals && msg.side ? { ...msg.side, normals: scan.normals } : null
         const detail: CompareDetail = scan

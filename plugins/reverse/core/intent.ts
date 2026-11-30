@@ -37,7 +37,7 @@
 
 import type { Vec2 } from '../../../src/core/flat/types'
 import { traceLine, traceOffset, type DatumPlane, type DatumTrace } from './datums'
-import { nominalOf, nominalStep, type NominalKind } from './nominal'
+import { nominalWithin, type NominalKind } from './nominal'
 import { constraintEntities, lineLength, type Constraint, type ConstraintInput, type SketchArc, type SketchCircle, type SketchEntity, type SketchLine } from './sketch'
 import { nearestOnSpline, splineCurve } from './sketchSpline'
 import { round4 } from '../../../src/core/round'
@@ -265,8 +265,7 @@ export function sketchResidual(entities: readonly SketchEntity[]): { rms: number
 // ---- the pieces, read ------------------------------------------------------------
 
 export function rounding(measured: number, kind: NominalKind, sigma: number | null): Rounding {
-  const step = nominalStep(measured, kind)
-  const nominal = nominalOf(measured, kind) ?? Math.round(measured / step) * step
+  const nominal = nominalWithin(measured, kind, sigma)
   const off = measured - nominal
   return { measured: round4(measured), nominal: round4(nominal), off: round4(off), sigmas: over(Math.abs(off), sigma) }
 }

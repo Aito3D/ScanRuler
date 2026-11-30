@@ -27,8 +27,19 @@ import { cross, dot, len, normalize, scale, sub } from '../../../src/core/vec'
 
 /** Within this of parallel or square, a fit is taken to be meant so. */
 export const TILT_TOLERANCE_DEG = 0.5
-/** Within this of a reference plane or axis, a parallel fit is put on it. */
+/** Within this of a reference plane or axis, a parallel fit is put on it —
+ *  at most: on a fit tighter than COINCIDENCE_SIGMAS × its RMS the reach is
+ *  that, down to COINCIDENCE_FLOOR_MM, so a small part from a clean scan is
+ *  not moved a millimetre onto a step that is really 0.6 mm off. */
 export const COINCIDENCE_MM = 1
+/** A scanner's systematic error — warp, a pass registered a hair off — runs
+ *  about an order above its point scatter, and a face meant coincident is
+ *  off by that, not by the scatter: twenty times the RMS. */
+export const COINCIDENCE_SIGMAS = 20
+export const COINCIDENCE_FLOOR_MM = 0.25
+
+/** How far off a reference a fit leaving `rms` may lie and be put on it. */
+export const coincidenceMm = (rms: number): number => Math.min(COINCIDENCE_MM, Math.max(COINCIDENCE_FLOOR_MM, COINCIDENCE_SIGMAS * rms))
 
 /** Something a fit can be held to. The key names it in a saved feature:
  *  `datum:xy`, `element:12`, `surface:7`. */
@@ -231,7 +242,7 @@ function planeResiduals(points: Float32Array, origin: Vec3, normal: Vec3): { rms
 /** A plane through the points — xyz packed — held to the references as the
  *  mode says. The free fit is the total-least-squares plane; with the normal
  *  held, the best plane is the one through the centroid (the mean offset),
- *  and a plane within COINCIDENCE_MM of a parallel reference plane is that
+ *  and a plane within coincidenceMm of a parallel reference plane is that
  *  plane. Null: too few points, or all in a line. */
 export function constrainPlane(points: Float32Array, refs: readonly ConstrainRef[], mode: ConstrainMode): ConstrainedPlane | null {
   if (points.length < 9) return null
@@ -253,7 +264,7 @@ export function constrainPlane(points: Float32Array, refs: readonly ConstrainRef
   for (const r of held.same) {
     if (r.kind !== 'plane') continue
     const shift = dot(sub(m.mean, r.origin), held.dir)
-    if (!forced && !(mode.mode === 'auto' && Math.abs(shift) <= COINCIDENCE_MM)) continue
+    if (!forced && !(mode.mode === 'auto' && Math.abs(shift) <= coincidenceMm(rmsFree))) continue
     origin = sub(m.mean, scale(held.dir, shift))
     relations[0] = { relation: 'on', ref: r.key, name: r.name, refKind: r.kind, tiltDeg: lineAngleDeg(freeNormal, r.normal), shiftMm: Math.abs(shift) }
     break
@@ -304,7 +315,7 @@ export function fitCylinderFree(points: Float32Array): Cylinder | null {
 /** A cylinder through the points held to the references: the axis along a
  *  reference direction or square to it, fitted again with the axis fixed
  *  (the best circle in the plane square to it); an axis within
- *  COINCIDENCE_MM of a parallel reference axis is that axis, the radius the
+ *  coincidenceMm of a parallel reference axis is that axis, the radius the
  *  points' mean distance from it. */
 export function constrainCylinder(points: Float32Array, refs: readonly ConstrainRef[], mode: ConstrainMode): ConstrainedCylinder | null {
   const free = fitCylinderFree(points)
@@ -331,7 +342,7 @@ export function constrainCylinder(points: Float32Array, refs: readonly Constrain
     if (r.kind !== 'axis') continue
     const off = sub([c.px, c.py, c.pz], r.origin)
     const apart = len(sub(off, scale(held.dir, dot(off, held.dir))))
-    if (forced || (mode.mode === 'auto' && apart <= COINCIDENCE_MM)) {
+    if (forced || (mode.mode === 'auto' && apart <= coincidenceMm(freeRes.rms))) {
       const o = r.origin
       let sum = 0
       for (let i = 0; i < points.length; i += 3) {

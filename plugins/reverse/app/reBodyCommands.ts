@@ -9,6 +9,7 @@ import { arr, bool, enumOf, int, num, obj, oneOf, str, vec3 } from '../../../src
 import { MESH_FORMATS, MESH_FORMAT_LABEL, type MeshFormat } from '../../../src/core/exportMesh'
 import { describeDeviation, referenceFigures, referenceSpacing } from '../../../src/commands/state'
 import { errorMessage } from '../../../src/commands/types'
+import { selectNth } from '../../../src/core/fit/minZone'
 import { round3 } from '../../../src/core/round'
 import type { Vec3 } from '../../../src/core/types'
 import { type Command, CommandError } from '../../../src/plugins/api'
@@ -28,7 +29,7 @@ import { DEFAULT_FACING_DEG, liveMapReach, type ScanSide, type SideCounts } from
 import { roundFaceIsBoss } from '../core/thread'
 import { useRePrefs } from '../state/rePrefs'
 import { BODY_SWATCHES, bodyColorOf } from '../state/reStore'
-import { allFeatures, bodyAt, bodyNamed, change, featureNamed, knowMesh, nullable, re, ready, type Ref, session, type Topology, topologyOf, type Where, whereIndices } from './reCommandCore'
+import { allFeatures, bodyAt, bodyNamed, change, featureNamed, type Json, knowMesh, nullable, re, ready, type Ref, session, type Topology, topologyOf, type Where, whereIndices } from './reCommandCore'
 import { failures } from './reCommandAnswers'
 import { bodiesOut, edgeOut, faceOut, idleParametersOut } from './reReadout'
 import { bodyRef, featureRef, whereIn } from './reSchemas'
@@ -256,6 +257,29 @@ export const compare: Command<CompareIn> = {
   },
 }
 
+/** A feature's own faces against the scan, in brief — what
+ *  reverse.feature.add / update { check: "score" } answer beside the
+ *  feature, so a step is read without a compare after it. A why in place
+ *  of the figures where there is nothing to read; never a refusal, the
+ *  change being made already. */
+export async function featureScore(id: number): Promise<Json> {
+  if (!useStore.getState().fileName) return { why: 'no scan' }
+  const status = re().results[id]?.status
+  if (status !== 'ok') return { why: `the feature is ${status ?? 'not built'}` }
+  const s = await ready()
+  const range = useRePrefs.getState().liveMapRange
+  try {
+    const out = await compareFeature(s, id, { range, far: 0, picture: false, spots: 0, faces: 0, patches: 0 }, (ids, box, ask) =>
+      compareBodies(s, { bodies: ids, range, within: box, faces: 200, patches: ask.patches, spots: ask.spots, features: 0, far: 0 }, ask.faces),
+    )
+    const read = out.read as number
+    return { tolerance: out.tolerance, read, within: out.within, withinShare: read > 0 ? round3((out.within as number) / read) : null, mean: out.mean, rms: out.rms, outside: out.outside, inside: out.inside, over: out.over }
+  } catch (e) {
+    if (e instanceof CommandError) return { why: e.message }
+    throw e
+  }
+}
+
 /** The solid bodies a comparison reads: those named, or the visible ones. */
 const comparedIds = (bodies?: Ref[]): number[] => (bodies ? bodies.map(bodyNamed) : re().bodies.filter((b) => b.visible && !b.surface)).filter((b) => !b.surface).map((b) => b.id)
 
@@ -279,8 +303,10 @@ export async function compareBodies(s: ReverseSession, { bodies, range, spots = 
     if (d < inside) inside = d
     if (Math.abs(d) <= within) withinCount++
   }
-  const abs = Float32Array.from(v, Math.abs).sort()
-  const pct = (p: number) => (n ? abs[Math.min(n - 1, Math.floor(p * n))] : null)
+  // A selection, not a sort: a million readings sorted cost a fifth of a second.
+  const abs = new Float32Array(n)
+  for (let i = 0; i < n; i++) abs[i] = Math.abs(v[i])
+  const pct = (p: number) => (n ? selectNth(abs, Math.min(n - 1, Math.floor(p * n))) : null)
   const { bodyName: name, faceOf } = faceLookup(s)
   const rows = detail.faces.map((r) => ({ body: { id: r.body, name: name(r.body) }, face: faceOf(r.body, r.faceHash), read: r.read, within: r.within, mean: round3(r.sum / r.read), rms: round3(Math.sqrt(r.sumSq / r.read)), outside: round3(r.outside), inside: round3(r.inside), sum: r.sum, sumSq: r.sumSq }))
   rows.sort((a, b) => Math.max(b.outside, -b.inside) - Math.max(a.outside, -a.inside))

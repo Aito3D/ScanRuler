@@ -15,7 +15,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { Builder } from '../core/build'
-import { compareBodies } from '../core/compareDetail'
+import { compareBodies, surfaceOfBodies } from '../core/compareDetail'
 import type { Feature, SketchFeature } from '../core/features'
 import { ReKernel } from '../core/kernel'
 import { build, extrudeAll, rectangleSketch } from './reKit'
@@ -157,6 +157,11 @@ describe('the faces a comparison names', () => {
     expect(none.over).toBe(named.over)
     expect(none.patchesFound).toBe(named.patchesFound)
     expect(none.spacing).toBe(named.spacing)
+    // The surface made once and handed in again (the worker's cache) reads the same.
+    const made = surfaceOfBodies([{ id: 2, mesh }])
+    const again = compareBodies(made, positions, null, 0.1, 1, 0, 1, { count: 8, tolerance: 0.02, grain: 25 })
+    expect(compareBodies(made, positions, null, 0.1, 1, 0, 1, { count: 8, tolerance: 0.02, grain: 25 })).toEqual(again)
+    expect(again).toEqual(named)
     builder.dispose()
   })
 

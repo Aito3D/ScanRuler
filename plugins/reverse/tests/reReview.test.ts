@@ -10,6 +10,7 @@ import { boxMesh } from '../../../tests/helpers'
 import { refused, run, startHeadless, stlBytes, type Headless } from '../../../tests/commandKit'
 import { createReverseSession, installReverseSession, type ReverseSession } from '../app/reSession'
 import { reviewHistory } from '../app/rePlan'
+import { scanSwapped } from '../../../src/app/scanEvents'
 import { ReClient } from '../core/reClient'
 import { againstMark, chooseViews, mergePlaces, placeMargin, type PatchSpot, type ReviewMark, trendOf, type VolumeSpot } from '../core/reviewPlaces'
 import { localKernel } from './reLocal'
@@ -172,5 +173,45 @@ describe('reverse.body.review', () => {
     void _f
     expect(agentJson(text).length).toBeLessThan(4000)
     expect((await refused('reverse.body.review', { within: { min: [0, 0, 0], max: [0, 1, 1] } })).code).toBe('invalid_input')
+  })
+
+  it('answers a review of a model left as it was from the last reading, and reads again once anything it stands on changes', async () => {
+    const meshed = vi.spyOn(session.client()!, 'referenceMeshes')
+    const compared = vi.spyOn(session, 'bodiesCompare')
+    const reads = () => [meshed.mock.calls.length, compared.mock.calls.length]
+    try {
+      // The last test's review was at 0.5: this one is read.
+      const before = await run<Review>('reverse.body.review', { tolerance: 0.45, cell: 1 })
+      expect(reads()).toEqual([1, 1])
+      // Nothing changed: the same figures, nothing read, and still a loop of the trend.
+      const again = await run<Review>('reverse.body.review', { tolerance: 0.45, cell: 1, places: 2 })
+      expect(reads()).toEqual([1, 1])
+      expect(again.score).toEqual(before.score)
+      expect(again.volume).toEqual(before.volume)
+      expect(again.places).toEqual(before.places.slice(0, 2))
+      expect(again.trend.loop).toBe(before.trend.loop + 1)
+      // Another T, another cell: read again.
+      await run('reverse.body.review', { tolerance: 0.4, cell: 1 })
+      expect(reads()).toEqual([2, 2])
+      await run('reverse.body.review', { tolerance: 0.4, cell: 2 })
+      expect(reads()).toEqual([3, 2])
+      // The scan swapped for an edit of itself, same name and count: read again.
+      scanSwapped()
+      await run('reverse.body.review', { tolerance: 0.4, cell: 2 })
+      expect(reads()).toEqual([4, 3])
+      // A feature renamed: the names the answer carries are read again.
+      await run('reverse.feature.update', { feature: 'Block', set: { name: 'Slab' } })
+      const renamed = await run<Review>('reverse.body.review', { tolerance: 0.4, cell: 2 })
+      expect(reads()).toEqual([5, 4])
+      expect(renamed.places[0].face?.madeBy).toBe('Slab')
+      // The part changed: a new reading, and the numbers say so.
+      await run('reverse.feature.update', { feature: 'Slab', set: { extent: { kind: 'distance', from: 0, to: 40 } } })
+      const built = await run<Review>('reverse.body.review', { tolerance: 0.4, cell: 2 })
+      expect(reads()).toEqual([6, 5])
+      expect(built.volume.missing.volume).toBeLessThan(renamed.volume.missing.volume)
+    } finally {
+      meshed.mockRestore()
+      compared.mockRestore()
+    }
   })
 })

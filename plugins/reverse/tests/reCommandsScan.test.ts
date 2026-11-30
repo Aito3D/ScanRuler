@@ -199,6 +199,24 @@ describe('the scan read for the model', () => {
     expect(useHistory.getState().past).toHaveLength(3)
   })
 
+  it('reverse.feature.add and update with check: "score" read the feature against the scan in the same answer', async () => {
+    type Scored = Brief & { score: { read?: number; within?: number; withinShare?: number; outside?: number; why?: string } }
+    await run<Brief>('reverse.feature.add', { feature: plateSketch('Plate 40', -20, 40) })
+    const same = await run<Scored>('reverse.feature.add', { feature: extrude('Plate 40', 40), check: 'score' })
+    expect(same.score.read).toBeGreaterThan(5000)
+    expect(same.score.withinShare).toBe(1)
+    // 2 mm narrower: the scan 1 mm outside the extrude's two side faces.
+    const off = await run<Scored>('reverse.feature.update', { feature: 'Plate 40', set: { sketch: { shapes: [{ kind: 'rectangle', id: 1, center: [0, 0], size: [38, 40], fixed: true }] } } })
+    expect(off.score).toBeUndefined()
+    const scored = await run<Scored>('reverse.feature.update', { feature: 'Extrude 1', set: { extent: { kind: 'distance', from: 0, to: 40 } }, check: 'score' })
+    expect(scored.score.outside).toBeCloseTo(1, 2)
+    expect(scored.score.withinShare).toBeLessThan(1)
+    // A sketch makes no face to read: a why, the feature added all the same.
+    const sketch = await run<Scored>('reverse.feature.add', { feature: plateSketch('Plate 10', 0, 10), check: 'score', detail: 'none' })
+    expect(sketch.score.why).toBeTruthy()
+    expect((await refused('reverse.feature.add', { features: [plateSketch('Plate 12', 0, 12)], check: 'score' })).code).toBe('invalid_input')
+  })
+
   it('reverse.body.compare tells the scan past the reach of every body, by side', async () => {
     type FarPatch = { centroid: Vec3; box: { min: Vec3; max: Vec3 }; area: number; count: number; mean: number; extreme: number; side: string; at: Vec3; vertex: number; vertices: number[]; body: { id: number; name: string } | null; face: { index: number; kind: string } | null }
     type Side = { count: number; found: number; patches: FarPatch[] }

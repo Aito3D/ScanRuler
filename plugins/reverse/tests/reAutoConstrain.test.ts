@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest'
-import { COINCIDENCE_MM, constrainCylinder, constrainPlane, fitCylinderFree, relationWords, type ConstrainRef } from '../core/autoConstrain'
+import { COINCIDENCE_MM, coincidenceMm, constrainCylinder, constrainPlane, fitCylinderFree, relationWords, type ConstrainRef } from '../core/autoConstrain'
 import type { Vec3 } from '../../../src/core/types'
 import { cross, dot, normalize } from '../../../src/core/vec'
 import { gaussian } from '../../../tests/helpers'
@@ -92,15 +92,28 @@ describe('Auto Constrain: a plane', () => {
     expect(fit.rms).toBe(fit.rmsFree)
   })
 
-  it('within a millimetre of a parallel reference plane it is that plane', () => {
+  it('within a millimetre of a parallel reference plane it is that plane, on a scan as rough as that', () => {
     const floor: ConstrainRef = { key: 'element:4', kind: 'plane', name: 'Plane 4', origin: [0, 0, 12.4], normal: [0, 0, 1] }
-    const fit = constrainPlane(planePatch([60, 0, 12], [0.003, 0, 1]), [floor], { mode: 'auto' })!
+    // 0.05 mm of scatter: twenty times that reaches the whole millimetre.
+    const fit = constrainPlane(planePatch([60, 0, 12], [0.003, 0, 1], 0.05), [floor], { mode: 'auto' })!
     expect(fit.relations[0]).toMatchObject({ relation: 'on', ref: 'element:4' })
     expect(fit.relations[0].shiftMm).toBeCloseTo(0.4, 1)
     expect(fit.origin[2]).toBeCloseTo(12.4, 6)
     // Further than that it is parallel only.
-    const apart = constrainPlane(planePatch([60, 0, 12 - COINCIDENCE_MM - 0.5], [0.003, 0, 1]), [floor], { mode: 'auto' })!
+    const apart = constrainPlane(planePatch([60, 0, 12 - COINCIDENCE_MM - 0.5], [0.003, 0, 1], 0.05), [floor], { mode: 'auto' })!
     expect(apart.relations[0].relation).toBe('along')
+  })
+
+  it('on a clean fit the reach shrinks with its RMS, to a quarter millimetre at least', () => {
+    expect(coincidenceMm(0.05)).toBe(COINCIDENCE_MM)
+    expect(coincidenceMm(0.02)).toBeCloseTo(0.4, 9)
+    expect(coincidenceMm(0)).toBe(0.25)
+    const floor: ConstrainRef = { key: 'element:4', kind: 'plane', name: 'Plane 4', origin: [0, 0, 12.4], normal: [0, 0, 1] }
+    // 5 µm of scatter: 0.4 mm off is a real step, not a face meant on it.
+    const clean = constrainPlane(planePatch([60, 0, 12], [0.003, 0, 1], 0.005), [floor], { mode: 'auto' })!
+    expect(clean.relations[0].relation).toBe('along')
+    const near = constrainPlane(planePatch([60, 0, 12.2], [0.003, 0, 1], 0.005), [floor], { mode: 'auto' })!
+    expect(near.relations[0]).toMatchObject({ relation: 'on', ref: 'element:4' })
   })
 
   it('of two references as near as each other the first names the relation, and a coincident one among them is still found', () => {

@@ -43,6 +43,38 @@ export function nominalOf(value: number, kind: NominalKind): number | null {
   return tidy === 0 ? 0 : tidy
 }
 
+/** Finer steps a length or radius is tried at, coarsest first, when the
+ *  default step's nominal lies past 2σ: inch fractions to the 64th, quarter
+ *  and tenth millimetres. A part drawn in inches is drawn in fractions
+ *  whatever units the viewer reads it in, so they are tried always. */
+const FINER_STEPS = [25.4 / 8, 25.4 / 16, 25.4 / 32, 25.4 / 64, 0.25, 0.1]
+/** A finer step counts only when it is at least this many σ: a value at
+ *  random then lands within 2σ of one of its multiples one time in four at
+ *  most (4σ of every step), so a hit says something. */
+const STEP_OVER_SIGMA = 16
+
+/**
+ * The nominal a measured value was designed at, knowing how well it was
+ * measured: the default step's (nominalStep) when it lies within 2σ, else
+ * the coarsest finer step's that does — a 6.35 ± 0.01 bore is 1/4", a
+ * 12.25 ± 0.005 length is 12.25. When none does, or σ is unknown, or the
+ * value is an angle, the default step's, which the caller then sees lie
+ * past 2σ. Rounded to 0.1 µm. The command API's millimetres in and out.
+ */
+export function nominalWithin(value: number, kind: NominalKind, sigma: number | null): number {
+  const snap = (step: number) => Math.round(value / step) * step
+  // −0 read as 0; NaN left NaN, as the rounding always gave it.
+  const tidy = (x: number) => Math.round(x * 1e4) / 1e4 + 0
+  const first = snap(nominalStep(value, kind))
+  if (!Number.isFinite(value) || sigma === null || !(sigma > 0) || kind === 'angle' || kind === 'draft' || Math.abs(value - first) <= 2 * sigma) return tidy(first)
+  for (const step of FINER_STEPS) {
+    if (step < STEP_OVER_SIGMA * sigma) continue
+    const n = snap(step)
+    if (Math.abs(value - n) <= 2 * sigma) return tidy(n)
+  }
+  return tidy(first)
+}
+
 /** The chip's text for a nominal value: enough decimals to show a half.
  *  A length's nominal is a millimetre figure, so in inches it reads to the
  *  ten-thousandth that tells 6 mm from 6.5 mm. */
