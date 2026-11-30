@@ -41,10 +41,8 @@ export function buildMeshGraph(parsed: ParsedMesh, onProgress?: (text: string) =
   if (indices.length === 0) {
     throw new Error('The file contains no usable triangles — point clouds are not supported yet.')
   }
+  // In range: checked above for a file's own indices, and a weld makes its own.
   const vertexCount = positions.length / 3
-  for (let i = 0; i < indices.length; i++) {
-    if (indices[i] >= vertexCount) throw new Error('The file references vertices that do not exist.')
-  }
 
   onProgress?.('Building surface topology…')
   const { offsets, list } = buildAdjacency(indices, vertexCount)

@@ -256,6 +256,22 @@ describe('PLY property types', () => {
   })
 })
 
+describe('PLY faces', () => {
+  const FACES = (n: number) => [`element face ${n}`, 'property list uchar int vertex_indices']
+  const VERTS = [0, 0, 0, 1, 0, 0, 0, 1, 0].flatMap((v) => Array.from(new Uint8Array(new Float32Array([v]).buffer)))
+
+  it('passes over a binary face of fewer than three corners, even the last in the file', () => {
+    const body = [...VERTS, 3, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]
+    const mesh = parsePLY(plyOf('binary_little_endian', ['element vertex 3', ...XYZ, ...FACES(2)], body))
+    expect(Array.from(mesh.indices!)).toEqual([0, 1, 2])
+  })
+
+  it('refuses an ASCII face index that is not a vertex number', () => {
+    const buf = plyOf('ascii', ['element vertex 3', ...XYZ, ...FACES(1)], '0 0 0\n1 0 0\n0 1 0\n3 0 x 2\n')
+    expect(() => parsePLY(buf)).toThrow('Invalid PLY face index "x" in face 1.')
+  })
+})
+
 describe('vertex colours', () => {
   const RGB = ['property uchar red', 'property uchar green', 'property uchar blue']
   const FACE = ['element face 1', 'property list uchar int vertex_indices']

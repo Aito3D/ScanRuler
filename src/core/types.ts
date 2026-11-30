@@ -70,6 +70,10 @@ export interface FitSettings {
 export interface AxialWindow {
   start: number
   end: number
+  /** The axis `start` and `end` were drawn against. A fit finds an axis, not
+   *  a direction, so the fresh one is turned to agree with this before the
+   *  window is laid on it — otherwise the two ends could swap. */
+  axis?: Vec3
 }
 
 export type ElementKind = 'point' | 'line' | 'plane' | 'sphere' | 'cylinder' | 'cone' | 'circle' | 'torus'

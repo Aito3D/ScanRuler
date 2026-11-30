@@ -4,11 +4,18 @@
 // outer arch alone, its inner skin alone, or what faces a way.
 import { describe, expect, it } from 'vitest'
 import { projectCut, projectCutNormals, sliceMesh, transformCut } from '../src/core/section/slice'
-import { runsWhere, sideMask, sideRuns, sidedChains, type SideRule } from '../src/core/section/skin'
+import { runsWhere, sideMask, sidedChains, type SidedChains, type SideRule } from '../src/core/section/skin'
 import type { SectionFrame } from '../src/core/section/frame'
 import { rigidFromAxisAngle } from '../src/core/deviation/rigid'
 import type { Vec2 } from '../src/core/flat/types'
 import { ARCH, archPlaceOf, archProfile, densify, prism } from './shellMesh'
+
+/** The runs of every chain on the side a rule asks for, as the section
+ *  command and the reverse engineer's outline read them. */
+function sideRuns(sided: SidedChains, rule: SideRule, minPoints = 4): { chain: number; points: Vec2[] }[] {
+  const mask = sideMask(sided.chains, sided.normals, rule)
+  return sided.chains.flatMap((chain, c) => runsWhere(chain, (i) => mask[c][i], minPoints).map((points) => ({ chain: c, points })))
+}
 
 const { R, r, ribs: RIBS } = ARCH
 

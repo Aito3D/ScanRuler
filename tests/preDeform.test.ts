@@ -100,6 +100,17 @@ describe('refineMesh', () => {
     expect(isClosed(cut.indices)).toBe(true)
   })
 
+  it('takes a pass that lands exactly on the cap, and none past it', () => {
+    const m = box(40, 20, 10)
+    const n = refineMesh(m.positions, m.indices, 0.1, 5000).indices.length / 3
+    expect(refineMesh(m.positions, m.indices, 0.1, n).indices.length / 3).toBe(n)
+    expect(refineMesh(m.positions, m.indices, 0.1, n - 1).indices.length / 3).toBeLessThan(n)
+    // Under the triangles already there, nothing is cut at all.
+    const none = refineMesh(m.positions, m.indices, 0.1, m.indices.length / 3)
+    expect(none.capped).toBe(true)
+    expect(none.indices.length).toBe(m.indices.length)
+  })
+
   it('stays closed and exact on a long thin bar, where each pass cuts three for one', () => {
     const m = box(200, 2, 1)
     const cut = refineMesh(m.positions, m.indices, 1.5)

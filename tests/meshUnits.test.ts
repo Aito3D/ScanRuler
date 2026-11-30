@@ -82,4 +82,9 @@ describe('fileScale', () => {
     // A scan scaled to its true size keeps that factor.
     expect(fileScale('scan.step', 'in', 1.02)).toBe(1.02)
   })
+
+  it('leaves a 3MF or a GLB in the units it names itself', () => {
+    expect(fileScale('part.3mf', 'in')).toBe(1)
+    expect(fileScale('scan.GLB', 'm', 1.02)).toBe(1.02)
+  })
 })

@@ -269,13 +269,6 @@ export function runIndices(count: number, closed: boolean, keep: (i: number) => 
   return runs.filter((r) => r.length >= minPoints)
 }
 
-/** The runs of every chain on the side a rule asks for — what a section
- *  read for one skin is fitted on. */
-export function sideRuns(sided: SidedChains, rule: SideRule, minPoints = 4): { chain: number; points: Vec2[] }[] {
-  const mask = sideMask(sided.chains, sided.normals, rule)
-  return sided.chains.flatMap((chain, c) => runsWhere(chain, (i) => mask[c][i], minPoints).map((points) => ({ chain: c, points })))
-}
-
 /** Rays cast across a cut's segments, nearest crossing first; the
  *  segments boxed in short runs so most are passed over at once. */
 class RayCaster {

@@ -124,11 +124,38 @@ function range(r: Float64Array, n: number): number {
 function edges(r: Float64Array, n: number, set: Set<number>): Set<number> {
   const out = new Set(set)
   const k = Math.min(EDGE_POINTS, n)
-  const sorted = Float64Array.from(r.subarray(0, n)).sort()
-  const low = sorted[k - 1]
-  const high = sorted[n - k]
+  // Only the two cut-off values are wanted, not the order: selected, not sorted.
+  const a = Float64Array.from(r.subarray(0, n))
+  const low = selectNth(a, k - 1)
+  const high = selectNth(a, n - k)
   for (let i = 0; i < n; i++) if (r[i] <= low || r[i] >= high) out.add(i)
   return out
+}
+
+/** The value a sort of `a` would put at `nth` (quickselect, reordering `a`). */
+function selectNth(a: Float64Array, nth: number): number {
+  let lo = 0
+  let hi = a.length - 1
+  while (hi > lo) {
+    const pivot = a[(lo + hi) >> 1]
+    let i = lo
+    let j = hi
+    while (i <= j) {
+      while (a[i] < pivot) i++
+      while (a[j] > pivot) j--
+      if (i <= j) {
+        const t = a[i]
+        a[i] = a[j]
+        a[j] = t
+        i++
+        j--
+      }
+    }
+    if (nth <= j) hi = j
+    else if (nth >= i) lo = i
+    else break
+  }
+  return a[nth]
 }
 
 function model(shape: ZoneShape, p: Float64Array): { dims: number; residuals: Residuals } {

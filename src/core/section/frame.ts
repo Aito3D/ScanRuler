@@ -219,17 +219,6 @@ export function sectionRefAxis(
   return el?.fit && canCutAlong(el.kind) ? cutAxisOf(el.fit) : null
 }
 
-/**
- * The frame a section takes along `fit`, `offset` millimetres along its
- * direction. `seedU` is an in-plane X to keep if one is already in use — it
- * is projected onto the new plane, and only a seed that has gone
- * perpendicular to it falls back to a fresh choice.
- */
-export function sectionFrameFrom(fit: FitData, offset: number, seedU?: Vec3): SectionFrame | null {
-  const axis = cutAxisOf(fit)
-  return axis && sectionFrameAlong(axis, offset, seedU)
-}
-
 /** The frame `offset` millimetres along an axis already in hand. */
 export function sectionFrameAlong(axis: CutAxis, offset: number, seedU?: Vec3): SectionFrame | null {
   const normal = normalize(axis.dir)

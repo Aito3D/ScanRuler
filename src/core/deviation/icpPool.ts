@@ -9,7 +9,7 @@
 // their copies of the reference while the first passes run here, and a pass
 // goes to them only once two are up.
 
-import { helpersFor } from '../thickness/parallel'
+import { helpersFor, MAX_REFERENCE_TRIANGLES } from '../thickness/parallel'
 import { newPairArrays, type IcpPool, type PairArrays, type PairingSession, type PairParams, type ScanSamples } from './icp'
 import type { IcpHelperRequest, IcpHelperResponse } from './icpHelper'
 import type { Rigid } from './rigid'
@@ -17,8 +17,6 @@ import type { NominalSurface } from './surface'
 
 /** Fewer samples than this are paired faster here than a pass can be handed out. */
 const MIN_SAMPLES = 2_000
-/** Each helper builds its own copy of the reference; past this it costs more than it saves. */
-const MAX_REFERENCE_TRIANGLES = 1_500_000
 
 export interface ClosablePool extends IcpPool {
   close(): void
@@ -46,19 +44,21 @@ function startPool(surface: NominalSurface, helpers: number): ClosablePool {
   let ids = 0
   let pass: { id: number; left: number; session: PairingSession; finish: () => void } | null = null
 
+  // A pass in flight is settled incomplete, so whoever awaits it pairs the
+  // samples itself rather than waiting on helpers that are gone.
   const stop = () => {
     dead = true
     for (const s of slots) s.worker.terminate()
     slots.length = 0
+    if (pass) {
+      pass.session.complete = false
+      pass.finish()
+    }
   }
   const fail = (why: unknown) => {
     if (dead) return
     console.warn('The alignment helpers failed; carrying on here.', why)
     stop()
-    if (pass) {
-      pass.session.complete = false
-      pass.finish()
-    }
   }
   const post = (slot: { worker: Worker }, message: IcpHelperRequest) => slot.worker.postMessage(message)
 

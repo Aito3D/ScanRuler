@@ -12,6 +12,7 @@ import {
   acuteAngle,
   add,
   addScaled,
+  closestBetweenLines,
   cross,
   dot,
   footOnLine,
@@ -589,13 +590,7 @@ function nearestApproach(
   const b = need(refAxis(fb), 'line or axis B')
   if (acuteAngle(a.dir, b.dir) < INTERSECT_MIN_ANGLE) return { parallel: true, a, b }
   if (!(maxGap >= 0)) throw new ConstructionError('Enter the largest gap the two lines may pass apart and still be taken to cross.')
-  const w = sub(a.origin, b.origin)
-  const ab = dot(a.dir, b.dir)
-  const d = dot(a.dir, w)
-  const e = dot(b.dir, w)
-  const denom = 1 - ab * ab
-  const onA = addScaled(a.origin, a.dir, (ab * e - d) / denom)
-  const onB = addScaled(b.origin, b.dir, (e - ab * d) / denom)
+  const { a: onA, b: onB } = closestBetweenLines(a.origin, a.dir, b.origin, b.dir)
   if (len(sub(onA, onB)) > maxGap)
     throw new ConstructionError('The lines are skew: at their nearest they pass further apart than Max gap, so they do not cross. Raise Max gap to take the middle of that nearest approach, or check the two references.')
   return { a, b, onA, onB }

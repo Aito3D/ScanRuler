@@ -302,7 +302,8 @@ function orientation(
   // angle by their own directions; mixed pairs are a quarter turn off it —
   // an axis parallel to a plane is perpendicular to the plane's normal.
   const rho = (feature.kind === datum.kind ? folded : 90 - folded) * DEG
-  const hinge = normalize(cross(datum.dir, f)) ?? orthoBasis(datum.dir)[0]
+  const across = normalize(cross(datum.dir, f))
+  const hinge = across ?? orthoBasis(datum.dir)[0]
   const ideal = rotateAbout(datum.dir, hinge, rho)
   // A plane spreads across its zone along the ideal normal; an axis across
   // the planes that contain the ideal line, so at right angles to it within
@@ -325,6 +326,11 @@ function orientation(
   }
   const weakFeature = weakArc(fits[0], 'feature')
   const weakDatum = weakArc(fits[1], 'datum')
+  // A plane facing exactly along the datum but due to be turned from it
+  // could be turned any way round it, and each way reads another width.
+  if (!across && rho > 0 && feature.kind === 'plane') {
+    warnings.push('The feature faces exactly along the datum, so the way it should be turned is undetermined: the zone is read across one direction chosen of many.')
+  }
   if (weakFeature) warnings.push(weakFeature)
   if (weakDatum) warnings.push(weakDatum)
 

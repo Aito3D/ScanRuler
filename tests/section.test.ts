@@ -13,12 +13,12 @@ import {
   type SectionCut,
 } from '../src/core/section/slice'
 import {
+  cutAxisOf,
   describeCut,
   frameKey,
   frameTurnedUp,
   offsetThrough,
   sectionFrameAlong,
-  sectionFrameFrom,
   sectionRefName,
   sketchFrameOn,
   sketchXAxis,
@@ -30,8 +30,15 @@ import {
   type SectionFrame,
 } from '../src/core/section/frame'
 import { rigidFromAxisAngle } from '../src/core/deviation/rigid'
-import type { CylinderFit, PlaneFit, Vec3 } from '../src/core/types'
+import type { CylinderFit, FitData, PlaneFit, Vec3 } from '../src/core/types'
 import { boxMesh, cylinderMesh } from './helpers'
+
+/** The frame a section takes along `fit`, the way the store and the section
+ *  command build it. */
+function sectionFrameFrom(fit: FitData, offset: number, seedU?: Vec3): SectionFrame | null {
+  const axis = cutAxisOf(fit)
+  return axis && sectionFrameAlong(axis, offset, seedU)
+}
 
 const quiet = () => {}
 

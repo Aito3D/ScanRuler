@@ -368,6 +368,23 @@ describe('GLB', () => {
     expect(m.indices!.length).toBe(3)
   })
 
+  it('places a mesh named by several nodes once at each, read from the file once', () => {
+    const { bin, views } = pack(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0))
+    const m = parseGLB(glb({
+      asset: { version: '2.0' },
+      buffers: [{ byteLength: bin.length }],
+      bufferViews: views,
+      accessors: [{ bufferView: 0, componentType: FLOAT, count: 3, type: 'VEC3' }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      nodes: [{ mesh: 0 }, { mesh: 0, translation: [5, 0, 0] }],
+    }, bin))
+    expect(m.indices!.length).toBe(6)
+    expect(m.positions.length).toBe(18)
+    // Two copies 5 apart along glTF's x.
+    const xs = Array.from(m.positions).filter((_, i) => i % 3 === 0)
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(6000, 3)
+  })
+
   it('reads 32-bit indices past 2^24 exactly, through an offset and a stride', () => {
     // Index 2^24 + 1 is no float: read through one it came back 2^24.
     const big = 2 ** 24 + 1

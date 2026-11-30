@@ -85,7 +85,7 @@ export function measureWorkspace({ clientRef, sceneRef }: MeasureDeps) {
     const settings = el?.source.type === 'fitted' ? el.source.settings : useStore.getState().settings
     // A fit confined to the drawn span is confined to it every time it runs,
     // and one told what surface it is after is told again.
-    const window = fitWindow(el?.extend)
+    const window = fitWindow(el?.extend, el?.measured ?? el?.fit)
     const guide = el?.source.type === 'fitted' ? el.source.guide : undefined
     try {
       const result = selection
@@ -127,7 +127,7 @@ export function measureWorkspace({ clientRef, sceneRef }: MeasureDeps) {
     const settings = draftSettings()
     const seeds = picks.flat()
     if (given) useStore.getState().setDraftGuide(given)
-    const window = fitWindow(useStore.getState().draft?.extend)
+    const window = fitWindow(useStore.getState().draft?.extend, useStore.getState().draft?.fit)
     const guide = useStore.getState().draft?.guide
     try {
       const result = await clientRef.current!.fit(kind, seeds, settings, window, guide)
@@ -164,7 +164,7 @@ export function measureWorkspace({ clientRef, sceneRef }: MeasureDeps) {
   const runDraftPaintFit = async (kind: ElementKind, selection: Uint32Array) => {
     const seq = ++draftSeq.current
     const settings = draftSettings()
-    const window = fitWindow(useStore.getState().draft?.extend)
+    const window = fitWindow(useStore.getState().draft?.extend, useStore.getState().draft?.fit)
     useStore.getState().setDraftSelection(selection)
     try {
       const result = await clientRef.current!.fitSelection(kind, selection, settings, window)
@@ -190,7 +190,7 @@ export function measureWorkspace({ clientRef, sceneRef }: MeasureDeps) {
     if (!d.selection && d.picks.length === 0) return
     const seq = ++draftSeq.current
     const settings = d.settings
-    const window = fitWindow(d.extend)
+    const window = fitWindow(d.extend, d.fit)
     try {
       const result = d.selection
         ? await clientRef.current!.fitSelection(d.kind, d.selection, settings, window)

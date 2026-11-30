@@ -7,7 +7,7 @@
 // distance in from the feature's ends rather than creeping inward with every
 // refit, while axis, radius and sigma come from the kept surface alone.
 
-import type { AxialWindow, Cylinder, CylinderFit, FitSettings, FitTold, MeshGraph } from '../types'
+import type { AxialWindow, Cylinder, CylinderFit, FitSettings, FitTold, MeshGraph, Vec3 } from '../types'
 import {
   axisFromNormals,
   cylinderResidual as cylinderResidualAt,
@@ -79,6 +79,7 @@ function fitInsideWindow(
   window: AxialWindow,
   settings: FitSettings,
 ): CylinderResult {
+  full = facing(full, window.axis)
   if (!(window.start < 0) && !(window.end < 0)) return full
   const region = full.region
   const [ax, ay, az] = full.axis
@@ -108,7 +109,13 @@ function fitInsideWindow(
   }
   const result = cylinderResult(g.positions, fin, used, region)
   if (!result) throw new FitError("Couldn't measure the length of the surface inside the span.")
-  return result
+  return facing(result, window.axis)
+}
+
+/** The fit with its axis turned to agree with `axis`, when one is given. */
+function facing(r: CylinderResult, axis: Vec3 | undefined): CylinderResult {
+  if (!axis || r.axis[0] * axis[0] + r.axis[1] * axis[1] + r.axis[2] * axis[2] >= 0) return r
+  return { ...r, axis: [-r.axis[0], -r.axis[1], -r.axis[2]] }
 }
 
 /** A surface the search found and turned down, with what it saw of it. */

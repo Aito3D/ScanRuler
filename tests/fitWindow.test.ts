@@ -111,6 +111,23 @@ describe('a cylinder fitted inside its span', () => {
     expect(out.length).toBe(full.length)
   })
 
+  it('reads the span against the axis it was drawn on, whichever way the fit points', () => {
+    // Drawn on an axis pointing up, then again on one pointing down: the
+    // same end (the top, `end` along +Z) is pulled in both times.
+    for (const up of [true, false]) {
+      const drawn: AxialWindow = { start: 0, end: -8, axis: up ? [0, 0, 1] : [0, 0, -1] }
+      const window = up ? drawn : { start: -8, end: 0, axis: drawn.axis }
+      const out = fitCylinderOnSelection(graph, selection, SETTINGS, window)
+      expect(Math.sign(out.axis[2])).toBe(up ? 1 : -1)
+      expect(Math.abs(out.regionSize - countBelow(LENGTH / 2 - 8))).toBeLessThanOrEqual(64)
+    }
+    // Reaching outward only, the fit stands but still turns to the drawn axis.
+    const flipped: AxialWindow = { start: 3, end: 5, axis: [-full.axis[0], -full.axis[1], -full.axis[2]] }
+    const out = fitCylinderOnSelection(graph, selection, SETTINGS, flipped)
+    expect(out.axis).toEqual(flipped.axis)
+    expect(out.radius).toBe(full.radius)
+  })
+
   it('refuses a span with too little surface left inside it', () => {
     expect(() =>
       fitCylinderOnSelection(graph, selection, SETTINGS, { start: -LENGTH, end: -LENGTH }),

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { buildMeshGraph } from '../src/core/geometry/buildGraph'
 import {
@@ -97,6 +98,23 @@ function onFlatFaces(normals: Float32Array): number[] {
 }
 
 describe('wall thickness', () => {
+  it('indexes the scan without reordering its triangles', () => {
+    // The worker keys cached rims by this buffer and reads triangles by number.
+    const graph = buildMeshGraph({ kind: 'soup', positions: boxMesh(10, 8) })
+    const before = graph.indices.slice()
+    const bvh = buildSolidIndex(graph.positions, graph.indices)
+    expect(graph.indices).toEqual(before)
+    const target = { point: new THREE.Vector3(), distance: 0, faceIndex: -1 }
+    const p = new THREE.Vector3(1.3, -0.7, 5.2)
+    bvh.closestPointToPoint(p, target)
+    const f = target.faceIndex
+    const tri = new THREE.Triangle(
+      ...[0, 1, 2].map((k) => new THREE.Vector3().fromArray(graph.positions, 3 * graph.indices[3 * f + k])) as [THREE.Vector3, THREE.Vector3, THREE.Vector3],
+    )
+    const onTri = tri.closestPointToPoint(p, new THREE.Vector3())
+    expect(onTri.distanceTo(target.point)).toBeLessThan(1e-9)
+  })
+
   it('measures a solid block across its full width', () => {
     const { values, normals } = measure(boxMesh(20, 6))
     const flat = onFlatFaces(normals)

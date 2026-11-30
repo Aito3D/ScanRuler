@@ -52,6 +52,14 @@ describe('binary STL export', () => {
     expect(facets[1].corners[2]).toEqual([0, 4, 0])
   })
 
+  it('never lets a header begin with "solid", whatever it is given', () => {
+    for (const given of ['solid part', '  SOLID part', 'Solid'.padEnd(120, 'x')]) {
+      const h = header(buildBinaryStl(QUAD, QUAD_INDEX, null, given))
+      expect(h.trimStart().toLowerCase().startsWith('solid')).toBe(false)
+      expect(h.length).toBeLessThanOrEqual(HEADER_BYTES)
+    }
+  })
+
   it('takes a flat, unindexed mesh too', () => {
     const flat = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
     const { count, facets } = readStl(buildBinaryStl(flat, null, null, 'flat'))

@@ -26,6 +26,7 @@
 
 import { unzipSync, strFromU8 } from 'fflate'
 import { checkTextSize } from './text'
+import { gatherFloats, gatherIndices } from './textChunks'
 import { ArchiveLimitError, limitedArchiveFilter, THREE_MF_LIMITS, type ArchiveLimits } from './archiveLimits'
 import type { ParsedMesh } from '../types'
 import { baseName, sampleTexture, type ObjCompanions, type TextureImage } from './objTexture'
@@ -397,7 +398,7 @@ const MAX_DEPTH = 32
 /** How much the build may put in place. An object used twice as a component
  *  of one used twice, and so on down, is placed 2^depth times: thirty levels
  *  of a few bytes each would make a billion copies. Far past any real part. */
-const MAX_PLACED = { objects: 1_000_000, vertices: 30_000_000 }
+const MAX_PLACED = { objects: 1_000_000, vertices: 30_000_000, triangles: 60_000_000 }
 
 /** A model is XML whatever the zip makes of it: past the size text can be held
  *  at, about 7.5 million triangles at the 71 bytes a triangle ScanRuler writes. */
@@ -437,8 +438,8 @@ export function parse3MF(buffer: ArrayBuffer, onProgress?: (text: string) => voi
   }
   const slicer = readSlicerParts(files)
 
-  const positions: number[] = []
-  const indices: number[] = []
+  const positions = gatherFloats()
+  const indices = gatherIndices()
   // Per vertex written, its colour (0xRRGGBB) once a corner gives it one.
   const vertexColor: number[] = []
   const textures = new Map<string, TextureImage | null>()
@@ -475,7 +476,7 @@ export function parse3MF(buffer: ArrayBuffer, onProgress?: (text: string) => voi
     const base = positions.length / 3
     const v = mesh.vertices
     for (let i = 0; i < v.length; i += 3) {
-      positions.push(
+      positions.push3(
         (v[i] * m[0] + v[i + 1] * m[3] + v[i + 2] * m[6] + m[9]) * s,
         (v[i] * m[1] + v[i + 1] * m[4] + v[i + 2] * m[7] + m[10]) * s,
         (v[i] * m[2] + v[i + 1] * m[5] + v[i + 2] * m[8] + m[11]) * s,
@@ -488,6 +489,7 @@ export function parse3MF(buffer: ArrayBuffer, onProgress?: (text: string) => voi
     // for every triangle: a slicer project can hold tens of thousands.
     const t = mesh.triangles
     const triCount = t.length / 3
+    if (indices.length / 3 + triCount > MAX_PLACED.triangles) throw new Error('This 3MF places more geometry than ScanRuler can open.')
     const skipped = new Uint8Array(triCount)
     for (const [first, last] of slicer.triangles.get(id) ?? []) skipped.fill(1, first, Math.min(last, triCount - 1) + 1)
     for (let k = 0; k < triCount; k++) {
@@ -495,7 +497,7 @@ export function parse3MF(buffer: ArrayBuffer, onProgress?: (text: string) => voi
       const a = base + t[k * 3]
       const b = base + t[k * 3 + (flip ? 2 : 1)]
       const c = base + t[k * 3 + (flip ? 1 : 2)]
-      indices.push(a, b, c)
+      indices.push3(a, b, c)
       const pid = mesh.pid[k]
       const g = pid === null ? undefined : model.groups.get(pid)
       if (!g) continue
@@ -522,7 +524,7 @@ export function parse3MF(buffer: ArrayBuffer, onProgress?: (text: string) => voi
   for (const item of root.build) place(modelAt(item.path), item.objectid, item.transform, 0)
   if (indices.length === 0) throw new Error('This 3MF holds no triangles of a part — point clouds and support-only files are not supported.')
 
-  const mesh: ParsedMesh = { kind: 'indexed', positions: Float32Array.from(positions), indices: Uint32Array.from(indices) }
+  const mesh: ParsedMesh = { kind: 'indexed', positions: positions.take(), indices: indices.take() }
   // Colour only when it says something: a texture, or more than one colour
   // — a CAD system's single display colour is not the part's.
   const distinct = new Set(vertexColor.filter((c) => c >= 0))

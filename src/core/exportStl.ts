@@ -20,7 +20,10 @@ const TRIANGLE_BYTES = 50
  *  the two forms apart, and a binary file that says it would be parsed as
  *  text. Truncated to fit, non-ASCII dropped — it is a comment, not data. */
 function writeHeader(view: DataView, text: string): void {
-  const ascii = text.replace(/[^\x20-\x7e]/g, '?').slice(0, HEADER_BYTES)
+  let ascii = text.replace(/[^\x20-\x7e]/g, '?')
+  // Readers skip leading blanks and ignore case before they look.
+  if (/^\s*solid/i.test(ascii)) ascii = `STL ${ascii.trimStart()}`
+  ascii = ascii.slice(0, HEADER_BYTES)
   for (let i = 0; i < ascii.length; i++) view.setUint8(i, ascii.charCodeAt(i))
 }
 

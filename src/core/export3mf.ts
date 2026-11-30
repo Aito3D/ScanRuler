@@ -18,6 +18,7 @@
 
 import { zipSync } from 'fflate'
 import { rigidApplyToPoints, type Rigid } from './deviation/rigid'
+import { weldExact } from './geometry/weld'
 
 /** A mesh to write: `positions` xyz per vertex in millimetres, `indices`
  *  three per triangle — or null when the positions run one triangle after
@@ -54,65 +55,6 @@ const escapeXml = (text: string) =>
 /** A coordinate to a hundred-thousandth of a millimetre — far under what a
  *  float32 vertex holds at a part's size — with no trailing zeros. */
 const num = (x: number) => String(Math.round(x * 1e5) / 1e5)
-
-/** A part's mesh with coincident vertices made one: the vertices kept, and
- *  for each triangle that still has three distinct corners the three kept
- *  vertices; `first` names, per kept vertex, the vertex of the part it was
- *  first seen as (where its colour is read). */
-export function weldExact(positions: Float32Array, indices: Uint32Array | Uint16Array | null): { vertices: Float32Array; triangles: Uint32Array; first: Uint32Array } {
-  const count = positions.length / 3
-  const bits = new Uint32Array(positions.buffer, positions.byteOffset, positions.length)
-  // Open addressing on the three coordinates' bits, -0 taken as 0.
-  let size = 1
-  while (size < count * 2) size <<= 1
-  const table = new Int32Array(size).fill(-1)
-  const map = new Uint32Array(count)
-  const first: number[] = []
-  const key = (i: number, k: number) => {
-    const b = bits[i * 3 + k]
-    return b === 0x80000000 ? 0 : b
-  }
-  for (let i = 0; i < count; i++) {
-    const a = key(i, 0)
-    const b = key(i, 1)
-    const c = key(i, 2)
-    let slot = (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791)) & (size - 1)
-    for (;;) {
-      const at = table[slot]
-      if (at < 0) {
-        table[slot] = first.length
-        map[i] = first.length
-        first.push(i)
-        break
-      }
-      const j = first[at]
-      if (key(j, 0) === a && key(j, 1) === b && key(j, 2) === c) {
-        map[i] = at
-        break
-      }
-      slot = (slot + 1) & (size - 1)
-    }
-  }
-  const vertices = new Float32Array(first.length * 3)
-  for (let v = 0; v < first.length; v++) {
-    vertices[v * 3] = positions[first[v] * 3]
-    vertices[v * 3 + 1] = positions[first[v] * 3 + 1]
-    vertices[v * 3 + 2] = positions[first[v] * 3 + 2]
-  }
-  const corners = indices ? indices.length - (indices.length % 3) : count - (count % 3)
-  const triangles = new Uint32Array(corners)
-  let n = 0
-  for (let t = 0; t < corners; t += 3) {
-    const a = map[indices ? indices[t] : t]
-    const b = map[indices ? indices[t + 1] : t + 1]
-    const c = map[indices ? indices[t + 2] : t + 2]
-    if (a === b || b === c || a === c) continue
-    triangles[n++] = a
-    triangles[n++] = b
-    triangles[n++] = c
-  }
-  return { vertices, triangles: triangles.slice(0, n), first: Uint32Array.from(first) }
-}
 
 /** Text written a batch of lines at a time, so a scan of millions of
  *  triangles never becomes one string. */

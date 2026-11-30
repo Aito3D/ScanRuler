@@ -29,7 +29,7 @@
 // large module for a compression scan apps rarely use.
 
 import type { ParsedMesh } from '../types'
-import { weldExact } from '../export3mf'
+import { weldExact } from '../geometry/weld'
 import { checkTextSize } from './text'
 import { sampleTexture, type ObjCompanions, type TextureImage } from './objTexture'
 
@@ -475,6 +475,13 @@ export function parseGLB(buffer: ArrayBuffer, onProgress?: (text: string) => voi
   let vertexTotal = 0
   let placed = 0
   const texel = new Uint8Array(3)
+  // A mesh instanced by many nodes is placed once per node; what it reads
+  // from the file is read once. Read only, never written into.
+  const read = new Map<string, unknown>()
+  const cached = <T>(key: string, get: () => T): T => {
+    if (!read.has(key)) read.set(key, get())
+    return read.get(key) as T
+  }
 
   const placeMesh = (meshIndex: number, m: Mat4) => {
     const mesh = objOf(meshes[indexInto(meshIndex, meshes, 'mesh')])
@@ -490,12 +497,17 @@ export function parseGLB(buffer: ArrayBuffer, onProgress?: (text: string) => voi
         throw new Error('This GLB is Draco-compressed, which ScanRuler does not read. Export it without Draco compression, or as STL, PLY or OBJ.')
       }
       if (attributes.POSITION === undefined) continue
-      const pos = readAccessor(store, json, whole(attributes.POSITION, -1, 'an accessor'), [3], 'vertex positions')
+      const posAt = whole(attributes.POSITION, -1, 'an accessor')
+      const pos = cached(`p${posAt}`, () => readAccessor(store, json, posAt, [3], 'vertex positions'))
       const n = pos.count
       if (vertexTotal + n > MAX_PLACED.vertices) throw new Error('This GLB places more geometry than ScanRuler can open.')
-      const corners = prim.indices === undefined
-        ? Uint32Array.from({ length: n }, (_, k) => k)
-        : readIndices(store, json, whole(prim.indices, -1, 'an accessor'), n)
+      const indexAt = prim.indices === undefined ? -1 : whole(prim.indices, -1, 'an accessor')
+      const corners = cached(`i${indexAt}:${n}`, () => {
+        if (indexAt >= 0) return readIndices(store, json, indexAt, n)
+        const all = new Uint32Array(n)
+        for (let k = 0; k < n; k++) all[k] = k
+        return all
+      })
       const tris = triangleCorners(mode, corners)
       if (!tris || tris.length === 0) continue
 
@@ -539,14 +551,16 @@ export function parseGLB(buffer: ArrayBuffer, onProgress?: (text: string) => voi
       const uvAccessor = attributes[`TEXCOORD_${set}`]
       if (source !== null && uvAccessor !== undefined) {
         img = imageFor(source)
-        if (img) uv = readAccessor(store, json, whole(uvAccessor, -1, 'an accessor'), [2], 'texture coordinates').data
+        const uvAt = whole(uvAccessor, -1, 'an accessor')
+        if (img) uv = cached(`t${uvAt}`, () => readAccessor(store, json, uvAt, [2], 'texture coordinates')).data
         // Fewer coordinates than vertices: the texture cannot be laid on.
         if (uv && uv.length < n * 2) uv = null
       }
     }
     let vertexColour: { data: Float32Array; comps: number } | null = null
     if (attributes.COLOR_0 !== undefined) {
-      vertexColour = readAccessor(store, json, whole(attributes.COLOR_0, -1, 'an accessor'), [3, 4], 'vertex colours')
+      const colourAt = whole(attributes.COLOR_0, -1, 'an accessor')
+      vertexColour = cached(`c${colourAt}`, () => readAccessor(store, json, colourAt, [3, 4], 'vertex colours'))
       if (vertexColour.data.length < n * vertexColour.comps) vertexColour = null
     }
     if (!material && !vertexColour) return colours

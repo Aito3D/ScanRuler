@@ -85,9 +85,9 @@ export function meshCentroid(positions: Float32Array, indices: Uint32Array): Mes
     const a = indices[t * 3] * 3
     const b = indices[t * 3 + 1] * 3
     const c = indices[t * 3 + 2] * 3
-    v1 += tetraVolume(positions, a, b, c, o1)
-    v2 += tetraVolume(positions, a, b, c, o2)
     const v = tetraVolume(positions, a, b, c, o1)
+    v1 += v
+    v2 += tetraVolume(positions, a, b, c, o2)
     // The centroid of a tetrahedron is the mean of its corners; with the
     // origin as the fourth corner that is (a + b + c) / 4 relative to it.
     mx += v * (positions[a] + positions[b] + positions[c] - 3 * o1[0]) / 4

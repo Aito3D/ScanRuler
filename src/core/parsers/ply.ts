@@ -94,6 +94,14 @@ function listLength(n: number): number {
   return n
 }
 
+/** A face corner as text: a vertex number, or the file is refused — read as
+ *  is, a stray word would quietly become vertex 0. */
+function cornerOf(token: string, face: number): number {
+  const v = Number(token)
+  if (token === '' || !Number.isInteger(v) || v < 0 || v > 0xffffffff) throw new Error(`Invalid PLY face index "${token}" in face ${face + 1}.`)
+  return v
+}
+
 function readScalar(dv: DataView, off: number, type: string, little: boolean): number {
   switch (type) {
     case 'char': case 'int8': return dv.getInt8(off)
@@ -278,7 +286,9 @@ function parseBinaryBody(
             const n = listLength(readScalar(dv, off, prop.countType!, little))
             off += TYPE_SIZE[prop.countType!]
             const itemSize = TYPE_SIZE[prop.itemType!]
-            if (prop.name === 'vertex_indices' || prop.name === 'vertex_index') {
+            // A list of fewer than three corners makes no triangle, and its
+            // first two need not even be in the file.
+            if ((prop.name === 'vertex_indices' || prop.name === 'vertex_index') && n >= 3) {
               const first = readScalar(dv, off, prop.itemType!, little)
               let prev = readScalar(dv, off + itemSize, prop.itemType!, little)
               for (let k = 2; k < n; k++) {
@@ -374,10 +384,10 @@ function parseAsciiBody(
           if (prop.list) {
             const n = listLength(parseInt(next(), 10))
             if ((prop.name === 'vertex_indices' || prop.name === 'vertex_index') && n >= 2) {
-              const first = parseInt(next(), 10)
-              let last = parseInt(next(), 10)
+              const first = cornerOf(next(), i)
+              let last = cornerOf(next(), i)
               for (let k = 2; k < n; k++) {
-                const corner = parseInt(next(), 10)
+                const corner = cornerOf(next(), i)
                 indices.push3(first, last, corner)
                 last = corner
               }

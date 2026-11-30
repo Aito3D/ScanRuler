@@ -11,7 +11,7 @@
 // of 150 000 triangles. Every point is measured by the same code either way
 // (computeDeviation).
 
-import { helpersFor } from '../thickness/parallel'
+import { dealSlices, helpersFor, MAX_REFERENCE_TRIANGLES, type Span } from '../thickness/parallel'
 import { computeDeviation, scanNormalsSign, type DeviationOptions } from './deviation'
 import type { DeviationHelperRequest, DeviationHelperResponse } from './deviationHelper'
 import type { Rigid } from './rigid'
@@ -23,11 +23,6 @@ const PROBE_LENGTH = 500
 /** Helpers are started only when what is left would take longer than this: below it
  *  they are slower than just carrying on. Measured on a 150 000 triangle reference. */
 const WORTH_MS = 2_500
-/** Each helper builds its own copy of the reference; past this it costs more than it saves. */
-const MAX_REFERENCE_TRIANGLES = 1_500_000
-const SLICES_PER_HELPER = 16
-
-type Span = { from: number; to: number }
 
 /**
  * The deviation map, as `computeDeviation` reads it. The answer is the array itself
@@ -120,64 +115,24 @@ function onHelpers(
   onProgress?: (fraction: number) => void,
 ): Promise<void> {
   const n = scanPositions.length / 3
-  const sliceSize = Math.max(1000, Math.ceil((n - already) / (helpers * SLICES_PER_HELPER)))
-  const slices: Span[] = []
-  for (const s of rest) for (let from = s.from; from < s.to; from += sliceSize) slices.push({ from, to: Math.min(s.to, from + sliceSize) })
-
-  return new Promise((resolve, reject) => {
-    const workers: Worker[] = []
-    let next = 0
-    let measured = already
-    let settled = false
-    const stop = () => {
-      for (const w of workers) w.terminate()
-      workers.length = 0
-    }
-    const fail = (message: string) => {
-      if (settled) return
-      settled = true
-      stop()
-      reject(new Error(message))
-    }
-    const give = (w: Worker) => {
-      if (next >= slices.length) return
-      const id = next++
-      w.postMessage({ type: 'range', id, from: slices[id].from, to: slices[id].to } satisfies DeviationHelperRequest)
-    }
-    for (let i = 0; i < helpers; i++) {
-      const w = new Worker(new URL('./deviationHelper.ts', import.meta.url), { type: 'module' })
-      workers.push(w)
-      w.onerror = (e) => fail(`A deviation helper failed${e.message ? `: ${e.message}` : '.'}`)
-      w.onmessageerror = () => fail('A deviation helper returned an unreadable answer.')
-      w.onmessage = ({ data }: MessageEvent<DeviationHelperResponse>) => {
-        if (settled) return
-        if (data.type === 'error') return fail(data.message)
-        if (data.type === 'done') {
-          const { from, to } = slices[data.id]
-          values.set(data.values, from)
-          if (directions && data.directions) directions.set(data.directions, from * 3)
-          measured += to - from
-          onProgress?.(measured / n)
-          if (measured >= n) {
-            settled = true
-            stop()
-            resolve()
-            return
-          }
-        }
-        give(w)
-      }
-      w.postMessage({
-        type: 'init',
-        referencePositions: surface.positions,
-        referenceIndex: surface.index,
-        scanPositions,
-        scanNormals,
-        transform,
-        maxNormalDeviation,
-        directions: directions !== undefined,
-        outward,
-      } satisfies DeviationHelperRequest)
-    }
-  })
+  const init: DeviationHelperRequest = {
+    type: 'init',
+    referencePositions: surface.positions,
+    referenceIndex: surface.index,
+    scanPositions,
+    scanNormals,
+    transform,
+    maxNormalDeviation,
+    directions: directions !== undefined,
+    outward,
+  }
+  return dealSlices<DeviationHelperResponse>(
+    () => new Worker(new URL('./deviationHelper.ts', import.meta.url), { type: 'module' }),
+    'deviation', helpers, init, rest,
+    (data, slice) => {
+      values.set(data.values, slice.from)
+      if (directions && data.directions) directions.set(data.directions, slice.from * 3)
+    },
+    onProgress && ((measured) => onProgress((already + measured) / n)),
+  )
 }

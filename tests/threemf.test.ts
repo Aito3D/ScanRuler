@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import { build3mf, weldExact } from '../src/core/export3mf'
+import { build3mf } from '../src/core/export3mf'
+import { weldExact } from '../src/core/geometry/weld'
 import { buildMeshFile } from '../src/core/exportMesh'
 import { parse3MF } from '../src/core/parsers/threemf'
 import { parseSTL } from '../src/core/parsers/stl'

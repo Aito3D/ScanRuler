@@ -24,7 +24,7 @@ self.onmessage = ({ data }: MessageEvent<HelperRequest>) => {
   try {
     if (data.type === 'init') {
       // The tree was built over the scan's own position array, so it is given
-      // the same positions here and takes the reordered index back from the data.
+      // the same positions here and takes the index and its triangle order from the data.
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3))
       state = { bvh: MeshBVH.deserialize(data.bvh, geometry), positions: data.positions, normals: data.normals, options: data.options }

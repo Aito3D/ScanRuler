@@ -15,6 +15,7 @@
 // closed, but for a 2⁻⁶⁴ chance of an unlucky cancellation.
 
 import { makeUnionFind } from './unionFind'
+import { weldIds } from './weld'
 
 export interface ClosedShells {
   /** 1 for each triangle of a closed shell, 0 for the others. */
@@ -97,54 +98,6 @@ function shellsOf(positions: Float32Array, indices: ArrayLike<number> | null) {
     return lo[r] === 0 && hi[r] === 0
   }
   return { triangles, corner, id, closedAt }
-}
-
-/** Each vertex's welded id: the first vertex with its exact bits — −0 read
- *  as 0 — through an open-addressing table, as weldTriangleSoup does. */
-function weldIds(positions: Float32Array): { id: Int32Array; count: number } {
-  const n = Math.floor(positions.length / 3)
-  const bits = new Uint32Array(positions.buffer, positions.byteOffset, n * 3)
-  const bit = (i: number) => (bits[i] === 0x80000000 ? 0 : bits[i])
-  let cap = 16
-  while (cap < n * 2) cap <<= 1
-  const mask = cap - 1
-  const table = new Int32Array(cap).fill(-1)
-  const first = new Int32Array(n)
-  const id = new Int32Array(n)
-  let count = 0
-  for (let v = 0; v < n; v++) {
-    const bx = bit(3 * v)
-    const by = bit(3 * v + 1)
-    const bz = bit(3 * v + 2)
-    let h = hash3(bx, by, bz) & mask
-    for (;;) {
-      const slot = table[h]
-      if (slot === -1) {
-        table[h] = count
-        first[count] = v
-        id[v] = count++
-        break
-      }
-      const w = first[slot]
-      if (bit(3 * w) === bx && bit(3 * w + 1) === by && bit(3 * w + 2) === bz) {
-        id[v] = slot
-        break
-      }
-      h = (h + 1) & mask
-    }
-  }
-  return { id, count }
-}
-
-function hash3(a: number, b: number, c: number): number {
-  let h = Math.imul(a, 0x9e3779b1)
-  h ^= b
-  h = Math.imul(h, 0x85ebca6b)
-  h ^= h >>> 13
-  h ^= c
-  h = Math.imul(h, 0xc2b2ae35)
-  h ^= h >>> 16
-  return h >>> 0
 }
 
 /** An edge's corners, lower first, mixed to 32 bits under `seed`. */

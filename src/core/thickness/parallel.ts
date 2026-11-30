@@ -19,6 +19,11 @@ const MAX_HELPERS = 16
 /** Slices a helper is given in turn: enough that a slow stretch of the part (a
  *  cone through a thick region) does not leave the others idle at the end. */
 const SLICES_PER_HELPER = 16
+/** Helpers measuring against a reference each build their own copy of it;
+ *  past this many triangles that costs more than it saves. */
+export const MAX_REFERENCE_TRIANGLES = 1_500_000
+
+export type Span = { from: number; to: number }
 
 /**
  * How many helpers to use for a scan of this many vertices, each costing about
@@ -41,7 +46,7 @@ export function helpersFor(vertexCount: number, raysPerVertex: number): number {
  * them fails, with all of them stopped; the caller can then measure the
  * ordinary way.
  */
-export function computeThicknessParallel(
+export async function computeThicknessParallel(
   bvh: MeshBVH,
   positions: Float32Array,
   normals: Float32Array,
@@ -51,10 +56,38 @@ export function computeThicknessParallel(
 ): Promise<Float32Array> {
   const count = positions.length / 3
   const out = new Float32Array(count)
-  const sliceSize = Math.max(1000, Math.ceil(count / (helpers * SLICES_PER_HELPER)))
-  const slices: { from: number; to: number }[] = []
-  for (let from = 0; from < count; from += sliceSize) slices.push({ from, to: Math.min(count, from + sliceSize) })
-  const tree = MeshBVH.serialize(bvh)
+  // Copies, not transfers: this worker keeps its own for the serial path and the next measurement.
+  const init: HelperRequest = { type: 'init', bvh: MeshBVH.serialize(bvh), positions, normals, options }
+  await dealSlices<HelperResponse>(
+    () => new Worker(new URL('./thicknessHelper.ts', import.meta.url), { type: 'module' }),
+    'thickness', helpers, init, [{ from: 0, to: count }],
+    (data, slice) => out.set(data.values, slice.from),
+    onProgress && ((done) => onProgress(done / count)),
+  )
+  return out
+}
+
+/**
+ * Measure `spans` on `helpers` workers started by `spawn`: each is sent
+ * `init`, then slices of the spans as it comes free ({ type: 'range', id,
+ * from, to }), answering each with { type: 'done', id }, which `take` stores.
+ * `onProgress` is told how many have been measured. Rejects if any helper
+ * fails, with all of them stopped.
+ */
+export function dealSlices<R extends { type: string }>(
+  spawn: () => Worker,
+  what: string,
+  helpers: number,
+  init: unknown,
+  spans: readonly Span[],
+  take: (data: Extract<R, { type: 'done' }>, slice: Span) => void,
+  onProgress?: (measured: number) => void,
+): Promise<void> {
+  const total = spans.reduce((sum, s) => sum + (s.to - s.from), 0)
+  if (total === 0) return Promise.resolve()
+  const sliceSize = Math.max(1000, Math.ceil(total / (helpers * SLICES_PER_HELPER)))
+  const slices: Span[] = []
+  for (const s of spans) for (let from = s.from; from < s.to; from += sliceSize) slices.push({ from, to: Math.min(s.to, from + sliceSize) })
 
   return new Promise((resolve, reject) => {
     const workers: Worker[] = []
@@ -74,32 +107,32 @@ export function computeThicknessParallel(
     const give = (w: Worker) => {
       if (next >= slices.length) return
       const id = next++
-      w.postMessage({ type: 'range', id, from: slices[id].from, to: slices[id].to } satisfies HelperRequest)
+      w.postMessage({ type: 'range', id, from: slices[id].from, to: slices[id].to })
     }
     for (let i = 0; i < helpers; i++) {
-      const w = new Worker(new URL('./thicknessHelper.ts', import.meta.url), { type: 'module' })
+      const w = spawn()
       workers.push(w)
-      w.onerror = (e) => fail(`A thickness helper failed${e.message ? `: ${e.message}` : '.'}`)
-      w.onmessageerror = () => fail('A thickness helper returned an unreadable answer.')
-      w.onmessage = ({ data }: MessageEvent<HelperResponse>) => {
+      w.onerror = (e) => fail(`A ${what} helper failed${e.message ? `: ${e.message}` : '.'}`)
+      w.onmessageerror = () => fail(`A ${what} helper returned an unreadable answer.`)
+      w.onmessage = ({ data }: MessageEvent<R | { type: 'error'; message: string }>) => {
         if (settled) return
-        if (data.type === 'error') return fail(data.message)
+        if (data.type === 'error') return fail((data as { message: string }).message)
         if (data.type === 'done') {
-          const { from, to } = slices[data.id]
-          out.set(data.values, from)
-          measured += to - from
-          onProgress?.(measured / count)
-          if (measured >= count) {
+          const done = data as Extract<R, { type: 'done' }> & { id: number }
+          const slice = slices[done.id]
+          take(done, slice)
+          measured += slice.to - slice.from
+          onProgress?.(measured)
+          if (measured >= total) {
             settled = true
             stop()
-            resolve(out)
+            resolve()
             return
           }
         }
         give(w)
       }
-      // Copies, not transfers: this worker keeps its own for the serial path and the next measurement.
-      w.postMessage({ type: 'init', bvh: tree, positions, normals, options } satisfies HelperRequest)
+      w.postMessage(init)
     }
   })
 }

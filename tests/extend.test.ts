@@ -10,6 +10,7 @@ import {
   fitsInside,
   isExtendable,
   isExtended,
+  keepAxisSense,
   minSide,
   squareExtension,
   withFitInside,
@@ -19,7 +20,7 @@ import {
 } from '../src/core/elements/extend'
 import { buildStepFile } from '../src/core/exportStep'
 import { useStore } from '../src/state/store'
-import type { CylinderFit, FitOutput, PlaneFit, SphereFit } from '../src/core/types'
+import type { CylinderFit, FitOutput, PlaneFit, SphereFit, Vec3 } from '../src/core/types'
 
 const NO_STATS = { sigma: 0.002, usedPoints: 100, regionSize: 120 }
 
@@ -201,6 +202,15 @@ describe('confining the fit to the span', () => {
     expect(fitWindow(withFitInside(cylExt(2, -3), true))).toEqual({ start: 2, end: -3 })
     expect(fitWindow(withFitInside(planeExt(1, 2, 3, 4), true))).toBeUndefined()
     expect(fitWindow(undefined)).toBeUndefined()
+    expect(fitWindow(withFitInside(cylExt(2, -3), true), cylinder)).toEqual({ start: 2, end: -3, axis: cylinder.axis })
+  })
+
+  it('turns a re-fit cylinder to point the way the one it replaces did', () => {
+    const reversed = { ...cylinder, axis: [-cylinder.axis[0], -cylinder.axis[1], -cylinder.axis[2]] as Vec3 }
+    expect(keepAxisSense(reversed, cylinder).axis).toEqual(cylinder.axis)
+    expect(keepAxisSense(reversed, cylinder).center).toEqual(cylinder.center)
+    expect(keepAxisSense(cylinder, cylinder)).toBe(cylinder)
+    expect(keepAxisSense(reversed, undefined)).toBe(reversed)
   })
 
   it('switches off cleanly, leaving no trace on the extension', () => {

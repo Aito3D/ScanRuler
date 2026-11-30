@@ -206,6 +206,15 @@ describe('perpendicularity', () => {
     expect(toAxis.raw).toBeCloseTo(40 * Math.sin(0.5 * DEG), 9)
   })
 
+  it('warns when a plane facing exactly along the datum leaves the turn undetermined', () => {
+    const r = evaluateTolerance('orient-perpendicularity', [plane([0, 0, 5]), plane([0, 0, 0])])
+    expect(r.warning).toMatch(/undetermined/)
+    // A plane only a little off parallel has a way to turn, and no warning.
+    expect(evaluateTolerance('orient-perpendicularity', [plane([0, 0, 5], 0.5), plane([0, 0, 0])]).warning ?? '').not.toMatch(/undetermined/)
+    // Parallelism of the same pair needs no turn at all.
+    expect(evaluateTolerance('orient-parallelism', [plane([0, 0, 5]), plane([0, 0, 0])]).warning ?? '').not.toMatch(/undetermined/)
+  })
+
   it('reads a plane against a datum axis along the axis', () => {
     const feature = plane([0, 0, 20], 0.4)
     const r = evaluateTolerance('orient-perpendicularity', [feature, cylinder([0, 0, 0], [0, 0, 1])], {

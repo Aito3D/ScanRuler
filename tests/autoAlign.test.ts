@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest'
 import { computeDatumAlignment, fitFromAlignPicks } from '../src/core/alignment'
-import { autoAlign, autoAlignLevel, autoAlignPicks, autoAlignRigid, autoAlignTilts } from '../src/core/autoAlign'
+import { autoAlign, autoAlignLevel, autoAlignPicks, autoAlignTilts, type AutoAlignResult } from '../src/core/autoAlign'
 import { rigidApply, rigidApplyToPoints, rigidFromAxisAngle, type Rigid } from '../src/core/deviation/rigid'
 import { mulberry32 } from '../src/core/fit/ransac'
 import { buildMeshGraph } from '../src/core/geometry/buildGraph'
@@ -10,6 +10,19 @@ import { alignmentPreview, useStore } from '../src/state/store'
 import { cylinderMesh, gaussian, icosphere } from './helpers'
 
 type P3 = [number, number, number]
+
+/** The transform the proposal stands for: its axes onto the global ones, its
+ *  origin onto zero — what the editor's picks must reproduce. */
+function autoAlignRigid(a: Pick<AutoAlignResult, 'axes' | 'origin'>): Rigid {
+  const r = new Float64Array(9)
+  const t = new Float64Array(3)
+  for (let k = 0; k < 3; k++) {
+    const e = a.axes[k]
+    r.set(e, k * 3)
+    t[k] = -(e[0] * a.origin[0] + e[1] * a.origin[1] + e[2] * a.origin[2])
+  }
+  return { r, t }
+}
 
 const lerp = (a: P3, b: P3, t: number): P3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 

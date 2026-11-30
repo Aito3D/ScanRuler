@@ -83,12 +83,18 @@ export function refineMesh(
     // Which edges split is decided before any triangle is cut, from the
     // lengths as they stand: both sides of an edge see the same answer.
     const split = new Set<number>()
-    for (let t = 0; t < tri.length; t += 3) {
+    // Every edge split adds at least one triangle, so once the triangles plus
+    // the edges marked pass the cap the exact count below would too: stop
+    // before the set grows to the size of the mesh.
+    const base = tri.length / 3
+    for (let t = 0; t < tri.length && !capped; t += 3) {
       for (let e = 0; e < 3; e++) {
         const a = tri[t + e], b = tri[t + ((e + 1) % 3)]
         if (dd(a, b) > maxEdge2) split.add(key(a, b))
       }
+      if (base + split.size > cap) capped = true
     }
+    if (capped) break
     if (split.size === 0) break
     const PIECES = [1, 2, 3, 4]
     let count = 0

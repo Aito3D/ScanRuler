@@ -21,7 +21,7 @@
 // or grazing along a rib reports the length of the part as its thickness.
 
 import * as THREE from 'three'
-import { MeshBVH, SAH } from 'three-mesh-bvh'
+import { MeshBVH, SAH, type MeshBVHOptions } from 'three-mesh-bvh'
 import { fieldPercentiles, fieldStats, niceCeil, niceFloor, type FieldStats } from '../field/stats'
 import type { FieldScale } from '../field/colormap'
 
@@ -61,15 +61,16 @@ export interface ThicknessOptions {
  * A BVH over the scan itself, for the ray casts and closest-point queries
  * above.
  *
- * `indices` is reordered in place and taken over by the returned tree — the
- * scan's index buffer has no other reader in the worker, and copying it would
- * cost another 12 MB on a million-triangle part.
+ * Indirect, so `indices` is left in its order: the worker keys cached
+ * topology (open rims) by that buffer and reads triangles by number, and a
+ * tree that sorted it in place would quietly renumber them. The tree sorts its
+ * own list of triangle numbers instead, a third the size of a copy.
  */
 export function buildSolidIndex(positions: Float32Array, indices: Uint32Array): MeshBVH {
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geometry.setIndex(new THREE.BufferAttribute(indices, 1))
-  return new MeshBVH(geometry, { strategy: SAH, maxLeafTris: 8 })
+  return new MeshBVH(geometry, { strategy: SAH, maxLeafTris: 8, indirect: true } as MeshBVHOptions)
 }
 
 /**

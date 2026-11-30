@@ -185,10 +185,10 @@ export function computeDatumAlignment(
     if (sin < 1e-12) {
       if (cos < 0) {
         // Antiparallel: a half-turn about any perpendicular.
-        setRotationAxisAngle(m, orthoBasis(d1)[0], Math.PI)
+        m.r.set(rigidFromAxisAngle(orthoBasis(d1)[0], Math.PI).r)
       }
     } else {
-      setRotationAxisAngle(m, axis, Math.atan2(sin, cos))
+      m.r.set(rigidFromAxisAngle(axis, Math.atan2(sin, cos)).r)
     }
   }
   const rigid = reorthonormalize(m)
@@ -289,19 +289,6 @@ export function translationToOrigin(point: Vec3): Rigid {
   const m = identityRigid()
   m.t.set([-point[0], -point[1], -point[2]])
   return m
-}
-
-function setRotationAxisAngle(m: Rigid, axis: Vec3, angle: number): void {
-  const n = normalize(axis)!
-  const c = Math.cos(angle)
-  const s = Math.sin(angle)
-  const t = 1 - c
-  const [x, y, z] = n
-  m.r.set([
-    t * x * x + c, t * x * y - s * z, t * x * z + s * y,
-    t * x * y + s * z, t * y * y + c, t * y * z - s * x,
-    t * x * z - s * y, t * y * z + s * x, t * z * z + c,
-  ])
 }
 
 /** The transform of the manual move / rotate box: turn the part about the

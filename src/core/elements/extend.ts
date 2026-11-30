@@ -14,7 +14,7 @@
 // each side is clamped so the element can never be given away entirely.
 
 import type { AxialWindow, CylinderFit, FitData, PlaneFit } from '../types'
-import { addScaled } from '../vec'
+import { addScaled, dot, scale } from '../vec'
 
 /** A cylinder grows along its axis: `start` runs against it, `end` with it.
  *  A plane grows along its own in-plane axes, one value per edge.
@@ -79,10 +79,20 @@ export function fitsInside(ext: Extension | undefined): boolean {
 /** The span the fit is confined to, for the worker, or undefined when the
  *  whole measured surface goes in. Only the two numbers travel: the fitter
  *  applies them to the surface it finds, and reads the flag from nothing. */
-export function fitWindow(ext: Extension | undefined): AxialWindow | undefined {
-  return ext?.kind === 'cylinder' && ext.fitInside === true
-    ? { start: ext.start, end: ext.end }
-    : undefined
+export function fitWindow(ext: Extension | undefined, drawnOn?: FitData): AxialWindow | undefined {
+  if (ext?.kind !== 'cylinder' || ext.fitInside !== true) return undefined
+  return drawnOn?.kind === 'cylinder'
+    ? { start: ext.start, end: ext.end, axis: drawnOn.axis }
+    : { start: ext.start, end: ext.end }
+}
+
+/** A re-fit cylinder turned to point the way the one it replaces did. The fit
+ *  finds an axis, not a direction, and an extension's `start` and `end` are
+ *  measured against it: a re-fit that came back reversed would swap them.
+ *  Reversing the axis leaves the surface itself exactly as it was. */
+export function keepAxisSense<T extends FitData>(fit: T, previous: FitData | undefined): T {
+  if (fit.kind !== 'cylinder' || previous?.kind !== 'cylinder' || dot(fit.axis, previous.axis) >= 0) return fit
+  return { ...fit, axis: scale(fit.axis, -1) }
 }
 
 /** The same extension with the fit confined to its span or not. Only a

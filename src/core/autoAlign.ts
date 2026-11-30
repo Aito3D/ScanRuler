@@ -1152,20 +1152,6 @@ export function autoAlignLevel<T extends Pick<AutoAlignResult, 'axes' | 'faces'>
   return { ...a, axes: out }
 }
 
-/** The transform the proposal stands for: its axes onto the global ones, its
- *  origin onto zero. */
-export function autoAlignRigid(a: Pick<AutoAlignResult, 'axes' | 'origin'>): Rigid {
-  const r = new Float64Array(9)
-  const t = new Float64Array(3)
-  for (let k = 0; k < 3; k++) {
-    r[k * 3] = a.axes[k][0]
-    r[k * 3 + 1] = a.axes[k][1]
-    r[k * 3 + 2] = a.axes[k][2]
-    t[k] = -dot(a.axes[k], a.origin)
-  }
-  return { r, t }
-}
-
 /** The proposal as the picks of a 3-2-1 alignment, so it opens in the same
  *  editor a hand-made one does and every choice in it can still be changed:
  *  three points on the plane the part stands on (facing down), two along X,
