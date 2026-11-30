@@ -234,8 +234,12 @@ const COMPONENTS: Record<number, { size: number; max: number; read: (dv: DataVie
 const TYPE_SIZE: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }
 
 /** An accessor's elements as floats, `comps` to an element. An accessor
- *  without a buffer view is all zeros, as the specification has it. */
-function readAccessor(store: Store, json: J, i: number, comps: readonly number[], what: string): { data: Float32Array; comps: number; count: number } {
+ *  without a buffer view is all zeros, as the specification has it. `Out`
+ *  is Uint32Array for indices: a float holds whole numbers only to 2^24. */
+function readAccessor<T extends Float32Array | Uint32Array = Float32Array>(
+  store: Store, json: J, i: number, comps: readonly number[], what: string,
+  Out: new (n: number) => T = Float32Array as unknown as new (n: number) => T,
+): { data: T; comps: number; count: number } {
   const list = listOf(json.accessors)
   const a = objOf(list[indexInto(i, list, 'accessor')])
   const component = COMPONENTS[a.componentType as number]
@@ -244,7 +248,7 @@ function readAccessor(store: Store, json: J, i: number, comps: readonly number[]
   if (a.sparse !== undefined) throw new Error(`This GLB holds its ${what} as a sparse accessor, which ScanRuler does not read.`)
   const count = whole(a.count, -1, 'an accessor count')
   if (count * n > 3 * MAX_PLACED.vertices) throw new Error('This GLB holds more geometry than ScanRuler can open.')
-  const out = new Float32Array(count * n)
+  const out = new Out(count * n)
   if (a.bufferView === undefined || count === 0) return { data: out, comps: n, count }
   const { bytes, stride: viewStride } = store.view(whole(a.bufferView, -1, 'a buffer view'))
   const offset = whole(a.byteOffset, 0, 'an accessor offset')
@@ -273,13 +277,18 @@ function readIndices(store: Store, json: J, i: number, vertexCount: number): Uin
   if (a.type !== 'SCALAR' || ![5121, 5123, 5125].includes(a.componentType as number)) {
     throw new Error('This GLB holds triangle indices in a form ScanRuler does not read.')
   }
-  const { data, count } = readAccessor(store, json, i, [1], 'triangle indices')
-  const out = new Uint32Array(count)
-  for (let k = 0; k < count; k++) {
+  const { data } = readAccessor(store, json, i, [1], 'triangle indices', Uint32Array)
+  for (let k = 0; k < data.length; k++) {
     if (data[k] >= vertexCount) throw new Error('This GLB references vertices that do not exist.')
-    out[k] = data[k]
   }
-  return out
+  return data
+}
+
+/** The indices accessor `i` of a GLB holds, checked against `vertexCount`:
+ *  for tests, which cannot afford the 2^24 vertices a real file would need. */
+export function glbIndices(buffer: ArrayBuffer, i: number, vertexCount: number): Uint32Array {
+  const glb = readGlb(new Uint8Array(buffer))
+  return readIndices(new Store(glb), glb.json, i, vertexCount)
 }
 
 /** A primitive's corners as triangles, three to a triangle: a list as it

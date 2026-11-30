@@ -997,16 +997,17 @@ export function segmentPlanes(g: MeshGraph, opts: SegmentOptions): Segmentation 
       front.push(w)
     }
   }
+  // The list names a neighbour once per triangle on the edge: count the
+  // edge once, stamping w with v (v + 1, so 0 means unseen).
+  const seen = new Int32Array(n)
   for (let v = 0; v < n; v++) {
     const own = owner[v]
     if (own === 0) continue
     const end = adjOffsets[v + 1]
-    outer: for (let e = adjOffsets[v]; e < end; e++) {
+    for (let e = adjOffsets[v]; e < end; e++) {
       const w = adjList[e]
-      if (!(w > v && owner[w] !== 0 && owner[w] !== own)) continue
-      // The list names a neighbour once per triangle on the edge: count the
-      // edge once.
-      for (let f = adjOffsets[v]; f < e; f++) if (adjList[f] === w) continue outer
+      if (!(w > v && owner[w] !== 0 && owner[w] !== own) || seen[w] === v + 1) continue
+      seen[w] = v + 1
       meet(own, owner[w])
     }
   }

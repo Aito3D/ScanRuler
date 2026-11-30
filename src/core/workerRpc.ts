@@ -127,8 +127,17 @@ export class WorkerRpc {
           // The late answer, or the worker's failure, frees the queue and is
           // otherwise dropped; a worker silent for another limit frees it too,
           // so the requests behind it still time out.
-          this.pending.set(id, { resolve: freed, reject: freed })
-          setTimeout(freed, limitMs)
+          const placeholder = { resolve: freed, reject: freed }
+          this.pending.set(id, placeholder)
+          setTimeout(() => {
+            // Still silent: forget the request, or it stays pending and on
+            // the activity readout for good.
+            if (this.pending.get(id) === placeholder) {
+              this.pending.delete(id)
+              if (this.activeRequests.delete(id)) activity(this.taskId(id), null)
+            }
+            freed()
+          }, limitMs)
           const what = (message as { type?: unknown }).type
           letGo(new Error(`${this.name} did not answer${typeof what === 'string' ? ` the "${what}" request` : ''} in ${limitMs / 1000} s; it was let go.`))
         }, limitMs)

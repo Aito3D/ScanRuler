@@ -130,6 +130,13 @@ describe('lengthInputText', () => {
     expect(lengthInputText(fromDisplay(0.1234, 'in'), 'in')).toBe('0.1234')
     expect(lengthInputText(0.3, 'mm')).toBe('0.3')
   })
+
+  it('shows millimetres without float noise either', () => {
+    expect(0.1 * 38.1).toBe(3.8100000000000005)
+    expect(lengthInputText(0.1 * 38.1, 'mm')).toBe('3.81')
+    expect(lengthInputText(1.1 + 2.2, 'mm')).toBe('3.3')
+    expect(lengthInputText(12, 'mm')).toBe('12')
+  })
 })
 
 describe('presetsMm', () => {

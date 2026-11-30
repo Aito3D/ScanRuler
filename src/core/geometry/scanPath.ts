@@ -290,9 +290,10 @@ export class ScanPaths {
     return out
   }
 
-  /** The nearest point of the scan to `p`, or null on an empty scan. */
+  /** The nearest point of the scan to `p`, or null on an empty scan or a
+   *  point that is not finite (whose search would never end). */
   closest(p: Vec3): ScanPoint | null {
-    if (this.triangleCount === 0) return null
+    if (this.triangleCount === 0 || !p.every(Number.isFinite)) return null
     const span = Math.max(this.dims[0], this.dims[1], this.dims[2]) * this.cell
     const near: Vec3 = [0, 0, 0]
     for (let r = this.cell; ; r *= 2) {

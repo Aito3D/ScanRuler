@@ -20,7 +20,7 @@ import { FitError } from './errors'
 import { solveLinear } from './linalg'
 import { axialExtents } from './extents'
 import { axisAgrees, axisOff, guidedEstimate, guidedSeeds, guideRefusal, hasGuide, judgeRound, keepWhere, radialOff, type FitGuide, type GuideSeen } from './guide'
-import { growCylinderRegion, seededFit } from './regionGrow'
+import { FIT_SUBSAMPLE, growCylinderRegion, seededFit } from './regionGrow'
 import { MIN_SELECTED, requireSelection } from './selection'
 
 type CylinderResult = CylinderFit & { region: Uint32Array; told?: FitTold }
@@ -199,6 +199,14 @@ export function fitCylinderFromSeed(
     for (const cut of part.cuts) {
       const near = part.nearAt(cut)
       if (near.length < MIN_SELECTED) break
+      // On a big region the walk is judged on a sample, and only a cut it
+      // passes on all of its points: dozens of cuts on a million points
+      // each would take seconds.
+      if (near.length > FIT_SUBSAMPLE) {
+        const s = near.length / FIT_SUBSAMPLE
+        const js = judge(Uint32Array.from({ length: FIT_SUBSAMPLE }, (_, i) => near[Math.floor(i * s)]), model)
+        if (!js || !('result' in js)) continue
+      }
       const j = judge(near, model)
       if (!j || !('result' in j)) continue
       if (guideSays(j.result, j.fin.cylinder, near)) return null

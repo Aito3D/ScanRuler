@@ -90,6 +90,14 @@ describe('worker lifecycle', () => {
       // it, then the second's own 100.
       await vi.advanceTimersByTimeAsync(300)
       await Promise.all([first, second])
+      // The first is forgotten once the queue gives up on it; the second is
+      // still in its grace limit and on the readout.
+      const pending = (rpc as unknown as { pending: Map<number, unknown> }).pending
+      expect([...pending.keys()]).toEqual([2])
+      expect(Object.keys(useTaskActivity.getState().tasks)).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(pending.size).toBe(0)
+      expect(useTaskActivity.getState().tasks).toEqual({})
       rpc.dispose()
     } finally {
       vi.useRealTimers()

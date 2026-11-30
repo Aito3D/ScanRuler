@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import { MeshoptDecoder } from 'meshoptimizer/decoder'
 import { MeshoptEncoder } from 'meshoptimizer/encoder'
-import { glbColourImages, glbImageKey, glbNeedsMeshopt, parseGLB } from '../src/core/parsers/glb'
+import { glbColourImages, glbImageKey, glbIndices, glbNeedsMeshopt, parseGLB } from '../src/core/parsers/glb'
 import { buildMeshGraph } from '../src/core/geometry/buildGraph'
 import { isModelFile, saysOwnUnits } from '../src/core/formats'
 import type { TextureImage } from '../src/core/parsers/objTexture'
@@ -366,5 +366,20 @@ describe('GLB', () => {
       nodes: [{ mesh: 0 }],
     }))
     expect(m.indices!.length).toBe(3)
+  })
+
+  it('reads 32-bit indices past 2^24 exactly, through an offset and a stride', () => {
+    // Index 2^24 + 1 is no float: read through one it came back 2^24.
+    const big = 2 ** 24 + 1
+    const words = Uint32Array.of(0xdeadbeef, big, 7, 2 ** 25 + 3, 9, 30_000_000 - 1, 11)
+    const { bin, views } = pack(words)
+    const file = glb({
+      asset: { version: '2.0' },
+      buffers: [{ byteLength: bin.length }],
+      bufferViews: [{ ...views[0], byteStride: 8 }],
+      accessors: [{ bufferView: 0, byteOffset: 4, componentType: 5125, count: 3, type: 'SCALAR' }],
+    }, bin)
+    expect(Array.from(glbIndices(file, 0, 2 ** 26))).toEqual([big, 2 ** 25 + 3, 30_000_000 - 1])
+    expect(() => glbIndices(file, 0, big)).toThrow(/do not exist/)
   })
 })

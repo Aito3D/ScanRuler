@@ -106,7 +106,6 @@ export function lengthStep(mmStep: number, units: DisplayUnits): number {
  *  anything shown that it reads back as typed, with no float noise
  *  ("0.49999999999999994"), and no trailing zeros. */
 export function lengthInputText(mm: number, units: DisplayUnits): string {
-  if (units === 'mm') return String(mm)
   return String(Number(toDisplay(mm, units).toFixed(6)))
 }
 

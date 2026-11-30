@@ -19,7 +19,7 @@ import { inBox, type FitGuide } from './guide'
 
 /** Vertices whose fit uses a strided subsample beyond this size; the region
  *  itself is still complete, only the per-round solve is capped. */
-const FIT_SUBSAMPLE = 60_000
+export const FIT_SUBSAMPLE = 60_000
 
 const COS_SPHERE_MAX = Math.cos((38 * Math.PI) / 180)
 const COS_CYLINDER_MAX = Math.cos((32 * Math.PI) / 180)

@@ -91,19 +91,27 @@ export class EdgeIndex {
     const c1y = Math.floor((y + maxDist) / CELL)
     let best = -1
     let bestSq = maxDist * maxDist
+    const look = (cell: readonly number[]) => {
+      for (const i of cell) {
+        const dx = this.points[i * 2] - x
+        const dy = this.points[i * 2 + 1] - y
+        const d = dx * dx + dy * dy
+        if (d <= bestSq) {
+          bestSq = d
+          best = i
+        }
+      }
+    }
+    // A reach wider than the cells there are (a missed click searching
+    // outward) visits the cells held, not every empty one it spans.
+    if ((c1x - c0x + 1) * (c1y - c0y + 1) > this.cells.size) {
+      for (const cell of this.cells.values()) look(cell)
+      return best
+    }
     for (let cy = c0y; cy <= c1y; cy++) {
       for (let cx = c0x; cx <= c1x; cx++) {
         const cell = this.cells.get(cy * 65536 + cx)
-        if (!cell) continue
-        for (const i of cell) {
-          const dx = this.points[i * 2] - x
-          const dy = this.points[i * 2 + 1] - y
-          const d = dx * dx + dy * dy
-          if (d <= bestSq) {
-            bestSq = d
-            best = i
-          }
-        }
+        if (cell) look(cell)
       }
     }
     return best

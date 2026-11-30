@@ -262,6 +262,9 @@ describe('scanPath', () => {
     expect(near.distance).toBeCloseTo(5, 1)
     const path = tracePath(scan, [r + 0.5, 0, 10], [0, r + 0.5, 10])
     expect(Math.hypot(path.points[0], path.points[1])).toBeCloseTo(r, 1)
+    // A point that is not finite has no nearest point (and once never returned).
+    expect(scan.closest([NaN, 0, 10])).toBeNull()
+    expect(scan.closest([0, Infinity, 10])).toBeNull()
   })
 
   it('finds the triangles a plane crosses from the cells near it, as every triangle of the box gives them', () => {

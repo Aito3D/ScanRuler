@@ -666,6 +666,20 @@ class SegmentField {
     return odd
   }
 
+  /** Where the line v = const crosses the loops: the u of each crossing,
+   *  pushed onto `out` unsorted. Only that row's segments are looked at. */
+  crossings(v: number, out: number[]): void {
+    if (v < this.box.v0 || v > this.box.v1) return
+    const r = this.row(v)
+    for (let i = this.rowStart[r]; i < this.rowStart[r + 1]; i++) {
+      const s = this.rowItems[i]
+      const ay = this.seg[s * 4 + 1], by = this.seg[s * 4 + 3]
+      if (ay > v === by > v) continue
+      const ax = this.seg[s * 4], bx = this.seg[s * 4 + 2]
+      out.push(ax + ((v - ay) * (bx - ax)) / (by - ay))
+    }
+  }
+
   /** Whether any of the silhouette lies within r of the point. */
   within(u: number, v: number, r: number): boolean {
     const c0 = this.col(u - r), c1 = this.col(u + r)
@@ -732,18 +746,13 @@ function offsetLoops(ref: SegmentField, exact: readonly ExactLoop[], d: number, 
     rows: Math.ceil((bv1 - bv0 + 2 * pad) / cell) + 1,
   }
   const mask = new Uint8Array(g.cols * g.rows)
-  // Inside the silhouette, row by row: even-odd over the exact loops.
+  // Inside the silhouette, row by row: even-odd over the loops, as
+  // ref.inside reads them (the refinement below bisects with that).
   const xs: number[] = []
   for (let r = 0; r < g.rows; r++) {
     const y = g.v0 + (r + 0.5) * cell
     xs.length = 0
-    for (const l of exact) {
-      const n = l.points.length
-      for (let i = 0, j = n - 1; i < n; j = i++) {
-        const a = l.points[j], b = l.points[i]
-        if (a[1] > y !== b[1] > y) xs.push(a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]))
-      }
-    }
+    ref.crossings(y, xs)
     xs.sort((p, q) => p - q)
     for (let k = 0; k + 1 < xs.length; k += 2) {
       const c0 = Math.max(0, Math.ceil((xs[k] - g.u0) / cell - 0.5))

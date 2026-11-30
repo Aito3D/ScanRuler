@@ -24,6 +24,13 @@ describe('EdgeIndex', () => {
     expect(index.nearest(52.4, 80, 10)).toBeNull()
   })
 
+  it('finds the nearest point far away without visiting every empty cell of a huge reach', () => {
+    // 1e9 px spans ~10^15 cells: walked one by one this never returned.
+    expect(index.nearestOnChain(5000, 120, 1e9)).toEqual({ at: [300, 120], chain: 1, distance: 4700 })
+    expect(index.nearest(-1e6, 50, 1e9)).toEqual([10, 50])
+    expect(index.nearest(-1e6, 50, 1e6 - 1)).toBeNull()
+  })
+
   it('hands over the whole chain a click lands on', () => {
     const chain = index.chainNear(300.4, 120, 5)!
     expect(chain).toHaveLength(40)
