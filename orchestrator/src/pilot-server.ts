@@ -272,6 +272,27 @@ export async function startPilotServer({
     /^application\/json\b/.test(req.headers['content-type'] ?? '') && (req.headers.origin === undefined || req.headers.origin === `http://${req.headers.host}`)
 
   // A scan's brief rides in its upload's query (set in the same tick as the job, so the queue cannot start it first): room for 4000 characters, encoded.
+  /** An ended job run again from its scan, with what the person changed first: profile, agent, billing, brief.
+   *  All checked before anything is written, then written in one go, so the queue cannot start the run
+   *  between a setting and the next. A field left out keeps what the job had; model or auth null is the default. */
+  const restart = (jobId: string, b: { profile?: unknown; model?: unknown; auth?: unknown; brief?: unknown }) => {
+    const dir = jobDir(jobId)
+    if (!dir || !existsSync(dir)) throw new Error(`no job ${jobId}`)
+    const status = jobState(eventsOf(dir)).status
+    if (status !== 'done' && status !== 'needs_review' && status !== 'failed') throw new Error(`${jobId} is ${status}: only an ended job is started again`)
+    if (b.profile !== undefined && !profiles.some((p) => p.name === b.profile)) throw new Error(`no profile ${String(b.profile)}`)
+    const agentSet = b.model !== undefined || b.auth !== undefined
+    const model = (b.model ?? null) as string | null
+    const auth = (b.auth ?? null) as 'subscription' | 'api_key' | null
+    const agentError = agentSet ? checkAgent(model, auth) : null
+    if (agentError) throw new Error(agentError)
+    if (b.brief !== undefined && (typeof b.brief !== 'string' || b.brief.length > NOTE_TEXT_MAX)) throw new Error(`brief: up to ${NOTE_TEXT_MAX} characters`)
+    if (b.profile !== undefined) queue!.setProfile(jobId, b.profile as string)
+    if (agentSet) queue!.setAgent(jobId, model, auth)
+    if (b.brief !== undefined) queue!.setBrief(jobId, (b.brief as string).trim())
+    queue!.requeue(jobId, 'fresh', 'started again from the scan by the person')
+  }
+
   const http = createServer({ maxHeaderSize: 64 * 1024 }, async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const parts = url.pathname.split('/').filter(Boolean)
@@ -313,7 +334,7 @@ export async function startPilotServer({
         if (!writeOk(req)) return send(res, 403, '{"error":"send JSON from the pilot window"}')
         if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
         try {
-          const body = JSON.parse(await readBody(req)) as { action?: string; jobId?: unknown; to?: unknown }
+          const body = JSON.parse(await readBody(req)) as { action?: string; jobId?: unknown; to?: unknown; profile?: unknown; model?: unknown; auth?: unknown; brief?: unknown }
           const jobId = typeof body.jobId === 'string' && JOB_ID.test(body.jobId) ? body.jobId : null
           if (body.action === 'resume') {
             queue.resume()
@@ -323,12 +344,13 @@ export async function startPilotServer({
           if (body.action === 'move' && Number.isInteger(body.to)) queue.move(jobId, body.to as number)
           else if (body.action === 'cancel') queue.cancel(jobId)
           else if (body.action === 'requeue') queue.requeue(jobId, 'fresh')
+          else if (body.action === 'restart') restart(jobId, body)
           else if (body.action === 'hold') queue.hold(jobId)
           else if (body.action === 'release') queue.release(jobId)
           // A result found wrong while its notes are still open: a correction pass carries on with them.
           else if (body.action === 'rework') queue.requeue(jobId, 'correction', 'open notes on the result')
           else if (body.action === 'delete') queue.remove(jobId)
-          else throw new Error('action: move (with to), cancel, requeue, rework, hold, release, delete or resume')
+          else throw new Error('action: move (with to), cancel, requeue, restart, rework, hold, release, delete or resume')
         } catch (e) {
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
