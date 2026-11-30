@@ -50,6 +50,10 @@ export interface ModelPrice {
   cacheWrite: number
 }
 
+/** What a usage costs at a price per million tokens (as pilot/src/server.ts costOf, which the orchestrator cannot import). */
+export const costOf = (u: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }, p: ModelPrice) =>
+  ((u.input_tokens ?? 0) * p.input + (u.output_tokens ?? 0) * p.output + (u.cache_read_input_tokens ?? 0) * p.cacheRead + (u.cache_creation_input_tokens ?? 0) * p.cacheWrite) / 1e6
+
 export interface Pricing {
   currency: string
   models: Record<string, ModelPrice>

@@ -10,8 +10,8 @@ import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
-import { CONTEXT_RENEW_TOKENS, contextTokens, CREDIT_EXHAUSTED, forgetSession, runAgent, runPlanner, weightedTokens, type AuthMode } from './agent.ts'
-import { loadConfig, profileOf, type Config } from './config.ts'
+import { CONTEXT_RENEW_TOKENS, contextTokens, CREDIT_EXHAUSTED, forgetSession, runAgent, runPlanner, weightedTokens, type AgentResult, type AuthMode } from './agent.ts'
+import { costOf, loadConfig, profileOf, type Config, type Pricing } from './config.ts'
 import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
@@ -58,6 +58,9 @@ import {
 export interface RunOptions {
   agent: 'claude' | 'mock'
   auth: AuthMode
+  /** Places on the scan the person asked to differ, carried from the job a bench fixture was made from: excused as
+   *  an applied note there would be (the fixture's brief keeps the notes' words but loses where they were). */
+  excuses?: CarriedExcuse[]
   /** What a job left on the default billing takes now (the window's choice); `auth` when absent. */
   defaultAuth?: () => AuthMode
   /** Billing that wins over the job's own choice now (the queue's credit fallback); null: none. */
@@ -116,11 +119,28 @@ export function createJob(scanPath: string, root: string, source?: string, profi
 }
 
 /** Creates the job and runs it. */
+/** A place on the scan the person asked to differ from it, carried from the job a bench fixture was made from. */
+export interface CarriedExcuse { point: [number, number, number]; radius: number; why: string }
+
 export async function runJob(scanPath: string, o: RunOptions & { profile?: string; brief?: string }): Promise<RunResult> {
   const root = o.root ?? REPO
   const jobId = createJob(scanPath, root, undefined, o.profile, true)
   if (o.brief?.trim()) new Journal(join(root, 'jobs', jobId, 'journal.jsonl')).append('job.brief_set', { text: o.brief })
   return execute(jobId, o, 'fresh')
+}
+
+/** A process's usage total for the journal: the CLI's own, or, from a process ended before it reported one (renewed,
+ *  switched, stopped), its streamed turns summed at the configured price (no price: no cost, never a guess). */
+export function sessionTotal(
+  agent: { usage: AgentResult['usage']; model?: string; turns: number; costUsd?: number },
+  own: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number; turns: number; model?: string },
+  pricing: Pricing,
+) {
+  const { turns, model: ownModel, ...usage } = own
+  if (agent.costUsd !== undefined || turns === 0) return { usage: agent.usage, model: agent.model, turn: agent.turns, total: true as const, costUsd: agent.costUsd }
+  const model = agent.model ?? ownModel
+  const price = model ? pricing.models[model] : undefined
+  return { usage, model, turn: turns, total: true as const, costUsd: price ? costOf(usage, price) : undefined }
 }
 
 /** Runs a queued job, in the mode it was queued for (from the scan, or a correction pass). */
@@ -304,7 +324,10 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     // Only what the agent says it applied: a note pending, read or declined excuses nothing yet.
     const asked = live.notes.filter((n) => n.status === 'applied')
     return {
-      regions: asked.flatMap((n) => (n.anchor.kind === 'region' ? [n.anchor, ...(n.anchor.also ?? [])].map((p) => ({ point: toPart(p.point), radius: p.radius, why: `note: ${n.text}` })) : [])),
+      regions: [
+        ...asked.flatMap((n) => (n.anchor.kind === 'region' ? [n.anchor, ...(n.anchor.also ?? [])].map((p) => ({ point: toPart(p.point), radius: p.radius, why: `note: ${n.text}` })) : [])),
+        ...(o.excuses ?? []).map((x) => ({ point: toPart(x.point), radius: x.radius, why: `note: ${x.why}` })),
+      ],
       features: asked.flatMap((n) => (n.anchor.kind === 'feature' ? [{ feature: n.anchor.feature, why: `note: ${n.text}` }] : [])),
       deliberate,
     }
@@ -497,6 +520,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           /** This conversation's context has grown by more than CONTEXT_RENEW_TOKENS since its first turn. */
           let long = false
           let firstContext: number | null = null
+          /** This process's turns summed: a process ended early (renewed, switched, stopped) reports no total of its own. */
+          const own = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, turns: 0, model: undefined as string | undefined }
           const renewTask = next === 'renew' ? continuedTask(sessionTask, await soFar()) : null
           const agent = await runAgent({
             kind: o.agent,
@@ -527,6 +552,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
                 seen.add(event.message.id)
                 used.turns++
                 used.tokens += weightedTokens(event.message.usage)
+                for (const k of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) own[k] += event.message.usage[k] ?? 0
+                own.turns++
+                own.model ??= event.message.model
                 const context = contextTokens(event.message.usage)
                 firstContext ??= context
                 if (context - firstContext > CONTEXT_RENEW_TOKENS) long = true
@@ -535,7 +563,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
             },
           })
           // Each process's total, billed to what it ran on.
-          journal.append('usage.recorded', { usage: agent.usage, model: agent.model, turn: agent.turns, total: true, costUsd: agent.costUsd })
+          // Without the CLI's total, the turns it streamed, at the configured price: else the job's cost and the API
+          // credit left read low (a bench job showed $0.87 for ~$4.80 spent).
+          journal.append('usage.recorded', sessionTotal(agent, own, cfg.pricing))
           // Snapshots queued after the agent's last answer are done before anything else uses the app.
           await proxy!.settle()
           if (swap.signal.aborted && !stop.signal.aborted && !agent.timedOut) {
