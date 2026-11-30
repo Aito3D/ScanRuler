@@ -1,0 +1,82 @@
+{
+  "Mesh_Project_20260930110714": {
+    "profile": "fonderie",
+    "brief": "it's a car vent, with a broken corner that will have to be repair, it's plastic part.\n\nWhat the person asked for on an earlier model of this part:\n- Broken corner\n- missing clips, it should be te same than other side\n- it should be smooth and sontinue\n- It should be smooth and continue\n- Ok rajoute des petits filets partout pour rendre la piece plus propre et design et elle sera terminée\n- missing clips\n- one clips is missing,\n- ne doit pas avoir de vide sous les deux clips\n- ok continue\n- ne doit pas avoir de vide sous les deux clips",
+    "reference": {
+      "withinPct": 95,
+      "p99": 0.5077796578407288,
+      "volumeErrorPct": 0.4585606651078198,
+      "features": 31,
+      "costUsd": 16.053019199999998,
+      "turns": 132
+    }
+  },
+  "Mesh_Project_20261128213703": {
+    "profile": "fonderie",
+    "brief": "This is a cover for a pump with an entry and exit, it normally have 4 hole at each corner for bolt. you can remove the ribs on the flange use to plastic injection\n\nWhat the person asked for on an earlier model of this part:\n- imperfection to remove\n- bad surface quality, should be like the other side\n- add small fillets everywhere to break sharp edge and it will be good",
+    "reference": {
+      "withinPct": 88.3,
+      "p99": 1.194577932357788,
+      "volumeErrorPct": 0.3373311597578016,
+      "features": 49,
+      "costUsd": 6.02,
+      "turns": 88
+    }
+  },
+  "Support_camera": {
+    "profile": "fonderie",
+    "brief": "What the person asked for on an earlier model of this part:\n- This face should be flat\n- ok remove this, make flat\n- Ok make a 6mm hole",
+    "reference": {
+      "withinPct": 89.6,
+      "p99": 0.6918092966079712,
+      "volumeErrorPct": 0.48881796690307333,
+      "features": 23,
+      "costUsd": 7.611637399999999,
+      "turns": 94
+    }
+  },
+  "poignee_goyot_p1": {
+    "brief": "here a handle for boat window, in plastic injection.\n\nWhat the person asked for on an earlier model of this part:\n- make the bottom flat to be put against a 3d printer bed\n- add ribs to reinforce this part\n- les rainures ne sont pas faites correctement et ne sont pas identique a l'original\n- fillet missing\n- fillet missing\n- One missing rainure",
+    "reference": {
+      "withinPct": 89.5,
+      "p99": 0.8206992149353027,
+      "volumeErrorPct": 0.2440497335701597,
+      "features": 57,
+      "costUsd": 22.663375600000002,
+      "turns": 129
+    }
+  },
+  "support_arctic": {
+    "profile": "libre",
+    "reference": {
+      "withinPct": 83,
+      "p99": 1.0230951309204102,
+      "volumeErrorPct": 0.75,
+      "features": 33,
+      "turns": 80
+    }
+  },
+  "embout_chaise": {
+    "profile": "fonderie",
+    "brief": "What the person asked for on an earlier model of this part:\n- Met un fillet de 1mm\n- augmente l'epaisseur de 1mm vers l'interrieur\n- small fillet here\n- for the last small fillet, I wanted a 0.2mm fillet\n- add 2mm fillet",
+    "reference": {
+      "withinPct": 65.3,
+      "p99": 1.8922388553619385,
+      "volumeErrorPct": 0.6032909345949964,
+      "features": 20,
+      "turns": 61
+    }
+  },
+  "Mesh_Project_20260921111303": {
+    "profile": "fonderie",
+    "brief": "cover for electric box, in plastic\n\nWhat the person asked for on an earlier model of this part:\n- Do not reproduce these holes\n- Make this face flat, to be put against the bed for 3d print it\n- remove this, make flat",
+    "reference": {
+      "withinPct": 96.6,
+      "p99": 0.7967764735221863,
+      "volumeErrorPct": 1.98,
+      "features": 20,
+      "costUsd": 6.7984026,
+      "turns": 36
+    }
+  }
+}

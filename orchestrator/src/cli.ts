@@ -5,7 +5,7 @@
 // eitri serve [options]          the queue: scans dropped in inbox/ become jobs, one at a time; the pilot window stays up
 // eitri pilot [--pilot-port n]    the pilot window alone, over the jobs on disk
 // eitri fixtures [--dir path]     synthetic scans
-// eitri regress [--agent mock|claude] [--only name]   the end-to-end regression set
+// eitri regress [--agent mock|claude] [--auth m] [--only name] the end-to-end regression set
 // eitri sync-pin                  pin the upstream the checkout holds (after a green sync:check)
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -25,7 +25,7 @@ const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [-
        eitri serve [--inbox dir] [same options as run]
        eitri pilot [--root dir] [--pilot-port n]
        eitri fixtures [--dir path]
-       eitri regress [--agent mock|claude] [--only name] [--model m] [--compare saved.json]
+       eitri regress [--agent mock|claude] [--auth subscription|api_key] [--only name] [--model m] [--root dir] [--compare saved.json]
        eitri bench-add <jobId> [--root dir]     a real job's scan, brief, notes and result into fixtures/
        eitri sync-pin`
 
@@ -109,7 +109,8 @@ const runOptions = (): RunOptions => ({
 
 if (command === 'regress') {
   const agent = oneOf('agent', values.agent ?? 'mock', ['claude', 'mock'] as const)
-  const results = await regress({ agent, only: values.only, model: values.model, config, log: (l) => console.error(`[eitri] ${l}`) })
+  const auth = values.auth ? oneOf('auth', values.auth, ['subscription', 'api_key'] as const) : config.auth.mode
+  const results = await regress({ agent, only: values.only, model: values.model, config: { ...config, auth: { ...config.auth, mode: auth } }, root: values.root === REPO ? undefined : values.root, log: (l) => console.error(`[eitri] ${l}`) })
   console.log(regressTable(results))
   if (values.compare) console.log(`\nagainst ${values.compare}:\n${compareRegress(JSON.parse(readFileSync(values.compare, 'utf8')), { results })}`)
   console.log(`saved: ${saveRegress(results, agent, values.model)}`)

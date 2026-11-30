@@ -78,7 +78,7 @@ test('a killed job recovers from its journal and carries on from its checkpoint'
   let jobId = ''
   for (let i = 0; i < 600 && !jobId; i++) {
     await new Promise((r) => setTimeout(r, 200))
-    const [id] = existsSync(join(root, 'jobs')) ? readdirSync(join(root, 'jobs')) : []
+    const [id] = existsSync(join(root, 'jobs')) ? readdirSync(join(root, 'jobs')).filter((d) => !d.startsWith('.')) : []
     if (id && jobState(readJournal(join(root, 'jobs', id, 'journal.jsonl'))).lastProject) jobId = id
   }
   assert.ok(jobId, 'the job reached its first checkpoint')
@@ -118,7 +118,7 @@ test('the pilot window follows a running job, scrubs and maps deviation, and the
     let snap = 0
     for (let i = 0; i < 600 && !snap; i++) {
       await new Promise((r) => setTimeout(r, 100))
-      const [id] = existsSync(join(root, 'jobs')) ? readdirSync(join(root, 'jobs')) : []
+      const [id] = existsSync(join(root, 'jobs')) ? readdirSync(join(root, 'jobs')).filter((d) => !d.startsWith('.')) : []
       if (!id) continue
       jobId = id
       const s = readJournal(join(root, 'jobs', id, 'journal.jsonl')).find((e) => e.type === 'snapshot.created' && e.data.model)

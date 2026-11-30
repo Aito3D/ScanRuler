@@ -108,11 +108,12 @@ export function fixtureSet(dir = join(REPO, 'fixtures')): { name: string; path: 
   return [...synthetic, ...own]
 }
 
-export async function regress(o: { agent: 'mock' | 'claude'; only?: string; model?: string; config?: Config; log?: (s: string) => void }): Promise<RegressResult[]> {
+export async function regress(o: { agent: 'mock' | 'claude'; only?: string; model?: string; config?: Config; root?: string; log?: (s: string) => void }): Promise<RegressResult[]> {
   const config = o.config ?? loadConfig()
   const results: RegressResult[] = []
   for (const f of fixtureSet().filter((x) => !o.only || x.name.includes(o.only))) {
-    const root = mkdtempSync(join(tmpdir(), 'eitri-regress-'))
+    // A root given is kept, its jobs open in the pilot; else each fixture's own, removed after.
+    const root = o.root ?? mkdtempSync(join(tmpdir(), 'eitri-regress-'))
     o.log?.(`${f.name}: running (${o.agent})`)
     try {
       const r = await runJob(f.path, { agent: o.agent, auth: config.auth.mode, root, config, profile: f.expect.profile, brief: f.expect.brief, model: o.model, agentEnv: o.agent === 'mock' ? f.expect.mockEnv : undefined })
@@ -136,7 +137,7 @@ export async function regress(o: { agent: 'mock' | 'claude'; only?: string; mode
       results.push({ fixture: f.name, ok, checks, metrics, ...(f.expect.reference ? { reference: f.expect.reference } : {}) })
     } finally {
       // Each run's scan copy, snapshots and projects: tens of MB a fixture, read above.
-      rmSync(root, { recursive: true, force: true })
+      if (!o.root) rmSync(root, { recursive: true, force: true })
     }
   }
   return results

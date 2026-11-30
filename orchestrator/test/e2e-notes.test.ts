@@ -39,7 +39,7 @@ const opts = (root: string, env: Record<string, string>): RunOptions => ({ agent
 async function waitFor(root: string, until: (events: JournalEvent[]) => boolean, what: string): Promise<{ jobId: string; events: JournalEvent[] }> {
   for (let i = 0; i < 1200; i++) {
     await new Promise((r) => setTimeout(r, 100))
-    const [jobId] = existsSync(join(root, 'jobs')) ? readdirSync(join(root, 'jobs')) : []
+    const [jobId] = existsSync(join(root, 'jobs')) ? readdirSync(join(root, 'jobs')).filter((d) => !d.startsWith('.')) : []
     if (!jobId) continue
     const events = readJournal(join(root, 'jobs', jobId, 'journal.jsonl'))
     if (until(events)) return { jobId, events }
