@@ -1,7 +1,6 @@
 .git
 .github
-node_modules
-mcp/node_modules
+**/node_modules
 dist
 dist-engine
 e2e-out
@@ -12,3 +11,14 @@ e2e-*.png
 *.ply
 *.obj
 .DS_Store
+# The Eitri fork's folders: the image builds the upstream app only, and jobs/
+# alone can hold gigabytes of scans.
+jobs
+inbox
+outbox
+fixtures
+graphify-out
+orchestrator
+pilot
+shared
+docs-pilot
