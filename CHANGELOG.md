@@ -7,6 +7,67 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Agent server: writes kept to known folders** (2026-11-30). Exports, a
+  picture's `path`, `saveTo` and a batch call's `to` go only into the
+  output folder or a folder a scan or project was opened from, as
+  `scanruler_write` already did. A batch with a wrong `to`, or more than
+  200 calls in `calls`, is refused before anything runs, and a rolled-back
+  batch marks undone only the calls that made an undo step. Headless runs
+  honour build "end" and deadlines; relayed calls stop waiting at the
+  asking copy's deadline. A number sent as a string ("50") is accepted
+  where only a number fits, a read no longer shows the progress of a change
+  running beside it, `scan_open` on a folder also finds a `.glb`, and the
+  server polls the new quick `session.brief` instead of the whole session.
+  Opening a scan no longer holds a second copy of the file in memory.
+- **Recovery, projects and copying** (2026-11-30). Restoring a recovered
+  checkpoint no longer deletes it when the project fails to open or the
+  replace question is declined, and other tabs' checkpoints stay offered.
+  A new project, or one without a scan, starts with the app's own fit
+  settings, select mode and label and backface switches. Copy buttons say
+  "Copy failed" when the browser refuses, a drop that cannot be read shows
+  an error, and the help lists 3MF, GLB and STEP and says an STL is asked
+  its units.
+- **Measuring and file fixes** (2026-11-30). Wall thickness, height and
+  sheet readings no longer renumber the scan's triangles, which made later
+  readings of its open rims wrong. A re-fitted cylinder keeps its axis
+  direction, so its extended ends and fit span no longer swap. 3MF and GLB
+  files ignore the units asked of them in every path, as STEP does. A very
+  large 3MF gets a clear "too much geometry" message and is read with less
+  memory. A binary PLY face with fewer than three corners no longer crashes
+  the import and a non-numeric text PLY face index is refused. A binary STL
+  header never starts with "solid". A perpendicularity or angularity check
+  of a plane facing exactly along its datum warns that the zone direction
+  is undetermined.
+- **Viewer fixes** (2026-11-30). Pictures taken while the view moves on a
+  large scan show the full scan, not the coarse stand-in, and the corner
+  axes keep working after one. The split picker no longer stays blank when
+  the main view pauses mid-turn. Moving to a screen of another pixel
+  density keeps the view sharp at the next resize. With a SpaceMouse
+  plugged in, only the view it drives keeps redrawing. Probe points hide
+  behind the part in close orthographic views. A plugin that fails to
+  install leaves none of its commands, readouts, project section or
+  history behind.
+- **Reverse engineer: undo, sketches and features** (2026-11-30). Renaming
+  or recolouring a body is its own undo step, and a duplicate name is
+  refused in the panel as in the command. A sketch arc the solver turns
+  round no longer drags the line joined to its end. A feature can no longer
+  be deleted while a later fillet or chamfer uses edges or faces it made.
+  The arrow keys step a playback again; moving every feature above the
+  rollback bar below it no longer rolls back the whole list; a new scan
+  restarts feature numbering and resets the Transparent and elements
+  switches. A failed live deviation map no longer leaves the old colours, a
+  sketch on a section follows a new cut, an interrupted Patch network drag
+  no longer sticks, and the STEP export's loop check is faster and reads
+  rational B-spline edges.
+- **Mesh Tools fixes** (2026-11-30). Fill holes no longer lays a patch
+  across an edge the scan already has, which left it shared by four
+  triangles and made Boolean and Hollow refuse the mesh. The cut preview
+  drops settings already replaced instead of queueing them. Offset, Hollow,
+  Thicken and Trim to scan give lengths in inches when inches are on.
+  Picking the stretched part and Boolean solids works when they sit behind
+  the camera plane in a parallel view, and the closedness check counts each
+  bad edge once.
+
 - **Agent server: tighter file rules** (2026-11-30). A file a tool writes
   must end in that file's own extension, and nothing is written, read or
   opened in hidden, tool, credential or login-autostart folders, wherever
