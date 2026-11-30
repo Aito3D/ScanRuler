@@ -47,6 +47,8 @@ const step: Command<{ style?: StepStyle }> = {
     'The measured elements as analytic STEP geometry for CAD — as drawn, extensions and assumed diameters included — and, in a group per section, what was measured on the sections. style: solids (the default: solids and faces) or surfaces (construction surfaces), remembered as the panel’s choice. Returns the file’s bytes and the name the panel would save it under.',
   input: obj({ style: enumOf(['solids', 'surfaces'] as StepStyle[], 'solids or surfaces.') }),
   readOnly: true,
+  // The style is remembered as the panel's choice.
+  queues: ({ style }) => style !== undefined,
   returnsFile: true,
   run: async ({ style }) => {
     if (style && style !== useStore.getState().stepStyle) useStore.getState().setStepStyle(style)

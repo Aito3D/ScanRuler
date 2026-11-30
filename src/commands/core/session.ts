@@ -4,7 +4,7 @@
 // history.
 
 import { runImport } from '../../app/imports'
-import { activeLocalHistory, historyBlocked, redo, undo, useHistory } from '../../state/historyStore'
+import { activeLocalHistory, historyBlocked, historyLedger, redo, undo, useHistory } from '../../state/historyStore'
 import { useShell } from '../../state/shellStore'
 import { useStore } from '../../state/store'
 import { commandHost, sceneOf } from '../host'
@@ -173,7 +173,7 @@ export const workspaceCommands = [workspace]
 export const reportCommands = [report]
 /** The history as a checkpoint found it: the step on top by itself, the
  *  object the history holds — a checkpoint is the steps under it. */
-const checkpoints = new Map<string, { top: object | null; label: string | null }>()
+const checkpoints = new Map<string, { top: object | null; label: string | null; cleared: number; dropped: number }>()
 let nextCheckpoint = 1
 /** How many checkpoints are remembered, the oldest let go first. */
 const CHECKPOINTS = 100
@@ -193,7 +193,7 @@ const checkpointCommand: Command = {
     const past = useHistory.getState().past
     const top = past.at(-1) ?? null
     const checkpoint = `cp${nextCheckpoint++}`
-    checkpoints.set(checkpoint, { top, label: top?.label ?? null })
+    checkpoints.set(checkpoint, { top, label: top?.label ?? null, ...historyLedger() })
     if (checkpoints.size > CHECKPOINTS) checkpoints.delete(checkpoints.keys().next().value!)
     return { checkpoint, top: top?.label ?? null, steps: past.length }
   },
@@ -214,6 +214,13 @@ const restoreCommand: Command<{ checkpoint: string; detail?: StepDetail }> = {
     const at = mark.top === null ? -1 : past.indexOf(mark.top as (typeof past)[number])
     if (mark.top !== null && at < 0) {
       throw new CommandError('invalid_state', `The history no longer holds the step the checkpoint was made on (“${mark.label}”) — it was undone, or the history started afresh; nothing was undone.`)
+    }
+    // Marked on an empty history, the mark has no step to look for: a fresh
+    // start since, or steps let go at the bottom, would leave changes made
+    // after it standing while the rest were undone.
+    const now = historyLedger()
+    if (now.cleared !== mark.cleared || (mark.top === null && now.dropped !== mark.dropped)) {
+      throw new CommandError('invalid_state', `The history no longer holds every step made since the checkpoint — ${now.cleared !== mark.cleared ? 'it started afresh (a scan or project opened)' : 'the oldest were let go to keep it within its size'}; nothing was undone.`)
     }
     refuseLocal('history.restore')
     const undone: string[] = []

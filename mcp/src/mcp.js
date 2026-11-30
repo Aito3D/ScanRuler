@@ -283,13 +283,18 @@ const SESSION_WITHIN_MS = 3_000
 /** The kinds of file scanruler_write writes: text, for a report. */
 const TEXT_KINDS = ['.md', '.txt', '.csv', '.json']
 
-/** Folders agents and tools keep their own settings and instructions in:
- *  scanruler_write stays out of these wherever they stand in the path, even
- *  when a scan or a project is in one, for a project can be saved anywhere. */
+/** Folders agents and tools keep their own settings and instructions in,
+ *  or credentials: nothing is written into, read from or opened in these
+ *  wherever they stand in the path. Hidden folders are all refused besides
+ *  (writeRefusal); these are named so the refusal says why. */
 const TOOL_FOLDERS = new Set([
-  '.agent', '.agents', '.aider', '.amazonq', '.claude', '.clinerules', '.codex', '.config', '.continue', '.cursor', '.devcontainer', '.gemini', '.git', '.github',
-  '.gitlab', '.husky', '.idea', '.junie', '.kiro', '.roo', '.ssh', '.vscode', '.windsurf', '.zed', 'node_modules',
+  '.agent', '.agents', '.aider', '.amazonq', '.aws', '.azure', '.claude', '.clinerules', '.codex', '.config', '.continue', '.cursor', '.devcontainer', '.docker', '.gemini', '.git', '.github',
+  '.gitlab', '.gnupg', '.husky', '.idea', '.junie', '.kiro', '.kube', '.roo', '.ssh', '.vscode', '.windsurf', '.zed', 'node_modules',
 ])
+
+/** Folders whose files the system runs or sources by itself — at login, at
+ *  boot, on a timer: a file written there runs whatever its text says. */
+const AUTOSTART_FOLDERS = new Set(['start menu', 'launchagents', 'launchdaemons', 'startupitems', 'autostart', 'init.d', 'profile.d', 'cron.d', 'systemd'])
 
 /** Files an agent takes instructions from, or a tool settings or commands it
  *  will run: scanruler_write refuses these names in any folder. A report is
@@ -301,31 +306,38 @@ const TOOL_FILES = new Set([
 ])
 
 /** A path's names as Windows and macOS compare them: in lower case, without
- *  the trailing dots and spaces Windows drops. */
+ *  the default stream Windows reads "name::$DATA" as, and without the
+ *  trailing dots and spaces Windows drops. */
 const pathNames = (path) =>
   path
     .split(/[\\/]+/)
     .filter(Boolean)
-    .map((name) => name.toLowerCase().replace(/[. ]+$/, ''))
+    .map((name) => name.toLowerCase().replace(/::\$data$/, '').replace(/[. ]+$/, ''))
 
-/** Why scanruler_write leaves `target` alone, or null: what it writes must not
- *  become something an agent or a tool acts on. A hidden folder is judged from
- *  the folders it lies in, so a scan under ~/.local still gets its report. */
-function writeRefusal(target, folders) {
+/** Why `target` (absolute) is left alone, or null: what is written there
+ *  must not become something an agent, a tool or the system acts on, and
+ *  what is read or opened there must not be a secret. */
+function writeRefusal(target) {
+  // Past a drive letter (and a \\?\ prefix), a colon on Windows names a
+  // hidden stream of the file before it.
+  if (target.replace(/^(\\\\[?.]\\)?[a-z]:/i, '').includes(':')) return 'a colon in a name writes to a hidden stream on Windows'
   const names = pathNames(target)
   const file = names.at(-1) ?? ''
-  const tool = names.slice(0, -1).find((name) => TOOL_FOLDERS.has(name))
+  const folders = names.slice(0, -1)
+  const tool = folders.find((name) => TOOL_FOLDERS.has(name))
   if (tool) return `"${tool}" holds an agent's or a tool's own files`
-  if (file.startsWith('.')) return 'hidden files are not written'
+  const autostart = folders.find((name) => AUTOSTART_FOLDERS.has(name)) ?? (folders.slice(0, 2).includes('etc') ? 'etc' : null)
+  if (autostart) return `the system runs or reads what is in "${autostart}" by itself`
+  const hidden = folders.find((name) => name.startsWith('.'))
+  if (hidden) return `"${hidden}" is a hidden folder, where tools keep their settings`
+  if (file.startsWith('.')) return 'hidden files are left alone'
   if (TOOL_FILES.has(file)) return `agents and tools read or run "${basename(target)}" as instructions or settings`
-  for (const folder of folders) {
-    const r = relative(folder, target)
-    if (r.startsWith('..') || isAbsolute(r)) continue
-    if (r.includes(':')) return 'a colon in a name writes to a hidden stream on Windows'
-    if (pathNames(r).slice(0, -1).some((name) => name.startsWith('.'))) return 'hidden folders are not written into'
-  }
   return null
 }
+
+/** Whether files in `folder` may be read and written: none of its names
+ *  refused as writeRefusal refuses them. */
+const folderTaken = (folder) => writeRefusal(join(folder, 'file')) === null
 
 /** A path as the disk has it, as far as it exists: links followed and short
  *  names made long, the rest as given. Null for a link to nothing, which a
@@ -348,10 +360,9 @@ async function pathOnDisk(path) {
  *  the folder, or a Windows short name, must not lead where the name given
  *  may not go — or null. What scanruler_write, a file a call writes and a
  *  file a call reads all go through. */
-async function refusalOf(target, folders) {
+export async function refusalOf(target) {
   const onDisk = await pathOnDisk(target)
-  const foldersOnDisk = (await Promise.all(folders.map(pathOnDisk))).filter(Boolean)
-  return writeRefusal(target, folders) ?? (onDisk ? writeRefusal(onDisk, foldersOnDisk) : 'it is a link to nothing')
+  return writeRefusal(target) ?? (onDisk ? writeRefusal(onDisk) : 'it is a link to nothing')
 }
 
 /** A change answered directly that took longer than this has likely
@@ -989,10 +1000,15 @@ export function createMcpServer({
     } catch {
       // Not read: this copy's own list stands.
     }
-    return folders
+    // A folder kept by an older copy that would now be refused — a hidden
+    // one, a tool's — opens nothing to reads or writes.
+    return folders.filter(folderTaken)
   }
   const rememberFolder = (file) => {
     const folder = dirname(file)
+    // Opened from a hidden or a tool's folder (~/.docker, say), it is not
+    // one to read the rest of: a project planted there would open it.
+    if (!folderTaken(folder)) return
     folders = [folder, ...knownFolders().filter((f) => f !== folder)].slice(0, FOLDERS_KEPT)
     try {
       folderStore?.save(folders)
@@ -1015,7 +1031,7 @@ export function createMcpServer({
    *  wherever it lies for what scanruler_write refuses (refusalOf), so no
    *  call writes an agent's instructions or a tool's settings. */
   const writableAt = async (target) => {
-    const refusal = await refusalOf(target, [...knownFolders(), outDir])
+    const refusal = await refusalOf(target)
     if (refusal) throw { code: 'invalid_input', message: `path: ${target} is refused: ${refusal}. Give it another name, in an ordinary folder.` }
   }
 
@@ -1026,6 +1042,22 @@ export function createMcpServer({
    *  relative paths are taken from then — and not refused as
    *  scanruler_write refuses: whatever it holds reaches the agent or the
    *  page. */
+  /** A file a call opens — a scan, a project, an image: not in a hidden
+   *  folder, a tool's or one of credentials (refusalOf), whose image or
+   *  contents would then reach the page and the agent. */
+  const openableAt = async (target) => {
+    const refusal = await refusalOf(target)
+    if (refusal) throw { code: 'invalid_input', message: `path: ${target} is refused: ${refusal}.` }
+  }
+
+  /** Whether a refusal may name the files in `folder`: one a scan or a
+   *  project was opened from — before any, the folder this server started
+   *  in — as scanruler_files would list it. */
+  const listable = async (folder) => {
+    const known = knownFolders()
+    return (await holding(known.length ? known : [resolve(cwd)], folder, true)).length > 0
+  }
+
   const readableAt = async (target) => {
     if (spilled.has(resolve(target))) return
     const known = knownFolders()
@@ -1033,7 +1065,7 @@ export function createMcpServer({
     if ((await holding(folders, target)).length === 0) {
       throw known.length ? outside(target, folders) : { code: 'invalid_input', message: `path: ${target} is outside ${cwd}, where this server started — open a scan with scan_open by its path, and its folder is read from.` }
     }
-    const refusal = await refusalOf(target, folders)
+    const refusal = await refusalOf(target)
     if (refusal) throw { code: 'invalid_input', message: `path: ${target} is refused: ${refusal}.` }
   }
 
@@ -1371,7 +1403,7 @@ export function createMcpServer({
     if (!folders.some((folder) => liesIn(folder, target))) {
       throw { code: 'invalid_input', message: `path: ${target} is outside the folders a scan or a project was opened from — ${folders.join(', ')}. Give a path in one of them.` }
     }
-    const refusal = await refusalOf(target, folders)
+    const refusal = await refusalOf(target)
     if (refusal) throw { code: 'invalid_input', message: `path: ${target} is refused: ${refusal}. Give the report another name, in the scan's folder or an ordinary folder under it.` }
     if ((await holding(folders, target)).length === 0) {
       throw { code: 'invalid_input', message: `path: ${target} leads to ${await pathOnDisk(target)}, outside the folders a scan or a project was opened from.` }
@@ -1505,7 +1537,7 @@ export function createMcpServer({
       // scan opened by it moves it.
       const base = pathBase()
       const args = await withFiles(given ?? {}, base, readableAt)
-      const { input, binaryKey, file } = await inputFor(command, args, { cwd: base })
+      const { input, binaryKey, file } = await inputFor(command, args, { cwd: base, check: openableAt, listable })
       // A session kept before it is replaced: saved, then let go.
       const savedTo = replacesSession(command) && args?.saveTo !== undefined ? await saveSession(String(args.saveTo), job, base) : undefined
       if (savedTo !== undefined) input.discard = true
@@ -1604,7 +1636,8 @@ export function createMcpServer({
             properties: {
               tool: { type: 'string', minLength: 1, description: 'A tool’s name, as listed — scan_nearest, element_fit.' },
               arguments: { type: 'object', description: 'Its arguments, as the tool takes them; {} for none.' },
-              to: { type: 'string', minLength: 1, description: 'A .json file its answer is written to, whole, in place of carrying it here — a long reading (outlines, a grid, a description) a later call takes as { "$file": to, "$at": "loops.0.points" }. The result then says where (written: { path, bytes }) and what the answer holds (keys, a list’s length). A file there already is replaced.' },
+              to: { type: 'string', minLength: 1, description: 'A .json file its answer is written to, whole, in place of carrying it here — a long reading (outlines, a grid, a description) a later call takes as { "$file": to, "$at": "loops.0.points" }. The result then says where (written: { path, bytes }) and what the answer holds (keys, a list’s length). A file there already is left as it was, and the call refused, unless overwrite is true.' },
+              overwrite: { type: 'boolean', description: 'true: a file already at to is replaced by the answer.' },
             },
             required: ['tool'],
             additionalProperties: false,
@@ -1669,14 +1702,20 @@ export function createMcpServer({
   /** A call's answer written whole to `to` (a .json file, a relative one
    *  taken from where every relative path is): where, and what it holds —
    *  its keys, a list's length — for the batch's result in its place. */
-  const answerTo = async (to, answer) => {
+  const answerTo = async (to, answer, overwrite = false) => {
     if (typeof to !== 'string' || !to) return { error: 'give a .json file.' }
     if (extname(to).toLowerCase() !== '.json') return { error: `"${to}" is no .json file — the answer is written as JSON.` }
     const path = resolve(absolute(to, pathBase()))
     await writableAt(path)
     const body = JSON.stringify(answer)
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, body)
+    try {
+      // Not over a file there unasked: it may be anyone's .json, not an answer.
+      await writeFile(path, body, overwrite ? undefined : { flag: 'wx' })
+    } catch (e) {
+      if (e?.code === 'EEXIST') return { error: `${path} is already there and was left as it was — give overwrite: true to replace it, or another path.` }
+      throw e
+    }
     // This copy's own answer, for a later call's $file wherever it went.
     spilled.add(path)
     const holds = (v) => (Array.isArray(v) ? { list: v.length } : v && typeof v === 'object' ? { keys: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, Array.isArray(x) ? x.length : x && typeof x === 'object' ? 'object' : typeof x === 'string' && x.length > 80 ? `${x.length} characters` : x])) } : { value: v })
@@ -1766,7 +1805,7 @@ export function createMcpServer({
           parsed = body
         }
         if (c.to !== undefined) {
-          const written = await answerTo(c.to, parsed).catch((e) => ({ error: e?.message ?? String(e) }))
+          const written = await answerTo(c.to, parsed, c.overwrite === true).catch((e) => ({ error: e?.message ?? String(e) }))
           if (written.error) {
             const error = { code: 'invalid_input', message: `calls[${i}].to: ${written.error} The call ran; its answer is not kept.` }
             results.push({ tool, ok: false, error, ...again, ...ms })
@@ -1799,12 +1838,14 @@ export function createMcpServer({
       }
     }
     // Each change taken back says so: its result is what it did before the
-    // rollback, which no longer stands.
+    // rollback, which no longer stands. A change that is no step of the
+    // history (history: false — a rename of the project) stands, and no
+    // more calls are marked than the page undid steps, newest first.
     let callsUndone = 0
     if (rollback && undone !== undefined) {
-      for (let i = 0; i < results.length - 1; i++) {
+      for (let i = results.length - 2; i >= 0 && callsUndone < undone.length; i--) {
         const { tool, ok, ...rest } = results[i]
-        if (!ok || !changes(tool)) continue
+        if (!ok || !changes(tool) || commandOf(tool).history === false) continue
         results[i] = { tool, ok: false, undone: true, ...rest }
         callsUndone++
       }

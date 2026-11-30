@@ -62,3 +62,23 @@ test('a link out of the scan folder is refused; "..notes.md" is in it, but hidde
     link.close()
   }
 })
+
+test('a hidden folder kept by an older copy opens nothing to reads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'scanruler-boundary-'))
+  const docker = join(dir, '.docker')
+  await mkdir(docker, { recursive: true })
+  await writeFile(join(docker, 'config.json'), '{"auths":{}}')
+  const link = new PageLink({ token: 'a-token-for-the-boundary-tests' })
+  const server = createMcpServer({ link, version: '0.0.0', cwd: dir, outDir: dir, connectHelp: () => 'Pair it.', serverInfo: () => ({}), pageTimeoutMs: 50, folderStore: { load: () => [docker], save: () => {} } })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: 'test', version: '0.0.0' })
+  await Promise.all([server.connect(a), client.connect(b)])
+  try {
+    const r = await client.callTool({ name: 'scanruler_read', arguments: { path: join(docker, 'config.json') } })
+    assert.equal(r.isError, true)
+    assert.doesNotMatch(r.content[0].text, /auths/)
+  } finally {
+    await client.close()
+    link.close()
+  }
+})

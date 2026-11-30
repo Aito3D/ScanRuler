@@ -95,6 +95,13 @@ describe('scan.query without the vertex list', () => {
     expect(plane.element.source.markedPoints).toBe(39 * 39)
   })
 
+  it('refuses a zero normal rather than drop it', async () => {
+    await open(boxMesh(40, 40), 'box.stl')
+    const box = { min: [-30, -30, 19.9], max: [30, 30, 20.1] }
+    await expect(run('scan.query', { box, normal: { dir: [0, 0, 0] } })).rejects.toThrow(/invalid_input: normal\.dir/)
+    await expect(run('scan.fit_surface', { box, normal: { dir: [0, 0, 0] } })).rejects.toThrow(/invalid_input: normal\.dir/)
+  })
+
   it('marks every vertex that matched, answering the count alone unless told otherwise', async () => {
     await open(boxMesh(40, 40), 'box.stl')
     const box = { min: [-30, -30, 19.9], max: [30, 30, 20.1] }

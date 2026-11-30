@@ -29,6 +29,8 @@ const volumeCommand: Command<{ tolerance?: number; cell?: number; regions?: numb
     kinds: arr(enumOf(['excess', 'missing', 'unsure'], 'A kind of region.'), 'Only regions of these kinds named; all by default. The totals are of all.'),
   }),
   readOnly: true,
+  // It shows the reference's map and keeps the regions it found.
+  queues: () => true,
   long: true,
   timeoutMs: 600_000,
   run: async ({ tolerance, cell, regions = VOLUME_REGIONS, within, kinds }, ctx) => {

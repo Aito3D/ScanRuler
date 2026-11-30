@@ -209,7 +209,9 @@ export function validate(schema: JsonSchema, value: unknown, path = 'input', wit
       }
       for (const [key, v] of Object.entries(value)) {
         if (v === undefined) continue
-        const prop = schema.properties?.[key]
+        // Own fields only: "constructor" or "__proto__" found on the
+        // prototype would slip past additionalProperties: false.
+        const prop = schema.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined
         if (prop) {
           const meant = asBoolean(prop, v)
           if (meant !== v) value[key] = meant

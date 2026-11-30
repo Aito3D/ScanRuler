@@ -17,12 +17,18 @@ test('the server exits with code 2 when it refuses its arguments', () => {
   assert.match(ran.stderr, /--port not-a-port is not a port/)
 })
 
+test('any other failure exits 1, which a launcher falls back from', () => {
+  // An engine that is not there: no fault of the arguments' shape.
+  const ran = spawnSync(process.execPath, [BIN, '--engine', 'no-such-engine.js'], { env: { ...process.env, SCANRULER_MCP_NO_UPDATE: '1' }, encoding: 'utf8', input: '' })
+  assert.equal(ran.status, 1, ran.stderr)
+})
+
 test('a copy that exits with the usage code at once is not marked failed', async () => {
   const marked = []
   const child = new EventEmitter()
   child.kill = () => {}
   const out = runHandOff({ plan: { bin: '/x', version: '0.4.1' }, argv: ['--port', 'x'], version: '0.4.0', env: {}, now: () => 0, spawnFn: () => child, markFailed: (v) => marked.push(v) })
-  child.emit('exit', 2, null)
+  child.emit('close', 2, null)
   assert.deepEqual(await out, { code: 2 })
   assert.deepEqual(marked, [])
 })

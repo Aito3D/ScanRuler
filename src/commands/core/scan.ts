@@ -124,9 +124,13 @@ const query: Command<QueryIn> = {
     fields: enumOf(['count', 'ids', 'all'], 'count: the numbers alone (the default with mark); ids: with the vertices; all: with points and normals (the default).'),
   }),
   readOnly: true,
+  // The mark is what the next element.fit_marked fits: left after the
+  // changes asked before it, not in the middle of one.
+  queues: ({ mark }) => mark === true,
   run: async ({ box, near, normal, limit = QUERY_LIMIT, mark = false, fields = mark ? 'count' : 'all' }) => {
     requireScan()
     if ((box === undefined) === (near === undefined)) throw new CommandError('invalid_input', 'Give box or near — one of them.')
+    if (normal && !(Math.hypot(...normal.dir) > 0)) throw new CommandError('invalid_input', 'normal.dir: give a direction, not a zero vector.')
     const client = commandHost().session.clientRef.current
     if (!client) throw new CommandError('unavailable', 'The mesh worker is not running.')
     const min: Vec3 = box ? box.min : [near!.at[0] - near!.radius, near!.at[1] - near!.radius, near!.at[2] - near!.radius]
@@ -232,6 +236,7 @@ const fitSurface: Command<{ vertices?: number[]; box?: { min: Vec3; max: Vec3 };
   run: async ({ vertices, box, normal, model = 'best', limit = SURFACE_LIMIT }) => {
     requireScan()
     if ((vertices === undefined) === (box === undefined)) throw new CommandError('invalid_input', 'Give vertices or box — one of them.')
+    if (normal && !(Math.hypot(...normal.dir) > 0)) throw new CommandError('invalid_input', 'normal.dir: give a direction, not a zero vector.')
     let points: Float32Array
     if (box) {
       for (let k = 0; k < 3; k++) if (!(box.min[k] <= box.max[k])) throw new CommandError('invalid_input', 'The box’s min lies past its max.')

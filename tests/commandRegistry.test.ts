@@ -252,3 +252,88 @@ describe('the command registry', () => {
     unregister = registerCommands('test', [bump, read])
   })
 })
+
+describe('changes that wait, and the marks they leave', () => {
+  const slow = (name: string, log: string[]): Command => ({
+    name,
+    title: name,
+    description: '',
+    input: obj({}),
+    run: async () => {
+      await new Promise((r) => setTimeout(r, 30))
+      log.push(name)
+      return null
+    },
+  })
+
+  it('refuses a change whose turn comes past its deadline, running nothing', async () => {
+    const log: string[] = []
+    const off = registerCommands('test', [slow('first', log), slow('late', log)])
+    try {
+      const first = runCommand('test.first')
+      // Its caller stops waiting before the change ahead of it is done.
+      const late = runCommand('test.late', {}, undefined, undefined, false, Date.now() + 5)
+      expect(await code(late)).toBe('timeout')
+      await first
+      expect(log).toEqual(['first'])
+      // A deadline still ahead is no refusal.
+      await runCommand('test.late', {}, undefined, undefined, false, Date.now() + 60_000)
+      expect(log).toEqual(['first', 'late'])
+    } finally {
+      off()
+    }
+  })
+
+  it('a read that leaves something behind waits for the changes before it, and is no step of the history', async () => {
+    const log: string[] = []
+    const marking: Command<{ mark?: boolean }> = {
+      name: 'marking',
+      title: 'Marking',
+      description: '',
+      input: obj({ mark: bool() }),
+      readOnly: true,
+      queues: ({ mark }) => mark === true,
+      run: async ({ mark }) => {
+        log.push(mark ? 'mark' : 'read')
+        if (mark) useStore.setState((s) => ({ nextNumber: s.nextNumber + 1 }))
+        return null
+      },
+    }
+    const off = registerCommands('test', [slow('first', log), marking])
+    try {
+      const first = runCommand('test.first')
+      await Promise.all([runCommand('test.marking', { mark: true }), runCommand('test.marking'), first])
+      expect(log).toEqual(['read', 'first', 'mark'])
+      // The mark changed the store, yet left no step to undo.
+      expect(useStore.getState().nextNumber).toBeGreaterThan(useStore.getInitialState().nextNumber)
+      expect(useHistory.getState().past).toHaveLength(0)
+    } finally {
+      off()
+    }
+  })
+
+  it('lists a change that is no step of the history as such', () => {
+    registerCoreCommands()
+    const listed = Object.fromEntries(listCommands().map((c) => [c.name, c]))
+    expect(listed['history.checkpoint'].history).toBe(false)
+    expect(listed['test.bump'].history).toBeUndefined()
+    expect(listed['test.read'].history).toBeUndefined()
+  })
+
+  it('a checkpoint on an empty history refuses a restore once steps after it were let go, or the history started afresh', async () => {
+    registerCoreCommands()
+    const { checkpoint } = (await runCommand('history.checkpoint')) as { checkpoint: string }
+    for (let i = 0; i < 65; i++) await runCommand('test.bump')
+    expect(useHistory.getState().past).toHaveLength(64)
+    expect(await code(runCommand('history.restore', { checkpoint }))).toBe('invalid_state')
+    expect(useHistory.getState().past).toHaveLength(64)
+
+    clearHistory()
+    const again = (await runCommand('history.checkpoint')) as { checkpoint: string }
+    await runCommand('test.bump')
+    clearHistory()
+    await runCommand('test.bump')
+    expect(await code(runCommand('history.restore', { checkpoint: again.checkpoint }))).toBe('invalid_state')
+    expect(useHistory.getState().past).toHaveLength(1)
+  })
+})

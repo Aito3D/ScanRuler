@@ -17,7 +17,7 @@ import { ANSWER_WITHIN_MS, createMcpServer, parseToolMode } from './mcp.js'
 import { SharedLink } from './relay.js'
 import { createTrace } from './trace.js'
 import { httpServer } from './serve.js'
-import { NO_UPDATE_ENV, startUpdates, watchParent } from './update.js'
+import { NO_UPDATE_ENV, signalReady, startUpdates, UsageError, watchParent } from './update.js'
 
 const HOSTED_APP = 'https://scanruler.com/'
 
@@ -107,6 +107,7 @@ async function headless(file, { cwd, outDir, tools, trace, answerWithinMs, updat
     link.close()
     process.exit(0)
   }
+  signalReady()
   await server.connect(new StdioServerTransport(process.stdin, channel))
   log('Ready, headless.')
 }
@@ -117,8 +118,17 @@ function join2(a, b) {
 
 const log = (line) => process.stderr.write(`[scanruler-mcp] ${line}\n`)
 
+/** `parse()`, its failure a refusal of the arguments (UsageError). */
+function asUsage(parse) {
+  try {
+    return parse()
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e))
+  }
+}
+
 export async function main(argv = process.argv.slice(2)) {
-  const { values } = parseArgs({
+  const { values } = asUsage(() => parseArgs({
     args: argv,
     options: {
       port: { type: 'string' },
@@ -138,7 +148,7 @@ export async function main(argv = process.argv.slice(2)) {
       help: { type: 'boolean' },
     },
     strict: true,
-  })
+  }))
   if (values.help) {
     process.stderr.write(HELP)
     return
@@ -148,14 +158,14 @@ export async function main(argv = process.argv.slice(2)) {
     return
   }
   const port = Number(values.port ?? process.env.SCANRULER_MCP_PORT ?? DEFAULT_PORT)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`--port ${values.port} is not a port.`)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new UsageError(`--port ${values.port} is not a port.`)
   // full, compact, or namespaces; refused here when mixed or empty, kept
   // as given for the status to report.
-  const tools = parseToolMode(values.tools ?? (process.env.SCANRULER_MCP_TOOLS || 'full'), values.tools === undefined ? 'SCANRULER_MCP_TOOLS' : '--tools').text
+  const tools = asUsage(() => parseToolMode(values.tools ?? (process.env.SCANRULER_MCP_TOOLS || 'full'), values.tools === undefined ? 'SCANRULER_MCP_TOOLS' : '--tools')).text
   const within = values['answer-within'] ?? process.env.SCANRULER_MCP_ANSWER_WITHIN
   const answerWithinMs = within === undefined || within === '' ? ANSWER_WITHIN_MS : Number(within) * 1000
   if (!Number.isFinite(answerWithinMs) || answerWithinMs < 0) {
-    throw new Error(`${values['answer-within'] === undefined ? 'SCANRULER_MCP_ANSWER_WITHIN' : '--answer-within'} ${within} is not a number of seconds.`)
+    throw new UsageError(`${values['answer-within'] === undefined ? 'SCANRULER_MCP_ANSWER_WITHIN' : '--answer-within'} ${within} is not a number of seconds.`)
   }
   const config = loadConfig()
   const token = process.env.SCANRULER_MCP_TOKEN || config.token
@@ -184,7 +194,7 @@ export async function main(argv = process.argv.slice(2)) {
   const origins = (values['allow-origin'] ?? []).map((url) => {
     // A value that is no URL would silently never match, so it is refused.
     const origin = originOf(url)
-    if (!origin) throw new Error(`--allow-origin ${url} is not a URL.`)
+    if (!origin) throw new UsageError(`--allow-origin ${url} is not a URL.`)
     return origin
   })
   const stateDir = portStateDir(port)
@@ -215,6 +225,7 @@ export async function main(argv = process.argv.slice(2)) {
     answerWithinMs,
   })
   const transport = new StdioServerTransport()
+  signalReady()
   server.onclose = () => {
     link.close()
     process.exit(0)

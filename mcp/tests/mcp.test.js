@@ -114,9 +114,9 @@ test('with a page: tools run on it — files read from paths and written to path
   const run = page.page.runs.find((r) => r.name === 'scan.open')
   assert.equal(run.input.path, undefined, 'the page gets the bytes, not the path')
 
-  const exported = await call('export_step', { path: 'out' })
-  assert.equal(exported.json.file.path, join(dir, 'out'))
-  assert.equal(await readFile(join(dir, 'out'), 'utf8'), 'ISO-10303-21;')
+  const exported = await call('export_step', { path: 'out.step' })
+  assert.equal(exported.json.file.path, join(dir, 'out.step'))
+  assert.equal(await readFile(join(dir, 'out.step'), 'utf8'), 'ISO-10303-21;')
 
   const pictured = await call('view_render', { width: 640 })
   assert.equal(pictured.images.length, 1)
@@ -213,10 +213,10 @@ test('a session someone left: the status says what it holds, scan_open with save
 
     const schema = (await own.client.listTools()).tools.find((t) => t.name === 'scan_open').inputSchema
     assert.ok(schema.properties.saveTo, 'a tool that replaces the session takes saveTo')
-    const opened = await on('scan_open', { path: join(folder, 'sigma.stl'), saveTo: join(dir, 'kept') })
+    const opened = await on('scan_open', { path: join(folder, 'sigma.stl'), saveTo: join(dir, 'kept.scanruler') })
     assert.equal(opened.error, false, opened.text)
-    assert.equal(opened.json.savedTo, join(dir, 'kept'))
-    assert.deepEqual([...(await readFile(join(dir, 'kept')))], [0x50, 0x4b, 3, 4], 'the project as it was')
+    assert.equal(opened.json.savedTo, join(dir, 'kept.scanruler'))
+    assert.deepEqual([...(await readFile(join(dir, 'kept.scanruler')))], [0x50, 0x4b, 3, 4], 'the project as it was')
     const runs = page.page.runs.map((r) => r.name)
     assert.deepEqual(runs.slice(runs.indexOf('project.save')), ['project.save', 'scan.open'], 'saved, then opened')
     assert.equal(page.page.runs.find((r) => r.name === 'scan.open').input.discard, true)

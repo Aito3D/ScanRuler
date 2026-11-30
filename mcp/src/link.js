@@ -147,9 +147,14 @@ export class Asker extends EventEmitter {
    *  file's bytes, if one does; `job` the job the run is part of, which the
    *  page keeps its outcome under (session.recent); `deferred`, that more
    *  changes follow straight after it, which build once after the last;
-   *  `timeoutMs`, how long its answer is waited for, as request takes it. */
+   *  `timeoutMs`, how long its answer is waited for, as request takes it —
+   *  sent as its deadline too (ms since 1970, the page on this computer's
+   *  clock), so a change still queued on the page past it, which nobody
+   *  waits for any more, is refused there rather than run after a batch's
+   *  rollback. */
   run(name, input, binaryKey, onProgress, job, deferred = false, timeoutMs = RUN_TIMEOUT_MS) {
-    return this.request({ method: 'run', name, input, ...(job ? { job } : {}), ...(deferred ? { deferred: true } : {}) }, binaryKey ? `input.${binaryKey}` : undefined, onProgress, timeoutMs)
+    const deadline = timeoutMs === undefined ? {} : { deadline: Date.now() + timeoutMs }
+    return this.request({ method: 'run', name, input, ...(job ? { job } : {}), ...(deferred ? { deferred: true } : {}), ...deadline }, binaryKey ? `input.${binaryKey}` : undefined, onProgress, timeoutMs)
   }
 
   /** Resolves true once a page is connected, false after `timeoutMs`. */

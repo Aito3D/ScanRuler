@@ -125,9 +125,11 @@ test('a picture comes back as an image, and is written to a file only when asked
   assert.equal(shown[1].mimeType, 'image/png')
   assert.deepEqual([...Buffer.from(shown[1].data, 'base64')], [...png])
   assert.deepEqual(JSON.parse(shown[0].text), { file: { name: 'part-view.png', mimeType: 'image/png', size: 4 }, width: 200, height: 100 })
-  const saved = await imageContent(result, { path: 'pics' }, { cwd: dir, outDir: '/elsewhere' })
-  assert.equal(JSON.parse(saved[0].text).file.path, join(dir, 'pics'))
-  assert.deepEqual([...(await readFile(join(dir, 'pics')))], [...png])
+  const saved = await imageContent(result, { path: 'pics.png' }, { cwd: dir, outDir: '/elsewhere' })
+  assert.equal(JSON.parse(saved[0].text).file.path, join(dir, 'pics.png'))
+  assert.deepEqual([...(await readFile(join(dir, 'pics.png')))], [...png])
+  // Under its own extension only: a picture is no script.
+  await assert.rejects(imageContent(result, { path: 'pics.sh' }, { cwd: dir, outDir: dir }), { code: 'invalid_input', message: /written under that extension only/ })
   // Written and not shown: the text alone, saying where.
   const quiet = await imageContent(result, { path: 'quiet.png', inline: false }, { cwd: dir, outDir: dir })
   assert.equal(quiet.length, 1)

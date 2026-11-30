@@ -97,6 +97,11 @@ export interface Command<I = Record<string, unknown>> {
   /** Changes nothing: runs at once, beside whatever else is running, and is
    *  no step of the history. */
   readOnly?: boolean
+  /** For a read-only command: whether this run leaves something behind
+   *  all the same — points marked, a choice remembered, the map shown —
+   *  and so waits its turn behind the changes asked before it, as a change
+   *  does (registry.ts); still no step of the history. */
+  queues?: (input: I) => boolean
   /** The result carries `file: FileOut`. */
   returnsFile?: boolean
   /** The result carries a picture as `file: FileOut` — a PNG, say — for
@@ -173,6 +178,9 @@ export interface CommandInfo {
   names?: CommandNames
   /** Only when set — see Command.askForLess. */
   askForLess?: string
+  /** Only when false — see Command.history: a change that is no step of
+   *  the history, which a rollback to a checkpoint does not undo. */
+  history?: false
 }
 
 /** See Command.names. */

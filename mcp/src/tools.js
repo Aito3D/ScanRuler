@@ -178,19 +178,23 @@ const FOLDER_PICKS = {
 /** The file a path names: itself, or — for a folder, where the command
  *  takes one (FOLDER_PICKS) — the only file of the command's kind in it.
  *  Refused with the folder's files listed otherwise. */
-async function fileAt(command, file) {
+async function fileAt(command, file, listable = async () => true) {
   const found = await stat(file).catch(() => null)
   if (!found?.isDirectory()) return file
-  const names = (await readdir(file, { withFileTypes: true })).filter((d) => d.isFile()).map((d) => d.name)
+  const all = (await readdir(file, { withFileTypes: true })).filter((d) => d.isFile()).map((d) => d.name)
+  // A folder no scan or project was opened from keeps its names to itself:
+  // only whether it holds the one file asked for is said.
+  const shown = await listable(file)
+  const names = shown ? all : []
   const listed = (list) => (list.length > 20 ? `${list.slice(0, 20).join(', ')} and ${list.length - 20} more` : list.join(', '))
   const pick = FOLDER_PICKS[command.name]
   if (!pick) throw { code: 'invalid_input', message: `path: ${file} is a folder — give a file${names.length ? ` in it: ${listed(names)}` : ''}.` }
-  const matches = names.filter((n) => pick.kinds.includes(extname(n).toLowerCase()))
+  const matches = all.filter((n) => pick.kinds.includes(extname(n).toLowerCase()))
   if (matches.length === 1) return join(file, matches[0])
   if (matches.length === 0) {
-    throw { code: 'invalid_input', message: `path: ${file} is a folder with no ${pick.what} file in it (${pick.kinds.join(', ')})${names.length ? ` — it holds ${listed(names)}` : ' — it is empty'}. Give the file’s path.` }
+    throw { code: 'invalid_input', message: `path: ${file} is a folder with no ${pick.what} file in it (${pick.kinds.join(', ')})${names.length ? ` — it holds ${listed(names)}` : shown ? ' — it is empty' : ''}. Give the file’s path.` }
   }
-  throw { code: 'invalid_input', message: `path: ${file} is a folder with ${matches.length} ${pick.what} files — give one of them by its path: ${listed(matches)}.` }
+  throw { code: 'invalid_input', message: `path: ${file} is a folder with ${matches.length} ${pick.what} files — give one of them by its path${shown ? `: ${listed(matches)}` : ''}.` }
 }
 
 /** How many near names a missing path's refusal lists at most, and how many
@@ -248,29 +252,35 @@ export async function nearNames(path) {
 }
 
 /** nearNames as a refusal's last sentence. */
-async function nearNote(path) {
+async function nearNote(path, listable = async () => true) {
   const { folder, missing, near } = await nearNames(path)
-  if (!folder) return ''
+  if (!folder || !(await listable(folder))) return ''
   if (near.length) return ` Near it: ${near.join(', ')}.`
   return ` ${folder} is there, with nothing in it named like ${missing}.`
 }
 
 /** The tool call's arguments as the command's input: a path read into the
  *  bytes it names. Returns the input, the input field the bytes go in, and
- *  the file read — a folder's one file, when the path named a folder. */
-export async function inputFor(command, args, { cwd }) {
+ *  the file read — a folder's one file, when the path named a folder.
+ *  `check(path)`, when given, refuses a file not to be opened — the path
+ *  given, then the file picked in a folder; `listable(folder)` says whether
+ *  a refusal may name the files in a folder (mcp.js). */
+export async function inputFor(command, args, { cwd, check, listable }) {
   const input = { ...(args ?? {}) }
   delete input.saveTo
   const bytesKey = bytesProperty(command)
   if (bytesKey) {
-    const file = await fileAt(command, absolute(String(input.path ?? ''), cwd))
+    const given = absolute(String(input.path ?? ''), cwd)
+    await check?.(given)
+    const file = await fileAt(command, given, listable)
+    if (file !== given) await check?.(file)
     delete input.path
     let bytes
     try {
       bytes = new Uint8Array(await readFile(file))
     } catch (e) {
       if (e.code !== 'ENOENT') throw { code: 'invalid_input', message: `Could not read ${file}: ${e.message}.` }
-      throw { code: 'invalid_input', message: `Could not read ${file}: there is no such file.${await nearNote(file)}` }
+      throw { code: 'invalid_input', message: `Could not read ${file}: there is no such file.${await nearNote(file, listable)}` }
     }
     input[bytesKey] = bytes
     if (command.input?.properties?.name && input.name === undefined) input.name = basename(file)
@@ -431,6 +441,12 @@ export const safeFileName = (name) => {
   return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(plain) ? `_${plain}` : plain
 }
 
+/** An extension as a returned file's is matched: in lower case, a STEP's
+ *  and a JPEG's two spellings taken alike. A file is written under its own
+ *  kind only, so an export whose text the agent steered (an element's name
+ *  in a CSV) never lands where a shell or the system runs it. */
+const sameKind = (ext) => ({ '.stp': '.step', '.jpeg': '.jpg' })[ext.toLowerCase()] ?? ext.toLowerCase()
+
 /** Write a returned file where the call asked, or into `outDir`; the result
  *  then says where, in place of the bytes. A file path given is written,
  *  over one there — but not over a picture, a mesh or a project unless
@@ -452,6 +468,10 @@ export async function saveFileResult(result, args, { cwd, outDir, check }) {
     target = await writeNew(folder, name, file.bytes)
   } else {
     target = given
+    const want = sameKind(extname(name))
+    if (sameKind(extname(target)) !== want) {
+      throw { code: 'invalid_input', message: `path: ${target} is refused: the file is ${want ? `a ${want} file` : 'a file with no extension'} (${name}) and is written under that extension only — give a path ending in ${want || 'no extension'}, or a folder.` }
+    }
     await check?.(target)
     await mkdir(dirname(target), { recursive: true })
     // A picture comes from a tool marked read-only, which a client may run

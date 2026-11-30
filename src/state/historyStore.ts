@@ -130,6 +130,12 @@ let group = 0
 let nextGroup = 0
 let paused = 0
 let epoch = 0
+/** How often the history was started afresh, and how many steps it let go
+ *  at its bottom (LIMIT, the byte budget) since: what tells a mark in it
+ *  (history.checkpoint) that steps made after it are gone. */
+let cleared = 0
+let dropped = 0
+export const historyLedger = (): { cleared: number; dropped: number } => ({ cleared, dropped })
 
 interface Hooks {
   getScope: () => Uint32Array | null
@@ -150,6 +156,8 @@ export const beginHistoryGroup = () => { group = ++nextGroup }
 export const endHistoryGroup = () => { group = 0 }
 export function clearHistory(): void {
   epoch++
+  cleared++
+  dropped = 0
   group = 0
   useHistory.setState((s) => ({ past: [], future: [], revision: s.revision + 1 }))
 }
@@ -169,7 +177,9 @@ function record(before: HistorySnapshot, after: HistorySnapshot, label: string, 
     if (stepGroup && !state.future.length && last?.group === stepGroup && last.workspace === workspace) {
       return { past: [...state.past.slice(0, -1), { ...last, before: { ...previous, ...last.before }, after: { ...last.after, ...next } }], future: [] }
     }
-    return { past: withinBudget([...state.past.slice(-(LIMIT - 1)), entry]), future: [] }
+    const past = withinBudget([...state.past.slice(-(LIMIT - 1)), entry])
+    dropped += state.past.length + 1 - past.length
+    return { past, future: [] }
   })
 }
 

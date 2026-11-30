@@ -112,4 +112,11 @@ describe('command input schemas', () => {
     const schema = obj({ at: oneOf([obj({ vertex: int() }, ['vertex'])]), file: bytes('f') }, ['at'], 'A command.')
     expect(JSON.parse(JSON.stringify(schema))).toEqual(schema)
   })
+
+  it('takes only a schema’s own fields, not what an object inherits', () => {
+    for (const key of ['constructor', '__proto__', 'toString']) {
+      const input = JSON.parse(`{"${key}": 1}`) as Record<string, unknown>
+      expect(validate(obj({ a: num() }), input)[0]).toContain(`input.${key}: not a known field`)
+    }
+  })
 })

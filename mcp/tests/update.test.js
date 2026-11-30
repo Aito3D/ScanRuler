@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { cpSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,6 +27,7 @@ import {
   runHandOff,
   runNpm,
   saveState,
+  signalReady,
   START_GRACE_MS,
   startUpdates,
   updatePolicy,
@@ -228,10 +229,10 @@ test('the hand-off passes the arguments and the exit code through, marked agains
     },
   })
   assert.deepEqual([spawned.file, spawned.args], ['node', ['/new/bin/scanruler-mcp.js', '--port', '7400']])
-  assert.equal(spawned.options.stdio, 'inherit')
+  assert.deepEqual(spawned.options.stdio, ['inherit', 'inherit', 'inherit', 'ipc'])
   assert.equal(spawned.options.env.KEEP, 'me')
   assert.equal(spawned.options.env[HANDED_OFF_ENV], '0.4.0')
-  child.emit('exit', 3, null)
+  child.emit('close', 3, null)
   assert.deepEqual(await out, { code: 3 })
 })
 
@@ -243,14 +244,37 @@ test('a copy that fails to start, or stops at once with an error, falls back and
   assert.match((await a).fallback, /could not start/)
   const early = fakeChild()
   const b = runHandOff({ plan: { bin: '/x', version: '0.4.1' }, argv: [], version: '0.4.0', env: {}, now: () => 0, spawnFn: () => early, markFailed: (v) => marked.push(v) })
-  early.emit('exit', 1, null)
+  early.emit('close', 1, null)
   assert.match((await b).fallback, /stopped with code 1/)
   assert.deepEqual(marked, ['0.4.1'])
   // A clean exit at once (the client closed it) is the copy's answer.
   const quick = fakeChild()
   const c = runHandOff({ plan: { bin: '/x', version: '0.4.1' }, argv: [], version: '0.4.0', env: {}, now: () => 0, spawnFn: () => quick })
-  quick.emit('exit', 0, null)
+  quick.emit('close', 0, null)
   assert.deepEqual(await c, { code: 0 })
+})
+
+test('a copy that said it was ready and then stops is passed on, not run again — the client’s first message is gone', async () => {
+  const marked = []
+  const child = fakeChild()
+  const out = runHandOff({ plan: { bin: '/x', version: '0.4.1' }, argv: [], version: '0.4.0', env: {}, now: () => 0, spawnFn: () => child, markFailed: (v) => marked.push(v) })
+  child.emit('message', 'scanruler-mcp:ready')
+  child.emit('close', 1, null)
+  assert.deepEqual(await out, { code: 1 })
+  assert.deepEqual(marked, [])
+})
+
+test('a copy handed to says it is ready once, and only when handed to', () => {
+  const sent = []
+  let disconnected = 0
+  const proc = { send: (m, done) => (sent.push(m), done()), disconnect: () => disconnected++ }
+  signalReady({}, proc)
+  assert.deepEqual(sent, [])
+  signalReady({ [HANDED_OFF_ENV]: '0.4.0' }, proc)
+  assert.deepEqual(sent, ['scanruler-mcp:ready'])
+  assert.equal(disconnected, 1, 'the channel let go, so it keeps nothing alive')
+  // Without a channel (not started by a launcher): nothing to say.
+  signalReady({ [HANDED_OFF_ENV]: '0.4.0' }, {})
 })
 
 test('a checkout makes no request, and the status says updates are off there', async () => {
@@ -300,12 +324,14 @@ test('the launcher, run for real, hands off to the fetched copy with the same ar
   const off = run(['--port', '7401'], { SCANRULER_MCP_NO_UPDATE: '1' })
   assert.doesNotMatch(off.stderr, /Starting scanruler-mcp/)
   assert.match(off.stderr, /src[\/]main\.js/)
-  // A copy that stops at once with an error: this one runs, and that one is
-  // not tried again.
+  // A copy that stops at once with an error: this one runs; once may be the
+  // moment, so that one is tried again, and not after its second.
   fake('process.exit(5)\n')
   const failed = run([])
   assert.match(failed.stderr, /scanruler-mcp 0\.4\.1 did not start \(it stopped with code 5 as it started\); running 0\.4\.0/)
   assert.match(failed.stderr, /src[\/]main\.js/)
+  assert.equal(loadState(config).failed, undefined)
+  assert.match(run([]).stderr, /did not start/)
   assert.deepEqual(loadState(config).failed, ['0.4.1'])
   assert.doesNotMatch(run([]).stderr, /Starting scanruler-mcp/)
 })
@@ -327,6 +353,8 @@ test('npm runs in a folder of this user’s own, never the shared temp folder', 
   // npm exec takes a package from node_modules in the folder it runs in, so
   // a planted /tmp/node_modules/scanruler-mcp would run as this user.
   assert.equal(cwd, join(config, 'npm-run'))
+  // Its own package.json: npm does not walk up to one in the home folder.
+  assert.equal(readFileSync(join(cwd, 'package.json'), 'utf8'), '{}\n')
   assert.notEqual(cwd, tmpdir())
   if (process.platform !== 'win32') assert.equal(statSync(cwd).mode & 0o077, 0, 'nobody else may write into it')
   // Where the folder cannot be made, the home folder rather than the temp one.

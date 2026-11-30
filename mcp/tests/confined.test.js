@@ -170,3 +170,34 @@ test('an export still running at the answer limit answers with its job, and its 
   assert.equal(done.result.file.path, target)
   assert.deepEqual([...(await readFile(target))], [1, 2, 3])
 })
+
+test('a returned file goes under its own extension only, and nowhere hidden or run at login, wherever the folder; an ordinary one outside the scan’s takes it', async () => {
+  for (const [path, why] of [
+    [join(dir, 'home', '.bashrc.d', 'a.stl'), /"\.bashrc\.d" is a hidden folder/],
+    [join(dir, 'home', '.docker', 'model.stl'), /"\.docker" holds/],
+    [join(dir, 'home', 'Library', 'LaunchAgents', 'model.stl'), /runs or reads what is in "launchagents"/],
+    [join(dir, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'model.stl'), /"start menu"/],
+    [join(scanDir, 'model.sh'), /written under that extension only/],
+    [join(scanDir, 'model'), /written under that extension only/],
+    [join(scanDir, 'model.stl:x.stl'), /colon/],
+  ]) {
+    const r = await call('export_stl', { path })
+    assert.equal(r.error, true, path)
+    assert.match(r.text, why, path)
+  }
+  // As the orchestrator writes: a job's folder, never a scan's.
+  const job = join(dir, 'jobs', 'job-1', 'snapshots', '1', 'Model.STL')
+  assert.equal((await call('export_stl', { path: job })).json.file.path, job)
+})
+
+test('a batch answer is not written over a file there unless overwrite is true', async () => {
+  const answer = join(dir, 'answers', 'kept.json')
+  await mkdir(join(dir, 'answers'), { recursive: true })
+  await writeFile(answer, '{"theirs":1}')
+  const refused = await call('scanruler_batch', { calls: [{ tool: 'demo_read', arguments: { points: [1] }, to: answer }] })
+  assert.match(refused.json.failed.error.message, /already there .* overwrite: true/)
+  assert.equal(await readFile(answer, 'utf8'), '{"theirs":1}')
+  const replaced = await call('scanruler_batch', { calls: [{ tool: 'demo_read', arguments: { points: [2] }, to: answer, overwrite: true }] })
+  assert.equal(replaced.json.results[0].ok, true)
+  assert.deepEqual(JSON.parse(await readFile(answer, 'utf8')), { got: [2] })
+})

@@ -26,7 +26,8 @@
 // — `job` the server's name for the change or batch the run is part of,
 // which keeps the run among the recent outcomes (session.recent), and
 // `deferred: true` on a run more changes follow straight after (see
-// CommandContext.deferred) — and
+// CommandContext.deferred), and `deadline` (ms since 1970) past which
+// the server no longer waits for the run — and
 // `{ id, method: 'list' }`, answered `{ id, result }` or `{ id, error }`, and
 // the page's `{ event: 'progress', id, text }` while a command runs, and
 // `{ event: 'visibility', hidden }` when the tab is hidden or shown again.
@@ -139,7 +140,8 @@ export function startBridge({ port, token, socket = (url) => new WebSocket(url),
     })
     try {
       const job = typeof message.job === 'string' && message.job ? message.job : undefined
-      const result = await runCommand(String(message.name), message.input ?? {}, progress, job, message.deferred === true)
+      const deadline = typeof message.deadline === 'number' && Number.isFinite(message.deadline) ? message.deadline : undefined
+      const result = await runCommand(String(message.name), message.input ?? {}, progress, job, message.deferred === true, deadline)
       const file = (result as { file?: { bytes?: unknown } } | null)?.file
       reply({ id, result: result as unknown }, file?.bytes instanceof Uint8Array ? 'result.file.bytes' : undefined)
     } catch (e) {

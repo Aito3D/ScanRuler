@@ -74,6 +74,7 @@ export function listCommands(): CommandInfo[] {
       ...(c.long ? { long: true } : {}),
       ...(c.names ? { names: c.names } : {}),
       ...(c.askForLess ? { askForLess: c.askForLess } : {}),
+      ...(!c.readOnly && c.history === false ? { history: false as const } : {}),
     }))
 }
 
@@ -154,7 +155,10 @@ function limited<T>(name: string, ms: number, abort: AbortController, run: () =>
  * caller's name for the work this run is part of — an agent's server sends
  * one with each run of a change or a batch — and keeps the run among the
  * recent outcomes under it. `deferred`: more changes follow straight after
- * this one (CommandContext.deferred).
+ * this one (CommandContext.deferred). `deadline` (ms since 1970): when the
+ * caller stops waiting — a change whose turn in the queue comes after it is
+ * refused, not run: its caller was answered `timeout` and may have rolled
+ * back what came before it.
  */
 export function runCommand(
   name: string,
@@ -162,18 +166,19 @@ export function runCommand(
   onProgress?: (text: string) => void,
   job?: string,
   deferred = false,
+  deadline?: number,
 ): Promise<unknown> {
-  const run = start(name, input, onProgress, deferred)
+  const run = start(name, input, onProgress, deferred, deadline)
   return job ? remember(job, name, run) : run
 }
 
-function start(name: string, input: unknown, onProgress: ((text: string) => void) | undefined, deferred: boolean): Promise<unknown> {
+function start(name: string, input: unknown, onProgress: ((text: string) => void) | undefined, deferred: boolean, deadline?: number): Promise<unknown> {
   const command = commands.get(name)
   if (!command) return Promise.reject(new CommandError('unknown_command', `There is no command "${name}".`))
   const errors = validate(command.input, input ?? {})
   if (errors.length) return Promise.reject(new CommandError('invalid_input', errors.join('; ')))
   const args = (input ?? {}) as Record<string, unknown>
-  if (command.readOnly) {
+  if (command.readOnly && !command.queues?.(args)) {
     const abort = new AbortController()
     const ctx: CommandContext = { progress: (text) => onProgress?.(text), signal: abort.signal, ...(deferred ? { deferred } : {}) }
     // Started at once where nothing is left to finish, as it always was.
@@ -183,7 +188,12 @@ function start(name: string, input: unknown, onProgress: ((text: string) => void
     ).catch((e) => Promise.reject(asCommandError(e)))
   }
   if (command.interrupts) return interrupt(name, command, args, onProgress)
-  const job = queue.then(() => inScene(command, () => execute(name, command, args, onProgress, deferred)))
+  const job = queue.then(() => {
+    if (deadline !== undefined && Date.now() > deadline) {
+      throw new CommandError('timeout', `${name} was not run: its turn came after its caller had stopped waiting for it.`)
+    }
+    return inScene(command, () => execute(name, command, args, onProgress, deferred))
+  })
   // A change given up on past its time may still be changing the session:
   // the next change waits for it to finish, or for one more of its time if
   // it never does, so their changes do not land in each other's steps.
@@ -306,7 +316,8 @@ async function guarded(
   useCommandActivity.setState({ running: { name, title: command.title, since: Date.now() }, progress: null })
   current = { name, deferred }
   try {
-    if (command.history === false) return await run()
+    // A read that queues (Command.queues) is no step either.
+    if (command.history === false || command.readOnly) return await run()
     let result: unknown
     await historyAsync(`Agent: ${command.label?.(input) ?? command.title.toLowerCase()}`, async () => {
       result = await run()

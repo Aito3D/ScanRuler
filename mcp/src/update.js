@@ -50,6 +50,10 @@ export const START_GRACE_MS = 3000
  *  bad --port, say — rather than failing to start: a copy handed to that
  *  ends with it is not marked failed. */
 export const USAGE_EXIT = 2
+/** What main throws when it refuses its arguments or settings: only this
+ *  exits with USAGE_EXIT — any other failure is a copy that is broken, and
+ *  a launcher that handed off to it falls back. */
+export class UsageError extends Error {}
 const FETCH_WITHIN_MS = 5 * 60 * 1000
 const STATE_FILE = 'update.json'
 /** Options that answer and exit: never handed off. */
@@ -127,7 +131,7 @@ export function updatePolicy({ argv = [], env = process.env, install }) {
 
 // ---- what is kept ---------------------------------------------------------------
 
-/** update.json: `{ checked, latest, ready?: { version, bin }, failed? }`. */
+/** update.json: `{ checked, latest, ready?: { version, bin }, failed?, stoppedEarly? }`. */
 export function loadState(dir = configDir()) {
   try {
     const kept = JSON.parse(readFileSync(join(dir, STATE_FILE), 'utf8'))
@@ -170,16 +174,41 @@ export function launchPlan({ argv = [], env = process.env, version, install, sta
   return { run: 'handoff', bin: ready.bin, version: ready.version }
 }
 
+/** What a copy handed to tells its launcher once it is about to read the
+ *  client's first message (signalReady). */
+const READY = 'scanruler-mcp:ready'
+
+/** In a copy handed to: tell the launcher that from now on stdin is this
+ *  copy's — past here a failure is passed on, never run again by the
+ *  launcher, which would find the client's first message gone. */
+export function signalReady(env = process.env, proc = process) {
+  if (!env[HANDED_OFF_ENV] || typeof proc.send !== 'function') return
+  const letGo = () => {
+    try {
+      proc.disconnect?.()
+    } catch {
+      // Gone already.
+    }
+  }
+  try {
+    proc.send(READY, letGo)
+  } catch {
+    letGo()
+  }
+}
+
 /** Run the copy at `plan.bin` in this one's place. Resolves `{ code }` with
  *  its exit code, or `{ fallback }` when it did not start — failed to
- *  spawn, or ended with an error within START_GRACE_MS, then marked failed
- *  so the next start does not try it again. */
+ *  spawn, or ended with an error within START_GRACE_MS before it said it
+ *  was ready (signalReady), so before it read anything of the client's;
+ *  markFailed then hears of it. */
 export function runHandOff({ plan, argv, version, env = process.env, spawnFn = spawn, now = Date.now, markFailed = () => {}, execPath = process.execPath }) {
   return new Promise((resolve) => {
     let child
     try {
       child = spawnFn(execPath, [plan.bin, ...argv], {
-        stdio: 'inherit',
+        // The channel only carries the child's word that it is ready.
+        stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
         env: { ...env, [HANDED_OFF_ENV]: version, [PARENT_ENV]: String(process.pid) },
         windowsHide: true,
       })
@@ -195,13 +224,19 @@ export function runHandOff({ plan, argv, version, env = process.env, spawnFn = s
       for (const [s, f] of signals) process.off(s, f)
       resolve(out)
     }
+    let ready = false
+    child.on('message', (m) => {
+      if (m === READY) ready = true
+    })
     child.once('error', (e) => done({ fallback: `could not start it: ${e?.message ?? e}` }))
-    child.once('exit', (code, signal) => {
+    // close, not exit: it comes once the channel is shut, so after the
+    // child's ready, however soon after it the child stopped.
+    child.once('close', (code, signal) => {
       // A copy that refused its arguments started well: this copy would
       // refuse them too, and by now the child may have read the client's
       // first message, so its code is passed on and the version kept.
       if (code === USAGE_EXIT) done({ code })
-      else if (code !== 0 && signal === null && now() - started < START_GRACE_MS) {
+      else if (!ready && code !== 0 && signal === null && now() - started < START_GRACE_MS) {
         markFailed(plan.version)
         done({ fallback: `it stopped with code ${code} as it started` })
       } else done({ code: code ?? 1 })
@@ -225,8 +260,11 @@ export async function launch(argv, { env = process.env, packageDir = PACKAGE_DIR
       version,
       env,
       markFailed: (v) => {
-        const failed = loadState(where).failed
-        saveState({ failed: [...(Array.isArray(failed) ? failed : []), v].slice(-5) }, where)
+        // One stop as it starts may be this computer's moment (a disk full,
+        // a file held): the version is given up on at its second.
+        const { failed, stoppedEarly } = loadState(where)
+        if (stoppedEarly !== v) saveState({ stoppedEarly: v }, where)
+        else saveState({ stoppedEarly: null, failed: [...(Array.isArray(failed) ? failed : []), v].slice(-5) }, where)
       },
     })
     if ('code' in out) return out.code
@@ -294,10 +332,13 @@ export function npmCommand(env = process.env, execPath = process.execPath, exist
  *  folder's own node_modules before the registry, so a shared one — the
  *  temp folder on Linux — would run a scanruler-mcp anyone planted there,
  *  as this user. The home folder when that one cannot be made. */
-export function npmFolder(env = process.env, make = mkdirSync) {
+export function npmFolder(env = process.env, make = mkdirSync, { exists = existsSync, write = writeFileSync } = {}) {
   const dir = join(configDir(env), 'npm-run')
   try {
     make(dir, { recursive: true, mode: 0o700 })
+    // A package.json of its own, so npm takes this folder as the project
+    // and does not walk up to one in the home folder.
+    if (!exists(join(dir, 'package.json'))) write(join(dir, 'package.json'), '{}\n')
     return dir
   } catch {
     return homedir()

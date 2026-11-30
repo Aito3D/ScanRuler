@@ -165,22 +165,25 @@ test('scanruler_write writes reports, and nothing an agent or a tool would act o
     await assert.rejects(access(join(dir, 'outside.md')))
   }
 
-  // A scan in a hidden folder gets its report beside it, as long as the
-  // folder is no agent's: only what is hidden below the scan is refused.
+  // A hidden folder, or an agent's, is opened from by no tool — it may hold
+  // credentials (~/.docker, ~/.ssh) — and names nothing of what it holds.
   const hidden = join(dir, '.local-scans')
   await mkdir(hidden, { recursive: true })
   await writeFile(join(hidden, 'part.stl'), Buffer.alloc(84))
+  await writeFile(join(hidden, 'config.json'), '{}')
   const elsewhere = await copy(join(dir, 'config-hidden'))
-  assert.equal((await elsewhere.call('scan_open', { path: join(hidden, 'part.stl'), discard: true })).error, false)
-  assert.equal((await elsewhere.call('scanruler_write', { path: 'report.md', text: 'x' })).error, false)
-  assert.equal((await elsewhere.call('scanruler_write', { path: '.below/report.md', text: 'x' })).error, true)
+  for (const path of [join(hidden, 'part.stl'), hidden, join(hidden, 'parts.stl')]) {
+    const refused = await elsewhere.call('scan_open', { path, discard: true })
+    assert.match(refused.text, /^invalid_input: path: .* is refused: .*hidden/, path)
+    assert.doesNotMatch(refused.text, /config\.json|part\.stl,/, path)
+  }
+  assert.equal((await elsewhere.call('scanruler_write', { path: 'report.md', text: 'x' })).error, true, 'no folder was kept')
 
-  // Opening or saving something in an agent's folder makes it no place to write.
   const agentFolder = join(dir, 'proj', '.claude', 'commands')
   await mkdir(agentFolder, { recursive: true })
   await writeFile(join(agentFolder, 'part.stl'), Buffer.alloc(84))
   const saved = await copy(join(dir, 'config-agent'))
-  assert.equal((await saved.call('scan_open', { path: join(agentFolder, 'part.stl'), discard: true })).error, false)
+  assert.match((await saved.call('scan_open', { path: join(agentFolder, 'part.stl'), discard: true })).text, /"\.claude" holds/)
   assert.equal((await saved.call('scanruler_write', { path: 'run.md', text: 'x' })).error, true)
   await assert.rejects(access(join(agentFolder, 'run.md')))
 })
