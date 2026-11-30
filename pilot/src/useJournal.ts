@@ -124,6 +124,8 @@ export interface JobSummary {
   model: string | null
   auth: 'subscription' | 'api_key' | null
   costUsd: number | null
+  /** What the person asked of a live run that it is still carrying out (absent from older servers): a stop, an acceptance, or a resume waiting for a slot. */
+  control?: 'stopping' | 'accepted' | 'waiting' | null
 }
 
 // Changes to the job list shown before the server has them; each is taken away when

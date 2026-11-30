@@ -108,6 +108,7 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                     <span className={`chip chip-${j.status}`}>{sending ? t.addScan.row : t.status[j.status as keyof typeof t.status] ?? j.status}</span>
                     {j.held && <small className="warn"> {t.queue.held}</small>}
                     {live && j.stage && <small> {t.stage[j.stage as keyof typeof t.stage]}</small>}
+                    {live && j.control && <small className="muted"> · {t.queue.control[j.control]}</small>}
                     {j.endReason && !live && (j.status !== 'done' || j.endReason === 'approved') && <small className="muted"> {t.reasons[j.endReason] ?? j.endReason}</small>}
                   </td>
                   <td>{j.withinPct === null ? '—' : `${j.withinPct.toFixed(1)}% ${t.within(fmt(j.tolerance ?? undefined, 2))}`}</td>
@@ -133,7 +134,8 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                         </button>
                       </>
                     )}
-                    {live && (
+                    {/* A run stopping or waiting for a slot has nothing to pause or resume: the window says what it is doing instead. */}
+                    {live && !j.control && (
                       <button onClick={() => control(j.jobId, j.status === 'running' ? 'pause' : 'resume')}>{j.status === 'running' ? t.controls.pause : t.controls.resume}</button>
                     )}
                     {j.status === 'queued' && (
@@ -141,7 +143,7 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                         {j.held ? t.queue.release : t.queue.hold}
                       </button>
                     )}
-                    {(j.status === 'queued' || live) && <button onClick={() => act({ action: 'cancel', jobId: j.jobId })}>{t.queue.cancel}</button>}
+                    {(j.status === 'queued' || (live && j.control !== 'stopping' && j.control !== 'accepted')) && <button onClick={() => act({ action: 'cancel', jobId: j.jobId })}>{t.queue.cancel}</button>}
                     {!live && j.status !== 'queued' && <button onClick={() => act({ action: 'requeue', jobId: j.jobId })}>{t.queue.requeue}</button>}
                     {!live && j.status !== 'queued' && (
                       <button

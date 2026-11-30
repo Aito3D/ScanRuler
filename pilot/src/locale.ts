@@ -414,6 +414,7 @@ export const t = {
     needServe: 'Settings need “eitri serve”.',
   },
   queue: {
+    control: { stopping: 'stopping', accepted: 'validated, exporting', waiting: 'waiting for a free slot' },
     title: 'Queue',
     empty: 'No jobs. Add a scan with the Scan button, or drop it in the inbox/ folder (eitri serve).',
     position: 'Rank',

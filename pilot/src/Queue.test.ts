@@ -98,3 +98,21 @@ test('a queued job holds; one on hold says so and releases', () => {
   assert.match(html, /on hold/)
   assert.match(html, /<button title="Let the queue start it in its turn">Release<\/button>/)
 })
+
+test('a live row says what the run is carrying out, and offers only what still makes sense', () => {
+  const html = queue([
+    job('s', { status: 'running', control: 'stopping' }),
+    job('v', { status: 'running', control: 'accepted' }),
+    job('w', { status: 'paused', control: 'waiting' }),
+    job('r', { status: 'running', control: null }),
+  ])
+  assert.match(text(rowOf(html, 's')), /Running.*· stopping/)
+  assert.doesNotMatch(rowOf(html, 's'), />Pause<|>Cancel</)
+  assert.match(text(rowOf(html, 'v')), /· validated, exporting/)
+  assert.doesNotMatch(rowOf(html, 'v'), />Pause<|>Cancel</)
+  // Waiting for a slot: no second Resume, but it can still be cancelled.
+  assert.match(text(rowOf(html, 'w')), /· waiting for a free slot/)
+  assert.doesNotMatch(rowOf(html, 'w'), />Resume</)
+  assert.match(rowOf(html, 'w'), />Cancel</)
+  assert.match(rowOf(html, 'r'), />Pause<\/button><button>Cancel</)
+})
