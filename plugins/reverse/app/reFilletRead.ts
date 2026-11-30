@@ -27,6 +27,21 @@ const STATIONS = 3
  *  more places is what says how well the round is known. */
 const FREE_STATIONS = 7
 
+/** What a round on an edge of any other shape may read off by, as a share
+ *  of the round, on top of the scatter of its places — added to its sigma.
+ *  Each place is read against the sharp body's faces, and how the scan's
+ *  noise falls about the round moves the reading more than its places'
+ *  scatter says: on a fan blade's foot on a cone, ±0.015 mm of noise, up
+ *  to 3.7 % at R0.6, 2.1 % at R1.1, 1.3 % at R2 (900 seeds). Without it a
+ *  fit refused one radius on that foot for a third of the seeds at R0.6;
+ *  with it none of 900 were, the worst within 0.73 of its two sigmas (0.30
+ *  at R1.1, 0.17 at R2), while an edge 10 % off the others is told apart
+ *  98 % of the time at R0.6 and always from R1.1 (reFilletFree.test.ts).
+ *  At 2 % the worst came within 0.89, at 1.5 % two were refused. Until
+ *  each place was taken on the edge itself (EdgeInfo.path) a curved edge
+ *  read its round off by up to 4 % besides, from the drawing's polyline. */
+const FREE_SYSTEMATIC = 0.025
+
 const MIDDLE_SHARE = 0.6
 
 /** The reaches a read is widened to, as multiples of the one asked, where
@@ -73,7 +88,7 @@ export function readEdgeOf(edge: EdgeInfo, topology: { faces: readonly FaceInfo[
     fingerprint: edge.fingerprint,
     ends: edge.ends,
     surfaces: edge.faces.map((h) => topology.faces.find((f) => f.hash === h)?.fingerprint),
-    ...(mesh?.faceHash ? { polyline: edge.polyline, faceHashes: edge.faces, mesh } : {}),
+    ...(mesh?.faceHash ? { polyline: edge.path ?? edge.polyline, faceHashes: edge.faces, mesh } : {}),
   }
 }
 
@@ -243,8 +258,10 @@ export async function readEdgeRound(
       ...wide,
       ...placed,
     }
-  const r = rounding(reading.radius, shape === 'chamfer' ? 'length' : 'radius', reading.sigma)
-  const round: EdgeRound = { radius: round4(reading.radius), sigma: round4(reading.sigma), nominal: r.nominal, off: r.off, sigmas: r.sigmas, residual: { rms: round4(reading.rms), points: reading.points } }
+  // An edge of any other shape reads off by a share of the round besides.
+  const sigma = free ? Math.hypot(reading.sigma, FREE_SYSTEMATIC * reading.radius) : reading.sigma
+  const r = rounding(reading.radius, shape === 'chamfer' ? 'length' : 'radius', sigma)
+  const round: EdgeRound = { radius: round4(reading.radius), sigma: round4(sigma), nominal: r.nominal, off: r.off, sigmas: r.sigmas, residual: { rms: round4(reading.rms), points: reading.points } }
   const sb = found.flatMap((x) => (x.setbacks ? [x.setbacks] : []))
   if (enough(sb.length)) {
     const s = [0, 1].map((k) => combineValues(sb.map((x) => ({ value: x.s[k], sigma: x.sigma[k], points: x.points, rms: x.rms })))!)
