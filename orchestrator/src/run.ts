@@ -494,8 +494,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           }
           if (!resume) proxy!.newSession()
           const swap = new AbortController()
-          /** This conversation's last turn was sent with more context than CONTEXT_RENEW_TOKENS. */
+          /** This conversation's context has grown by more than CONTEXT_RENEW_TOKENS since its first turn. */
           let long = false
+          let firstContext: number | null = null
           const renewTask = next === 'renew' ? continuedTask(sessionTask, await soFar()) : null
           const agent = await runAgent({
             kind: o.agent,
@@ -526,7 +527,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
                 seen.add(event.message.id)
                 used.turns++
                 used.tokens += weightedTokens(event.message.usage)
-                if (contextTokens(event.message.usage) > CONTEXT_RENEW_TOKENS) long = true
+                const context = contextTokens(event.message.usage)
+                firstContext ??= context
+                if (context - firstContext > CONTEXT_RENEW_TOKENS) long = true
                 journal.append('usage.recorded', { usage: event.message.usage, model: event.message.model, turn: used.turns })
               }
             },
@@ -539,7 +542,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
             next = long && !live.finished && !live.stopRequested ? 'renew' : 'resume'
             if (next === 'renew') {
               id = randomUUID()
-              journal.append('progress.reported', { message: `the agent's conversation passed ${CONTEXT_RENEW_TOKENS / 1000} k tokens of context: carried on in a fresh one` })
+              journal.append('progress.reported', { message: `the agent's conversation grew by ${CONTEXT_RENEW_TOKENS / 1000} k tokens of context: carried on in a fresh one` })
             }
             continue
           }
@@ -580,7 +583,11 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('stage.finished', { stage: 'validate', ok: v.met })
     let iteration = 0
     let correctionFailed = false
-    const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted && !correctionFailed
+    // A pass that leaves every measure as it was ends the corrections: on the bench, passes after one that changed
+    // nothing changed nothing either, and cost half the job (an agent keeping a place on purpose keeps it).
+    let unchanged = false
+    const measured = () => JSON.stringify([v.metrics.withinPct, v.metrics.p99, v.metrics.volumeErrorPct, v.metrics.worstPlace])
+    const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted && !correctionFailed && !unchanged
     while (mayGoOn() && iteration < budgets.maxCorrectionIterations && !overBudget()) {
       iteration++
       journal.append('stage.started', { stage: 'correct' })
@@ -588,7 +595,12 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         log(`criteria not met: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
         const fix = await session(structuralTask(partTask(), v.failed, v.review, criteria()))
         handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
+        const before = measured()
         v = await check('final', iteration, `final-${iteration}`)
+        if (measured() === before) {
+          unchanged = true
+          journal.append('progress.reported', { stage: 'correct', message: 'the correction pass changed nothing measured: corrections stop here' })
+        }
       } catch (e) {
         // The model built so far is still worth exporting for review: the corrections stop, the job goes on.
         correctionFailed = true

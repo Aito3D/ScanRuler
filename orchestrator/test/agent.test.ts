@@ -11,12 +11,12 @@ test('subscription mode strips the API key so the local login is used', () => {
   assert.equal(env.PATH, '/bin')
 })
 
-test('the agent gets only the upstream MCP server and no built-in tools', () => {
+test('the agent gets only the upstream MCP server and ToolSearch to load its schemas', () => {
   const args = claudeArgs(base)
   const after = (flag: string) => args[args.indexOf(flag) + 1]
   assert.ok(args.includes('--strict-mcp-config'))
-  assert.equal(after('--tools'), '')
-  assert.equal(after('--allowedTools'), 'mcp__eitri')
+  assert.equal(after('--tools'), 'ToolSearch')
+  assert.equal(after('--allowedTools'), 'mcp__eitri ToolSearch')
   assert.equal(after('--setting-sources'), 'local')
   assert.ok(!args.includes('--bare'))
   assert.ok(claudeArgs({ ...base, auth: 'api_key' }).includes('--bare'))

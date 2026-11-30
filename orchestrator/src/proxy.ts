@@ -382,7 +382,10 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
       const key = REPEATABLE_READS.has(tool) || STATIC_READS.has(tool) ? `${tool} ${JSON.stringify(args)}` : null
       const seen = key ? remembered.get(key) : undefined
       try {
-        if (refused.length) result = text(`Not available in Eitri: ${refused.join('; ')}. Nothing was run: Eitri opens the scan and writes every file itself, and questions go to log_open_question.`, true)
+        // Agents batch Eitri's own read_notes with app calls (6 to 15 times a job): say how, not why files are refused.
+        const ownInBatch = refused.filter((r) => OWN_TOOLS.some((t) => t.name === r))
+        if (ownInBatch.length) result = text(`${ownInBatch.join(', ')}: Eitri's own tool, not the app's. Call it on its own, never inside scanruler_batch. Nothing was run.`, true)
+        else if (refused.length) result = text(`Not available in Eitri: ${refused.join('; ')}. Nothing was run: Eitri opens the scan and writes every file itself, and questions go to log_open_question.`, true)
         else if (seen && !seen.told && JSON.stringify(seen.result).length > REPEAT_IN_FULL) {
           seen.told = true
           result = text(`Unchanged: nothing has changed the model since you made this same ${tool} call, and its answer above stands. Do not repeat it; if you no longer have that answer, call it once more.`)
@@ -469,7 +472,8 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     newSession: () => {
       first = true
       finishChecked = false
-      placesChecked = false
+      // placesChecked stays: an agent shown the places once and handing over anyway has judged them; each new
+      // session sent them back again (4 hand-overs refused on one real job).
       // A fresh conversation has none of the earlier answers; the model may have changed between sessions too.
       forgetReads(true)
     },

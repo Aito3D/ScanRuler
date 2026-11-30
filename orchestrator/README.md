@@ -29,9 +29,11 @@ The job itself lives in `jobs/<jobId>/`:
 - `journal.jsonl`: every event, one per line (schema in `shared/src/journal.ts`):
   stages, each tool call and its result, snapshots, progress lines, open
   questions, usage per turn, the agent's hand-over;
-- `snapshots/<n>/`: after each call that may change the model, `model.stl`
-  (draft tessellation) and, at checkpoints and at most once a minute,
-  `project.scanruler`; the feature list and metrics are in the journal event;
+- `snapshots/<n>/`: after a call that may change the model (at most every
+  2 minutes, taken once the agent has its answer), `model.stl` (draft
+  tessellation); at checkpoints also `model.step`; `project.scanruler` at
+  checkpoints and, between them, at most once a minute;
+  the feature list and metrics are in the journal event;
 - `agent-*.jsonl`: the agent's raw stream-json transcript.
 
 If the process dies, `eitri recover <jobId>` reloads the last saved project

@@ -64,7 +64,8 @@ test('a structural error goes to the agent once, then to review when the correct
   const { r, events } = await run({ EITRI_MOCK_HOLE: '8' }, { maxCorrectionIterations: 1 })
   assert.equal(r.status, 'needs_review')
   assert.equal(of(events, 'agent.ended').length, 2, 'one agent pass for what numbers could not fix')
-  assert.ok(of(events, 'budget.exceeded').some((e) => e.data.what === 'corrections'))
+  // The mock's pass changes nothing measured: the corrections stop there, as the budget would have stopped them.
+  assert.ok(of(events, 'progress.reported').some((e) => /changed nothing measured/.test(e.data.message)) || of(events, 'budget.exceeded').some((e) => e.data.what === 'corrections'))
   const end = of(events, 'job.finished')[0]
   assert.match(end.data.reason ?? '', /criteria not met: .*deviation/)
   assert.match(readFileSync(join(r.outDir, 'report.md'), 'utf8'), /Écart au 99e centile .* ✗/)

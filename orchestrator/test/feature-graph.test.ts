@@ -43,7 +43,7 @@ test('stepped shaft: two coaxial bosses Ø30 and Ø16 on one axis, end faces at 
   near(bosses[1].to - bosses[1].from, 15, 0.3, 'shaft length')
   assert.equal(g.axes.length, 1, 'one axis')
   assert.deepEqual(g.axes[0].radii.map((r) => Math.round(r)), [15, 8])
-  assert.deepEqual(g.axes[0].of.sort(), bosses.map((b) => b.id).sort(), 'the coaxial cylinders named')
+  assert.deepEqual(g.axes[0].of?.sort(), bosses.map((b) => b.id).sort(), 'the coaxial cylinders named')
   near(Math.hypot(g.axes[0].point[0], g.axes[0].point[1]), 0, 0.05, 'on the z axis')
   const heights = g.planes.filter((p) => Math.abs(p.normal[2]) > 0.99).map((p) => Math.round(Math.abs(p.offset))).sort((a, b) => a - b)
   assert.deepEqual(heights, [0, 10, 25])

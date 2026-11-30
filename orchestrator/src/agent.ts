@@ -62,9 +62,10 @@ export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|
 /** How long a process told to end (SIGTERM) has before it is killed: a CLI stuck in a hook or a hung request ignores the polite signal. */
 export const KILL_GRACE_MS = 10_000
 
-/** Past this much context in one turn (input, cache reads and writes), the conversation is carried on in a fresh one
- *  from the journal: every turn rereads it all (real jobs reread ~200 k tokens a turn, 278 M cache reads for 58 k out). */
-export const CONTEXT_RENEW_TOKENS = 120_000
+/** Once a conversation's context has grown this much past its first turn, it is carried on in a fresh one from the
+ *  journal: every turn rereads it all. Growth, not size: the system prompt and tool schemas alone are ~100 k tokens,
+ *  so a size limit near that renewed the conversation every few turns and the agent lost its thread. */
+export const CONTEXT_RENEW_TOKENS = 100_000
 /** The context one API message was sent with. */
 export const contextTokens = (u: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }) =>
   (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
@@ -104,8 +105,10 @@ export function claudeArgs(o: AgentOptions): string[] {
     '--output-format', 'stream-json', '--verbose',
     '--system-prompt', o.systemPrompt,
     '--mcp-config', o.mcpConfigPath, '--strict-mcp-config',
-    '--tools', '',
-    '--allowedTools', AGENT_TOOL_PATTERN,
+    // ToolSearch alone: with ENABLE_TOOL_SEARCH the MCP tools are listed by name and their schemas loaded when the
+    // agent asks, which takes a turn's fixed context from ~126 k tokens to ~7 k (every turn rereads it).
+    '--tools', 'ToolSearch',
+    '--allowedTools', `${AGENT_TOOL_PATTERN} ToolSearch`,
     '--max-turns', String(o.maxTurns),
     ...(o.session ? (o.session.resume ? ['--resume', o.session.id] : ['--session-id', o.session.id]) : ['--no-session-persistence']),
     // --bare skips user hooks, plugins and CLAUDE.md but reads no OAuth login,
@@ -177,7 +180,7 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
       : ['claude', claudeArgs(o)]
   // A tool call held by a pause can wait for hours: the client must not give up on it.
   // An answer over the CLI's limit is written to a file the agent cannot read back: the proxy cuts answers to it.
-  const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: String(24 * 3600_000), MAX_MCP_OUTPUT_TOKENS: String(MCP_OUTPUT_TOKENS), ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(command, args, { cwd: o.cwd, env: { ...agentEnv(o.auth), MCP_TOOL_TIMEOUT: String(24 * 3600_000), ENABLE_TOOL_SEARCH: 'true', MAX_MCP_OUTPUT_TOKENS: String(MCP_OUTPUT_TOKENS), ...o.env }, stdio: ['ignore', 'pipe', 'pipe'] })
   if (child.pid) o.onSpawn?.(child.pid)
   const transcript = createWriteStream(o.transcriptPath)
   // The transcript is a record only: a full disk loses it, not the run (an unhandled 'error' would end the process).
