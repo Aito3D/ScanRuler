@@ -182,9 +182,8 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
    *  project stays, the person may take that checkpoint as the result. */
   let periodicProject: { n: number; path: string } | null = null
 
-  /** checkpoint: the project and a STEP saved (a checkpoint may be taken as the result), and the score, when known
-   *  (`metrics`), left to the caller, who validated the model. */
-  const snapshot = async (afterTool: string, checkpoint: boolean, metrics?: Snapshot['metrics']) => {
+  /** checkpoint: the project and a STEP saved too (a checkpoint may be taken as the result). */
+  const snapshot = async (afterTool: string, checkpoint: boolean) => {
     const n = ++snapshotN
     unsnapped = null
     lastSnapshotAt = Date.now()
@@ -193,9 +192,10 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     const saveProject = checkpoint || Date.now() - lastProjectAt >= PROJECT_EVERY_MS
     // A STEP at checkpoints only: the window shows the others from their STL, and only a snapshot with a STEP and a
     // project can be taken as the result.
-    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.(), step: checkpoint, compare: !metrics })
+    // Every snapshot by the same quick compare, checkpoints too: a checkpoint's full review (~75 %) among quick
+    // compares (~41 %) made the window's best, its deltas and its timeline compare two scales.
+    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.(), step: checkpoint })
     if (s.project) lastProjectAt = Date.now()
-    if (metrics) s.metrics = { bodies: metrics.bodies, withinPct: metrics.withinPct, tolerance: metrics.tolerance, rms: metrics.rms, p95: metrics.p95 }
     const { stepMs: _ms, ...rest } = s
     journal.append('snapshot.created', { n, afterTool, dir, ...rest })
     // Only once the journal names the new project: a crash in between would leave recovery pointing at a deleted one.
@@ -284,7 +284,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         const metrics = (exit as { metrics?: Snapshot['metrics'] } | undefined)?.metrics ?? undefined
         const label = `checkpoint${args.label ? `: ${args.label}` : ''}`
         unsnapped = null
-        void serial(() => snapshot(label, true, metrics).catch((e) => journal.append('progress.reported', { message: `checkpoint not saved: ${e instanceof Error ? e.message : e}` })))
+        void serial(() => snapshot(label, true).catch((e) => journal.append('progress.reported', { message: `checkpoint not saved: ${e instanceof Error ? e.message : e}` })))
         // The feature list comes along: the agent need not ask for it after each group.
         const list = await up.call(FEATURE_LIST_TOOL, { detail: 'brief' }).catch(() => null)
         return text(JSON.stringify({ ...(metrics ? { metrics } : {}), ...(exit ? { exitCriteria: exit } : {}), features: list?.features ?? list }))

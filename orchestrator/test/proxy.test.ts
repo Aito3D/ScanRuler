@@ -241,19 +241,17 @@ test('changes close together share one snapshot, caught up at the next call afte
   }
 })
 
-test('a checkpoint takes its score from the validation, not a second read of the scan, and lists the features', async () => {
+test('a checkpoint answers with the validation, lists the features, and its snapshot reads the same quick compare as every other', async () => {
   const p = await setup({ bodies: true, snapshotEveryMs: 0, onCheckpoint: async () => ({ met: false, metrics: { bodies: 1, withinPct: 91.5, tolerance: 0.1, rms: 0.05, p95: 0.2, p99: 0.4 } }) })
   try {
     const cp = JSON.parse((await p.call('checkpoint')).text)
     assert.equal(cp.metrics.withinPct, 91.5)
     assert.deepEqual(cp.features, [{ name: 'Base' }])
-    assert.ok(!p.calls.includes('reverse_body_compare'))
     await p.proxy.settle()
-    assert.equal(p.of('snapshot.created').at(-1)?.data.metrics?.withinPct, 91.5)
+    // One scale on the timeline: the full review's 91.5 stays in the validation, not in the snapshot.
+    assert.ok(p.calls.includes('reverse_body_compare'), 'the checkpoint snapshot reads its quick compare')
+    assert.notEqual(p.of('snapshot.created').at(-1)?.data.metrics?.withinPct, 91.5)
     assert.ok(p.of('snapshot.created').at(-1)?.data.step !== undefined, 'a checkpoint asks for its STEP')
-    await p.call('reverse_feature_add')
-    await p.proxy.settle()
-    assert.ok(p.calls.includes('reverse_body_compare'), 'a snapshot between checkpoints reads its own score')
   } finally {
     await p.close()
   }
