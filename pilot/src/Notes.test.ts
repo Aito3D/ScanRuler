@@ -31,6 +31,8 @@ test('no notes: the invitation to talk to the agent, and a composer that waits f
 
 test('the composer says when a note will reach the agent', () => {
   assert.match(panel({ state: state({ status: 'queued' }) }), /The job is waiting its turn/)
+  // A note on a queued job waits in its inbox, which the journal does not show: it says so.
+  assert.match(panel({ state: state({ status: 'queued', notes: [note('a')] }) }), /Waiting in the job’s inbox/)
   for (const status of ['done', 'needs_review', 'failed'] as const) assert.match(panel({ state: state({ status }) }), /The job has ended: a note starts a correction pass/, status)
   assert.doesNotMatch(panel(), /waiting its turn|has ended/)
 })

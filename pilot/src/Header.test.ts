@@ -7,11 +7,14 @@ import type { JournalEvent } from '../../shared/src/journal.ts'
 import { emptyJobState, type JobState } from '../../shared/src/jobState.ts'
 import { updateBilling } from './server.ts'
 import { render, text } from './testRender.ts'
+import { usageOf } from './util.ts'
 
-const { Elapsed, RunUsage, AgentPicker, ProfilePicker, Controls, Review, Rescue } = await import('./Header.tsx')
+const Header = await import('./Header.tsx')
+const { Elapsed, RunUsage, AgentPicker, ProfilePicker, Controls, Review, Rescue } = Header
 
 const state = (o: Partial<JobState> = {}): JobState => ({ ...emptyJobState(), jobId: 'j1', ...o })
 let seq = 0
+const use = (events: JournalEvent[]) => usageOf(events, { currency: 'USD', models: {} })
 const usage = (input: number, output: number, o: Record<string, unknown> = {}) =>
   ({ seq: seq++, ts: '2026-01-01T10:00:00Z', type: 'usage.recorded', data: { usage: { input_tokens: input, output_tokens: output }, turn: 1, ...o } }) as JournalEvent
 
@@ -25,12 +28,12 @@ test('the run time: nothing before a run, ticking while it runs, fixed once it e
 })
 
 test('the run usage: tokens and turns, the cost when the CLI gave it', () => {
-  assert.equal(render(h(RunUsage, { events: [] })), '')
-  const html = render(h(RunUsage, { events: [usage(1000, 500, { usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 2000 }, total: true, turn: 5, costUsd: 0.123 })] }))
+  assert.equal(render(h(RunUsage, { usage: use([]) })), '')
+  const html = render(h(RunUsage, { usage: use([usage(1000, 500, { usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 2000 }, total: true, turn: 5, costUsd: 0.123 })]) }))
   assert.match(html, /^<span class="run-usage" title="Tokens and agent turns of this job">/)
   assert.equal(text(html), '3.5 k tokens · 5 turns · $0.12')
   // No price known: no cost.
-  assert.equal(text(render(h(RunUsage, { events: [usage(400, 100)] }))), '500 tokens · 1 turns')
+  assert.equal(text(render(h(RunUsage, { usage: use([usage(400, 100)]) }))), '500 tokens · 1 turns')
 })
 
 test('the job’s agent chip: the model and who pays, the switch shown while it runs', () => {
@@ -84,4 +87,13 @@ test('a failed job offers its snapshot on show as the good part, when it can be 
   // No project saved with it, or no queue to write the choice: said, and the button is off.
   assert.match(rescue({ usable: false }), /<button class="good" disabled="" title="No project was saved with this snapshot[^"]*">/)
   assert.match(rescue({ serving: false }), /<button class="good" disabled="" title="Choosing a final part needs the queue[^"]*">/)
+})
+
+test('the agent fields: the default model named, API credits offered only with a key', () => {
+  const { AgentFields } = Header
+  const agent = { models: [{ id: 'claude-a', label: 'A' }], defaultModel: 'claude-a', defaultAuth: 'subscription' as const, apiKey: false, onCreditExhausted: 'pause_queue' as const }
+  const html = render(h(AgentFields, { agent, model: '', setModel: () => {}, auth: '', setAuth: () => {}, disabled: false }))
+  assert.match(html, /<option value="" selected="">Default \(A\)<\/option><option value="claude-a">A<\/option>/)
+  assert.match(html, /<option value="api_key" disabled="">/)
+  assert.doesNotMatch(render(h(AgentFields, { agent: { ...agent, apiKey: true }, model: '', setModel: () => {}, auth: '', setAuth: () => {}, disabled: false })), /value="api_key" disabled/)
 })

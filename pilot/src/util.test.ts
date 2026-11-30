@@ -61,6 +61,14 @@ test('typing: a modifier key or a key in a form field is not a shortcut', () => 
     assert.deepEqual([key({ metaKey: true }), key({ ctrlKey: true }), key({ altKey: true })], [true, true, true])
     assert.deepEqual(['INPUT', 'TEXTAREA', 'SELECT'].map((n) => key({ target: new El(n) })), [true, true, true])
     assert.deepEqual([key({ target: new El('DIV') }), key({ target: new El('BUTTON') }), key({}), key({ target: { tagName: 'INPUT' } })], [false, false, false, false])
+    // While a modal dialog is open, no key is a shortcut.
+    const d = globalThis as { document?: unknown }
+    d.document = { querySelector: (q: string) => (q === '[aria-modal="true"]' ? {} : null) }
+    try {
+      assert.equal(key({}), true)
+    } finally {
+      delete d.document
+    }
   } finally {
     if (had) g.HTMLElement = saved
     else delete g.HTMLElement

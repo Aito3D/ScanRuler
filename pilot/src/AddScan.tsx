@@ -4,7 +4,9 @@
 // folder's scans go and queues it, so it runs exactly like a dropped file.
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons.tsx'
+import { AgentFields } from './Header.tsx'
 import { t } from './locale.ts'
+import { Modal } from './Modal.tsx'
 import { useServerInfo } from './server.ts'
 import type { ScanCheck } from './scanCheck.ts'
 import type { CheckReply } from './scanCheckWorker.ts'
@@ -146,6 +148,8 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
     setError(scans.length < all.length ? t.addScan.notScan(SCAN_EXTENSIONS.join(', ')) : null)
     if (scans.length) {
       setFiles(scans)
+      // `sent` holds indexes into the old list: the new files are all still to send.
+      setSent(new Set())
       setOpen(true)
     }
   }
@@ -252,80 +256,50 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
         </span>
       )}
       {open && (
-        <div className="modal-veil" onClick={close}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="add-scan-title" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === 'Escape' && close()}>
-            <h2 id="add-scan-title">{t.addScan.title}</h2>
-            <ul className="upload-files">
-              {files.map((f, i) => (
-                <li key={f.name + i}>
-                  <span>{f.name}</span>
-                  <small>{size(f.size)}</small>
-                  {sending && sending.i === i && <progress value={sending.p} max={1} />}
-                  {sent.has(i) && <span className="ok">✓</span>}
-                  <CheckNote check={checks.get(i)} />
-                </li>
+        <Modal labelledBy="add-scan-title" onClose={sending ? null : close}>
+          <h2 id="add-scan-title">{t.addScan.title}</h2>
+          <ul className="upload-files">
+            {files.map((f, i) => (
+              <li key={f.name + i}>
+                <span>{f.name}</span>
+                <small>{size(f.size)}</small>
+                {sending && sending.i === i && <progress value={sending.p} max={1} />}
+                {sent.has(i) && <span className="ok">✓</span>}
+                <CheckNote check={checks.get(i)} />
+              </li>
+            ))}
+          </ul>
+          <label className="field">
+            <span>{t.brief.label}</span>
+            <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} disabled={Boolean(sending)} />
+          </label>
+          <label className="field">
+            <span>{t.profile}</span>
+            <select value={profile || defaultProfile || ''} onChange={(e) => setProfile(e.target.value)} disabled={Boolean(sending)} autoFocus>
+              {profiles.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {t.profileOption(p.label, p.tolerance)}
+                </option>
               ))}
-            </ul>
-            <label className="field">
-              <span>{t.brief.label}</span>
-              <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} disabled={Boolean(sending)} />
-            </label>
-            <label className="field">
-              <span>{t.profile}</span>
-              <select value={profile || defaultProfile || ''} onChange={(e) => setProfile(e.target.value)} disabled={Boolean(sending)} autoFocus>
-                {profiles.map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.label} (±{p.tolerance} mm)
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="field-row">
-              <label className="field">
-                <span>{t.agent.model}</span>
-                <select value={model} onChange={(e) => setModel(e.target.value)} disabled={Boolean(sending)}>
-                  <option value="">
-                    {t.agent.defaultModel}
-                    {agent.defaultModel ? ` (${agent.models.find((m) => m.id === agent.defaultModel)?.label ?? agent.defaultModel})` : ''}
-                  </option>
-                  {agent.models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>{t.agent.billingLabel}</span>
-                <select value={auth} onChange={(e) => setAuth(e.target.value)} disabled={Boolean(sending)}>
-                  <option value="">
-                    {t.agent.defaultModel} ({t.agent.billing[agent.defaultAuth]})
-                  </option>
-                  <option value="subscription">{t.agent.billing.subscription}</option>
-                  <option value="api_key" disabled={!agent.apiKey}>
-                    {t.agent.billing.api_key}
-                    {agent.apiKey ? '' : ` — ${t.agent.noKey}`}
-                  </option>
-                </select>
-              </label>
-            </div>
-            <p className="muted small">{t.agent.billingExplain[(auth || agent.defaultAuth) as 'subscription' | 'api_key']}</p>
-            <label className="check">
-              <input type="checkbox" checked={first} onChange={(e) => setFirst(e.target.checked)} disabled={Boolean(sending)} /> {t.addScan.first}
-            </label>
-            {error && (
-              <p className="warn" role="alert">
-                {error}
-              </p>
-            )}
-            <div className="modal-actions">
-              <button onClick={() => (sending ? xhr.current?.abort() : close())}>{sending ? t.addScan.stop : t.controls.cancel}</button>
-              <button className="primary" onClick={send} disabled={Boolean(sending) || !files.length}>
-                {sending ? t.addScan.sending(sent.size + 1, files.length, Math.round(sending.p * 100)) : t.addScan.send(files.length)}
-              </button>
-            </div>
+            </select>
+          </label>
+          <AgentFields agent={agent} model={model} setModel={setModel} auth={auth} setAuth={setAuth} disabled={Boolean(sending)} />
+          <p className="muted small">{t.agent.billingExplain[(auth || agent.defaultAuth) as 'subscription' | 'api_key']}</p>
+          <label className="check">
+            <input type="checkbox" checked={first} onChange={(e) => setFirst(e.target.checked)} disabled={Boolean(sending)} /> {t.addScan.first}
+          </label>
+          {error && (
+            <p className="warn" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="modal-actions">
+            <button onClick={() => (sending ? xhr.current?.abort() : close())}>{sending ? t.addScan.stop : t.controls.cancel}</button>
+            <button className="primary" onClick={send} disabled={Boolean(sending) || !files.length}>
+              {sending ? t.addScan.sending(sent.size + 1, files.length, Math.round(sending.p * 100)) : t.addScan.send(files.length)}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </>
   )

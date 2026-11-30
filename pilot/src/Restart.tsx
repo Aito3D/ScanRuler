@@ -4,7 +4,9 @@
 // writes every setting before it queues the job, so the run starts with all of them.
 import { useState } from 'react'
 import type { JobState } from '../../shared/src/jobState.ts'
+import { AgentFields } from './Header.tsx'
 import { t } from './locale.ts'
+import { Modal } from './Modal.tsx'
 import { useServerInfo } from './server.ts'
 import { post } from './util.ts'
 
@@ -41,68 +43,38 @@ export function Restart({ jobId, state, serving }: { jobId: string; state: JobSt
         {t.restart.button}
       </button>
       {open && (
-        <div className="modal-veil" onClick={() => !sending && setOpen(false)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="restart-title" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === 'Escape' && !sending && setOpen(false)}>
-            <h2 id="restart-title">{t.restart.title}</h2>
-            <p className="muted small">{t.restart.explain}</p>
-            <label className="field">
-              <span>{t.brief.label}</span>
-              <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={5} maxLength={4000} placeholder={t.brief.placeholder} disabled={sending} autoFocus />
-            </label>
-            <label className="field">
-              <span>{t.profile}</span>
-              <select value={profile} onChange={(e) => setProfile(e.target.value)} disabled={sending}>
-                {profiles.map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.label} (±{p.tolerance} mm)
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="field-row">
-              <label className="field">
-                <span>{t.agent.model}</span>
-                <select value={model} onChange={(e) => setModel(e.target.value)} disabled={sending}>
-                  <option value="">
-                    {t.agent.defaultModel}
-                    {agent.defaultModel ? ` (${agent.models.find((m) => m.id === agent.defaultModel)?.label ?? agent.defaultModel})` : ''}
-                  </option>
-                  {agent.models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>{t.agent.billingLabel}</span>
-                <select value={auth} onChange={(e) => setAuth(e.target.value)} disabled={sending}>
-                  <option value="">
-                    {t.agent.defaultModel} ({t.agent.billing[agent.defaultAuth]})
-                  </option>
-                  <option value="subscription">{t.agent.billing.subscription}</option>
-                  <option value="api_key" disabled={!agent.apiKey}>
-                    {t.agent.billing.api_key}
-                    {agent.apiKey ? '' : ` — ${t.agent.noKey}`}
-                  </option>
-                </select>
-              </label>
-            </div>
-            {error && (
-              <p className="warn" role="alert">
-                {t.sendFailed(error)}
-              </p>
-            )}
-            <div className="modal-actions">
-              <button onClick={() => setOpen(false)} disabled={sending}>
-                {t.controls.cancel}
-              </button>
-              <button className="primary" onClick={send} disabled={sending}>
-                {t.restart.send}
-              </button>
-            </div>
+        <Modal labelledBy="restart-title" onClose={sending ? null : () => setOpen(false)}>
+          <h2 id="restart-title">{t.restart.title}</h2>
+          <p className="muted small">{t.restart.explain}</p>
+          <label className="field">
+            <span>{t.brief.label}</span>
+            <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={5} maxLength={4000} placeholder={t.brief.placeholder} disabled={sending} autoFocus />
+          </label>
+          <label className="field">
+            <span>{t.profile}</span>
+            <select value={profile} onChange={(e) => setProfile(e.target.value)} disabled={sending}>
+              {profiles.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {t.profileOption(p.label, p.tolerance)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <AgentFields agent={agent} model={model} setModel={setModel} auth={auth} setAuth={setAuth} disabled={sending} />
+          {error && (
+            <p className="warn" role="alert">
+              {t.sendFailed(error)}
+            </p>
+          )}
+          <div className="modal-actions">
+            <button onClick={() => setOpen(false)} disabled={sending}>
+              {t.controls.cancel}
+            </button>
+            <button className="primary" onClick={send} disabled={sending}>
+              {t.restart.send}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </>
   )

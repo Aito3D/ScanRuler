@@ -74,6 +74,8 @@ THREE.Mesh.prototype.raycast = acceleratedRaycast
 /** Deviation maps and converted models kept per job, so going back along the timeline asks for nothing again. */
 const DEVIATIONS_KEPT = 8
 const MODELS_KEPT = 6
+/** How long the timeline must rest on a snapshot before its model or map is asked for. */
+const LOAD_DELAY_MS = 150
 
 /** Faces meeting at more than this are an edge of the part; less, the facets of one curved face. */
 const CREASE_DEG = 30
@@ -143,13 +145,13 @@ const xyz = (p: Vec | THREE.Vector3) => (Array.isArray(p) ? p : p.toArray()).map
 function sayReading(r: Reading): string {
   switch (r.kind) {
     case 'diameter':
-      return `Ø ${mm(r.value)} mm`
+      return `Ø ${mm(r.value)} ${t.mm}`
     case 'radius':
-      return `R ${mm(r.value)} mm`
+      return `R ${mm(r.value)} ${t.mm}`
     case 'length':
-      return `${t.tools.reading.length} ${mm(r.value)} mm`
+      return `${t.tools.reading.length} ${mm(r.value)} ${t.mm}`
     case 'distance':
-      return `${mm(r.value)} mm`
+      return `${mm(r.value)} ${t.mm}`
     case 'angle':
       return `${r.deg.toFixed(2)}°`
     case 'delta':
@@ -465,12 +467,25 @@ export const Viewer = memo(function Viewer({
     }
   }, [])
 
+  /** Takes the model off the view and frees it. */
+  const dropModel = () => {
+    if (!model.current) return
+    world.current?.scene.remove(model.current)
+    disposeTree(model.current)
+    model.current = null
+    features.current = null
+  }
+
   // The scan, once per job, read off the main thread; the camera framed on it then, and never again.
   useEffect(() => {
     const w = world.current!
     // A new map per job: a deviation still arriving for the previous job lands in the old one.
     deviations.current = new Map()
     models.current = new Map()
+    // The previous job's model must not stay over this job's scan until this one's arrives.
+    dropModel()
+    setModelOf(null)
+    setModelReady((n) => n + 1)
     if (scan.current) {
       w.scene.remove(scan.current)
       disposeTree(scan.current)
@@ -481,7 +496,10 @@ export const Viewer = memo(function Viewer({
     return loadScan(
       `/api/jobs/${encodeURIComponent(jobId)}/scan.bin`,
       (g) => {
-        g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count * 3), 3))
+        // Grey until the map is painted: zeros would flash the scan black.
+        const colors = new Float32Array(g.getAttribute('position').count * 3)
+        for (let i = 0; i < colors.length; i += 3) GREY.toArray(colors, i)
+        g.setAttribute('color', new THREE.BufferAttribute(colors, 3))
         // The scan stays a matte measurement surface: little of the studio room on it.
         const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0, side: THREE.DoubleSide, envMapIntensity: 0.25 }))
         mesh.matrixAutoUpdate = false
@@ -504,16 +522,8 @@ export const Viewer = memo(function Viewer({
   useEffect(() => {
     const w = world.current!
     let stopped = false
-    const drop = () => {
-      if (model.current) {
-        w.scene.remove(model.current)
-        disposeTree(model.current)
-        model.current = null
-        features.current = null
-      }
-    }
     if (!snapshot?.hasModel) {
-      drop()
+      dropModel()
       setModelOf(null)
       setModelReady((n) => n + 1)
       return
@@ -539,31 +549,46 @@ export const Viewer = memo(function Viewer({
       return { faces, lines: new THREE.EdgesGeometry(faces, CREASE_DEG), cad: false, features: null }
     }
     const kept = models.current
-    let made = kept.get(snapshot.n)
-    if (!made) {
-      made = snapshot.hasStep ? fromStep().catch(fromStl) : fromStl()
+    const show = (made: Promise<MadeModel>) =>
+      made
+        .then(({ faces, lines, cad, features: f }) => {
+          if (stopped) return
+          dropModel()
+          // Indirect, so a hit's triangle is the mesh's own and names its B-rep face.
+          if (!faces.boundsTree) faces.computeBoundsTree({ indirect: true })
+          model.current = modelGroup(faces, lines)
+          features.current = f
+          w.scene.add(model.current)
+          setFromCad(cad)
+          setModelOf(snapshot.n)
+          setModelReady((n) => n + 1)
+        })
+        .catch(() => {
+          // Neither its STEP nor its mesh could be read: nothing more is coming for it, and another snapshot's model must not stand in.
+          if (stopped) return
+          dropModel()
+          setModelOf(snapshot.n)
+          setModelReady((n) => n + 1)
+        })
+    const had = kept.get(snapshot.n)
+    if (had) {
+      show(had)
+      return () => {
+        stopped = true
+      }
+    }
+    // Not made yet: started only once the timeline rests on it, so a drag across the snapshots fetches and meshes none of those passed.
+    const timer = setTimeout(() => {
+      const made = snapshot.hasStep ? fromStep().catch(fromStl) : fromStl()
       kept.set(snapshot.n, made)
       made.catch(() => kept.get(snapshot.n) === made && kept.delete(snapshot.n))
       // Dropping a kept model only forgets it: if it is on show, its own drop frees it.
       while (kept.size > MODELS_KEPT) kept.delete(kept.keys().next().value!)
-    }
-    made
-      .then(({ faces, lines, cad, features: f }) => {
-        if (stopped) return
-        drop()
-        // Indirect, so a hit's triangle is the mesh's own and names its B-rep face.
-        if (!faces.boundsTree) faces.computeBoundsTree({ indirect: true })
-        model.current = modelGroup(faces, lines)
-        features.current = f
-        w.scene.add(model.current)
-        setFromCad(cad)
-        setModelOf(snapshot.n)
-        setModelReady((n) => n + 1)
-      })
-      // Neither its STEP nor its mesh could be read: nothing more is coming for it.
-      .catch(() => !stopped && setModelOf(snapshot.n))
+      show(made)
+    }, LOAD_DELAY_MS)
     return () => {
       stopped = true
+      clearTimeout(timer)
     }
   }, [jobId, snapshot?.n, snapshot?.hasModel, snapshot?.hasStep])
 
@@ -615,7 +640,10 @@ export const Viewer = memo(function Viewer({
   // The section's outline in its plane: the scan's and the model's, drawn over everything, and flat for the profile.
   useEffect(() => {
     const w = world.current!
-    if (!clip.on) return setProfile(null)
+    if (!clip.on) {
+      setProfile(null)
+      return w.render()
+    }
     const drawn: THREE.LineSegments[] = []
     const i = { x: 0, y: 1, z: 2 }[clip.axis]
     // The profile's drawing axes: the two the plane holds, in order.
@@ -645,17 +673,21 @@ export const Viewer = memo(function Viewer({
       }
       return out
     }
-    if (shown.scan) flat.scan = outline(scan.current ?? undefined, scan.current, '#5bd0ff')
-    const solid = model.current?.getObjectByName('solid') as THREE.Mesh | undefined
-    if (shown.model) flat.model = outline(solid, model.current, '#ff8a3d')
-    setProfile(profileOpen ? flat : null)
-    w.render()
+    // Cut once a frame at most: a slider drag changes the plane faster than a large scan can be cut.
+    const raf = requestAnimationFrame(() => {
+      if (shown.scan) flat.scan = outline(scan.current ?? undefined, scan.current, '#5bd0ff')
+      const solid = model.current?.getObjectByName('solid') as THREE.Mesh | undefined
+      if (shown.model) flat.model = outline(solid, model.current, '#ff8a3d')
+      setProfile(profileOpen ? flat : null)
+      w.render()
+    })
+    // No render here: the next run (or the clip turned off) draws, so the outline does not blink while dragging.
     return () => {
+      cancelAnimationFrame(raf)
       for (const l of drawn) {
         l.removeFromParent()
         disposeTree(l)
       }
-      w.render()
     }
   }, [clip, snapshot?.scanPose, shown.scan, shown.model, scanReady, modelReady, profileOpen])
 
@@ -719,7 +751,7 @@ export const Viewer = memo(function Viewer({
         })
     }
     let stopped = false
-    Promise.all([get(snapshot.n), comparing ? get(compareTo!).catch(() => null) : null])
+    const load = () => Promise.all([get(snapshot.n), comparing ? get(compareTo!).catch(() => null) : null])
       .then(([d, ref]) => {
         if (stopped) return
         const h = histogram(d, range, tol)
@@ -735,8 +767,11 @@ export const Viewer = memo(function Viewer({
         paint(null, null, null)
         setPaintOf(snapshot.n)
       })
+    // A map still to download waits for the timeline to rest (see the model); one held repaints at once.
+    const timer = cache.has(snapshot.n) && (!comparing || cache.has(compareTo!)) ? (load(), undefined) : setTimeout(load, LOAD_DELAY_MS)
     return () => {
       stopped = true
+      clearTimeout(timer)
     }
   }, [jobId, snapshot?.n, snapshot?.hasModel, compareTo, comparing, shown.deviation, shown.thickness, thick, thickStats, minWall, outOnly, range, tol, scanReady])
 
@@ -1039,7 +1074,7 @@ export const Viewer = memo(function Viewer({
       : angle !== null
         ? { names: t.tools.name.angle, lines: [`${angle.toFixed(2)}°`] }
         : tool === 'probe' && probe
-          ? { names: t.tools.name.probe, lines: [`(${xyz(probe.point)})`, ...(probe.d === null ? [] : [`${t.tools.reading.deviation} ${probe.d >= 0 ? '+' : ''}${mm(probe.d)} mm`])] }
+          ? { names: t.tools.name.probe, lines: [`(${xyz(probe.point)})`, ...(probe.d === null ? [] : [`${t.tools.reading.deviation} ${probe.d >= 0 ? '+' : ''}${mm(probe.d)} ${t.mm}`])] }
           : null
   const two = mode !== 'overlay' && shown.scan && shown.model && snapshot?.hasModel
   return (
@@ -1106,7 +1141,27 @@ export const Viewer = memo(function Viewer({
       </div>
 
       {two && mode === 'curtain' && (
-        <div className="curtain" style={{ left: `${split * 100}%` }} onPointerDown={dragCurtain} role="separator" aria-orientation="vertical" aria-valuenow={Math.round(split * 100)} title={t.display.curtainHint}>
+        <div
+          className="curtain"
+          style={{ left: `${split * 100}%` }}
+          onPointerDown={dragCurtain}
+          role="separator"
+          aria-orientation="vertical"
+          aria-valuenow={Math.round(split * 100)}
+          aria-valuemin={5}
+          aria-valuemax={95}
+          aria-label={t.display.curtainHint}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            const step = e.key === 'ArrowLeft' ? -0.05 : e.key === 'ArrowRight' ? 0.05 : 0
+            if (!step) return
+            // The arrows are the timeline's too: here they move the curtain only.
+            e.preventDefault()
+            e.stopPropagation()
+            setSplit(Math.max(0.05, Math.min(0.95, split + step)))
+          }}
+          title={t.display.curtainHint}
+        >
           <span className="curtain-grip" />
           <span className="curtain-tag left">{t.show.scan}</span>
           <span className="curtain-tag right">{t.show.model}</span>

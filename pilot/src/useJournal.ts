@@ -81,7 +81,8 @@ export function useJournal(jobId: string | null): { events: JournalEvent[]; conn
           return
         }
         if (msg.type !== 'events' || !Array.isArray(msg.events) || !msg.events.length) return
-        after = Math.max(after, ...msg.events.map((e) => e.seq))
+        // The server sends events in seq order; spreading a whole journal into Math.max would overflow the stack.
+        after = Math.max(after, msg.events[msg.events.length - 1].seq)
         setHeld((h) => (h.jobId === jobId ? { ...h, events: [...h.events, ...msg.events!] } : h))
       }
       ws.onclose = () => {

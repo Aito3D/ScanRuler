@@ -213,7 +213,7 @@ export function NotesPanel({
                 <p>{n.reply}</p>
               </div>
             ) : (
-              <div className="msg-wait">{n.status === 'read' ? t.agentWorking : t.agentNotYet}</div>
+              <div className="msg-wait">{n.status === 'read' ? t.agentWorking : state.status === 'queued' ? t.inInbox : t.agentNotYet}</div>
             )}
           </li>
         ))}

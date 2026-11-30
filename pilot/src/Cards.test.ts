@@ -6,12 +6,13 @@ import { createElement as h } from 'react'
 import type { JournalEvent } from '../../shared/src/journal.ts'
 import { emptyJobState, type JobState } from '../../shared/src/jobState.ts'
 import { render, text } from './testRender.ts'
-import type { Snap } from './util.ts'
+import { usageOf, type Snap } from './util.ts'
 
 const { BriefCard, VerdictCard, CriteriaCard, HotspotsCard, FeaturesCard, UsageCard, Questions } = await import('./Cards.tsx')
 
 const state = (o: Partial<JobState> = {}): JobState => ({ ...emptyJobState(), jobId: 'j1', ...o })
 let seq = 0
+const use = (events: JournalEvent[]) => usageOf(events, { currency: 'USD', models: {} })
 const ev = (type: string, data: unknown) => ({ seq: seq++, ts: '2026-01-01T10:00:00Z', type, data }) as JournalEvent
 const snap = (n: number, metrics: Snap['data']['metrics']) => ev('snapshot.created', { n, afterTool: 't', dir: '', model: null, project: null, features: [], metrics, scanPose: null }) as Snap
 const validation = (o: Record<string, unknown> = {}) =>
@@ -113,16 +114,16 @@ test('the features: nothing without a list; sketches hidden, failures counted, c
 })
 
 test('the usage: nothing before the first turn, then tokens, rate, cache share and cost', () => {
-  assert.equal(render(h(UsageCard, { events: [], state: state(), now: 0 })), '')
+  assert.equal(render(h(UsageCard, { usage: use([]), state: state(), now: 0 })), '')
   const events = [ev('usage.recorded', { usage: { input_tokens: 10_000, output_tokens: 20_000, cache_read_input_tokens: 70_000 }, model: 'claude-x', turn: 12, total: true, costUsd: 1.5 })]
-  const html = render(h(UsageCard, { events, state: state({ runStarted: '2026-01-01T10:00:00Z', runEnded: '2026-01-01T10:10:00Z' }), now: 0 }))
+  const html = render(h(UsageCard, { usage: use(events), state: state({ runStarted: '2026-01-01T10:00:00Z', runEnded: '2026-01-01T10:10:00Z' }), now: 0 }))
   assert.match(html, /<h2>Usage<\/h2><small class="muted">claude-x<\/small>/)
   assert.match(text(html), /12turns100 ktokens10\.0 ktokens \/ min88%from cache/)
   assert.match(text(html), /in 80\.0 k · out 20\.0 k · cost \$1\.50/)
   assert.match(html, /<p class="billing auth-subscription"><b>Claude subscription<\/b>/)
   assert.match(text(html), /API-equivalent value: \$1\.50, not billed\./)
   // Unpriced and not timed: no rate, a hint to add the price; on API credits no "not billed".
-  const unpriced = render(h(UsageCard, { events: [ev('usage.recorded', { usage: { input_tokens: 5, output_tokens: 5 }, turn: 1 })], state: state({ runAuth: 'api_key' }), now: 0 }))
+  const unpriced = render(h(UsageCard, { usage: use([ev('usage.recorded', { usage: { input_tokens: 5, output_tokens: 5 }, turn: 1 })]), state: state({ runAuth: 'api_key' }), now: 0 }))
   assert.match(text(unpriced), /—tokens \/ min/)
   assert.match(unpriced, /Add the model’s price to orchestrator\/config\.local\.json/)
   assert.match(unpriced, /<p class="billing auth-api_key"><b>API credits<\/b>/)

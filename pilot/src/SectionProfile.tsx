@@ -133,7 +133,7 @@ export function SectionProfile({ profile, onClose }: { profile: Profile; onClose
           <g className="profile-scale">
             <line x1={view.x + view.w * 0.04} x2={view.x + view.w * 0.04 + bar} y1={view.y + view.h * 0.95} y2={view.y + view.h * 0.95} vectorEffect="non-scaling-stroke" />
             <text x={view.x + view.w * 0.04} y={view.y + view.h * 0.95 - view.h * 0.02} fontSize={view.h * 0.05}>
-              {bar} mm
+              {bar} {t.mm}
             </text>
           </g>
         </svg>

@@ -135,7 +135,7 @@ export function Legend({
         <label title={t.display.rangeHint}>
           ±
           <RangeInput range={range} setRange={setRange} />
-          mm
+          {t.mm}
         </label>
         {rangeSet && (
           <button className="link" onClick={() => setRange(null)}>
@@ -273,7 +273,7 @@ export function ThicknessLegend({ stats, failed, minWall, setMinWall }: { stats:
         <label title={t.thickness.minHint}>
           {t.thickness.min}
           <RangeInput range={minWall} setRange={setMinWall} />
-          mm
+          {t.mm}
         </label>
       </div>
     </div>

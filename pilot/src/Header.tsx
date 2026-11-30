@@ -5,8 +5,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AuthMode, JournalEvent } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
 import { t } from './locale.ts'
-import { useBilling, useServerInfo } from './server.ts'
-import { clock, modelLabel, money, post, sendToJob, tokens, usageOf, useNow, type UsageEvent } from './util.ts'
+import { useBilling, useServerInfo, type AgentInfo } from './server.ts'
+import { clock, modelLabel, money, post, sendToJob, tokens, useNow, type Usage, type UsageEvent } from './util.ts'
 
 /** How long the run has taken: ticking while it runs, its final time once it ended. `now` is for tests; left out, it keeps its own clock. */
 export function Elapsed({ state, now }: { state: JobState; now?: number }) {
@@ -20,10 +20,8 @@ export function Elapsed({ state, now }: { state: JobState; now?: number }) {
   )
 }
 
-/** Next to the run time: the tokens used and the agent's turns. */
-export function RunUsage({ events }: { events: JournalEvent[] }) {
-  const { pricing } = useServerInfo()
-  const u = useMemo(() => usageOf(events, pricing), [events, pricing])
+/** Next to the run time: the tokens used and the agent's turns (usageOf, worked out once for the page). */
+export function RunUsage({ usage: u }: { usage: Usage }) {
   if (!u.turns && !u.input) return null
   return (
     <span className="run-usage" title={t.agent.usageHint}>
@@ -104,6 +102,38 @@ export function AgentPicker({ jobId, state, events }: { jobId: string; state: Jo
   )
 }
 
+/** The AI model and who pays, as a new run will take them; '' leaves each to the server's default. */
+export function AgentFields({ agent, model, setModel, auth, setAuth, disabled }: { agent: AgentInfo; model: string; setModel: (m: string) => void; auth: string; setAuth: (a: string) => void; disabled: boolean }) {
+  return (
+    <div className="field-row">
+      <label className="field">
+        <span>{t.agent.model}</span>
+        <select value={model} onChange={(e) => setModel(e.target.value)} disabled={disabled}>
+          <option value="">{modelLabel(null, agent)}</option>
+          {agent.models.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        <span>{t.agent.billingLabel}</span>
+        <select value={auth} onChange={(e) => setAuth(e.target.value)} disabled={disabled}>
+          <option value="">
+            {t.agent.defaultModel} ({t.agent.billing[agent.defaultAuth]})
+          </option>
+          <option value="subscription">{t.agent.billing.subscription}</option>
+          <option value="api_key" disabled={!agent.apiKey}>
+            {t.agent.billing.api_key}
+            {agent.apiKey ? '' : ` — ${t.agent.noKey}`}
+          </option>
+        </select>
+      </label>
+    </div>
+  )
+}
+
 /** The tolerance profile the job is judged by; it can change until the job ends. */
 export function ProfilePicker({ jobId, state }: { jobId: string; state: JobState }) {
   const { profiles, defaultProfile } = useServerInfo()
@@ -123,7 +153,7 @@ export function ProfilePicker({ jobId, state }: { jobId: string; state: JobState
       >
         {profiles.map((p) => (
           <option key={p.name} value={p.name}>
-            {p.label} (±{p.tolerance} mm)
+            {t.profileOption(p.label, p.tolerance)}
           </option>
         ))}
       </select>

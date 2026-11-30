@@ -18,10 +18,17 @@ import { StageBar } from './Stages.tsx'
 import { Timeline, type CompareSpec } from './Timeline.tsx'
 import { useQueueInfo, useServerInfo } from './server.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
-import { clock, fmt, sendToJob, store, typing } from './util.ts'
+import { clock, fmt, sendToJob, store, typing, usageOf } from './util.ts'
 import { Viewer, type Marker, type ViewSnapshot, type ViewStats } from './Viewer.tsx'
 
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
+
+/** State that belongs to one job: kept with its job, so on a switch even the first render reads the initial value. */
+function useJobState<T>(jobId: string | null, initial: T): [T, (v: T) => void] {
+  const [held, setHeld] = useState({ jobId, v: initial })
+  const set = useCallback((v: T) => setHeld({ jobId, v }), [jobId])
+  return [held.jobId === jobId ? held.v : initial, set]
+}
 
 /** A system notification when any job ends, so a long run need not be watched. */
 function useEndNotifications(jobs: JobSummary[] | null): { on: boolean; toggle: () => void; supported: boolean } {
@@ -34,7 +41,7 @@ function useEndNotifications(jobs: JobSummary[] | null): { on: boolean; toggle: 
       const before = seen.current.get(j.jobId)
       seen.current.set(j.jobId, j.status)
       if (on && (before === 'running' || before === 'paused') && (j.status === 'done' || j.status === 'needs_review' || j.status === 'failed'))
-        new Notification(`Eitri — ${t.status[j.status as keyof typeof t.status]}`, { body: `${j.jobId}${j.withinPct === null ? '' : ` · ${j.withinPct.toFixed(1)}%`}`, tag: j.jobId })
+        new Notification(t.notifyTitle(t.status[j.status as keyof typeof t.status]), { body: `${j.jobId}${j.withinPct === null ? '' : ` · ${j.withinPct.toFixed(1)}%`}`, tag: j.jobId })
     }
   }, [jobs, on])
   const toggle = async () => {
@@ -82,7 +89,7 @@ export function App() {
     // A job just opened, or its journal just loaded, says where it stands without notifying.
     if (r.jobId !== jobId || r.above === null || !connected) reached.current = { jobId, above }
     else if (above !== null) {
-      if (above && !r.above && notify.on && running) new Notification(`Eitri — ${t.targetReached}`, { body: `${jobId} · ${lastPct!.toFixed(1)}% ≥ ${target}%`, tag: `${jobId}-target` })
+      if (above && !r.above && notify.on && running) new Notification(t.notifyTitle(t.targetReached), { body: `${jobId} · ${lastPct!.toFixed(1)}% ≥ ${target}%`, tag: `${jobId}-target` })
       r.above = above
     }
   }, [jobId, target, lastPct, connected, running, notify.on])
@@ -98,9 +105,9 @@ export function App() {
   }, [jobId, state.status, events.length])
 
   // The timeline follows the head until the person scrubs back.
-  const [chosen, setChosen] = useState<number | null>(null)
-  const [compare, setCompare] = useState<CompareSpec>('none')
-  const [stats, setStats] = useState<ViewStats | null>(null)
+  const [chosen, setChosen] = useJobState<number | null>(jobId, null)
+  const [compare, setCompare] = useJobState<CompareSpec>(jobId, 'none')
+  const [stats, setStats] = useJobState<ViewStats | null>(jobId, null)
   const [focus, setFocus] = useState<{ point: [number, number, number]; seq: number } | null>(null)
   const [selectedNote, setSelectedNote] = useState<string | null>(null)
   /** The bottom of the side column: the notes thread (the operator's line to the agent), the activity, the brief. */
@@ -114,18 +121,16 @@ export function App() {
   // Replies seen while the notes were on show; the rest are new.
   const [seenReplies, setSeenReplies] = useState<Record<string, number>>({})
   const newReplies = jobId ? Math.max(0, replies - (seenReplies[jobId] ?? 0)) : 0
+  // A job's replies when its journal first loads are not news: only those arriving after, unseen, are.
+  const journalLoaded = connected && events.length > 0
   useEffect(() => {
-    if (panel === 'notes' && jobId && (seenReplies[jobId] ?? -1) !== replies) setSeenReplies((s) => ({ ...s, [jobId]: replies }))
-  }, [panel, jobId, replies, seenReplies])
+    if (!jobId || !journalLoaded) return
+    if (panel === 'notes' ? seenReplies[jobId] !== replies : seenReplies[jobId] === undefined) setSeenReplies((s) => ({ ...s, [jobId]: replies }))
+  }, [panel, jobId, replies, seenReplies, journalLoaded])
   // A note picked on the scan is brought into view in the list.
   useEffect(() => {
     if (selectedNote) document.getElementById(`note-${selectedNote}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [selectedNote])
-  useEffect(() => {
-    setChosen(null)
-    setCompare('none')
-    setStats(null)
-  }, [jobId])
   const live = chosen === null
   const snapIdx = live ? snaps.length - 1 : snaps.findIndex((s) => s.data.n === chosen)
   const snap = snaps[snapIdx]
@@ -153,7 +158,7 @@ export function App() {
     setPicking(false)
     setQuick(null)
   }, [jobId])
-  const markers = useMemo<Marker[]>(() => {
+  const pins = useMemo<Marker[]>(() => {
     // One pin per place; the note's text on the first, its number on the others.
     const pins: Marker[] = state.notes.flatMap((n, i) =>
       n.anchor.kind === 'region' && !(hideDone && isDone(n))
@@ -173,13 +178,18 @@ export function App() {
     const labelled = quick === null
     return [...pins, ...draft.places.map((p, k): Marker => ({ id: k ? `draft~${k}` : 'draft', point: p.point, normal: p.normal, radius: draft.radius, status: 'draft', ...(labelled ? { text: k ? '' : draft.text.trim() } : {}) }))]
   }, [state.notes, draft, hideDone, quick])
+  // Rebuilt on every journal event (the notes are read again): the memoised viewer gets a new list only when a pin changed.
+  const pinsKey = JSON.stringify(pins)
+  const markers = useMemo(() => pins, [pinsKey])
   const latestFeatures = useMemo(() => {
     const f = snaps.at(-1)?.data.features
     return Array.isArray(f) ? (f as { name?: string }[]).map((x) => x.name).filter((x): x is string => Boolean(x)) : []
   }, [snaps])
 
   // The map follows the profile picked at the top, even before a snapshot is judged by it.
-  const { profiles, defaultProfile } = useServerInfo()
+  const { profiles, defaultProfile, pricing } = useServerInfo()
+  // Worked out once per event for the header and the usage card.
+  const usage = useMemo(() => usageOf(events, pricing), [events, pricing])
   const profileTol = profiles.find((p) => p.name === (state.profile ?? defaultProfile))?.tolerance
   const view: ViewSnapshot | null = useMemo(
     () => (snap ? { n: snap.data.n, hasModel: Boolean(snap.data.model), hasStep: Boolean(snap.data.step), scanPose: snap.data.scanPose ?? null, tolerance: profileTol ?? snap.data.metrics?.tolerance ?? 0.1 } : null),
@@ -263,7 +273,7 @@ export function App() {
           {state.endReason === 'approved' ? t.review.approved : t.status[state.status]}
         </span>
         <Elapsed state={state} />
-        <RunUsage events={events} />
+        <RunUsage usage={usage} />
         {jobId && <AgentPicker key={`agent:${jobId}`} jobId={jobId} state={state} events={events} />}
         {!connected && jobId && running && <span className="warn">{t.disconnected}</span>}
         <span className="spacer" />
@@ -281,7 +291,7 @@ export function App() {
               {t.report}
             </a>
             <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/model.step`} download title={t.stepHint}>
-              STEP
+              {t.stepButton}
             </a>
           </>
         )}
@@ -373,7 +383,7 @@ export function App() {
             <HotspotsCard stats={stats} onGo={(point) => setFocus({ point, seq: Date.now() })} onNote={noteHere} />
             <FeaturesCard features={snap?.data.features} events={events} fit={state.lastValidation?.byFeature ?? null} target={state.lastValidation?.criteria.minWithinPct ?? null} />
             <Questions events={events} />
-            <UsageCard events={events} state={state} />
+            <UsageCard usage={usage} state={state} />
           </div>
           <div className="card bottom-panel">
             <div className="panel-tabs" role="tablist">
@@ -409,6 +419,7 @@ export function App() {
               )}
               {panel === 'activity' && (
                 <Feed
+                  key={`feed:${jobId}`}
                   events={events}
                   onSnap={(n) => {
                     setTab('job')

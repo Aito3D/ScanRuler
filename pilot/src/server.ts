@@ -45,6 +45,9 @@ const EMPTY: ServerInfo = {
   agent: { models: [], defaultModel: null, defaultAuth: 'subscription', apiKey: false, onCreditExhausted: 'pause_queue' },
 }
 let asked: Promise<ServerInfo> | null = null
+const RETRY_MIN_MS = 1000
+const RETRY_MAX_MS = 30_000
+let retryMs = RETRY_MIN_MS
 const infoReaders = new Set<() => void>()
 /** After the settings change the defaults: every reader, mounted or not, asks the server again. */
 export const forgetServerInfo = () => {
@@ -62,10 +65,16 @@ export function useServerInfo(): ServerInfo {
   }, [])
   useEffect(() => {
     asked ??= fetch('/api/profiles')
-      .then((r) => r.json())
-      .then((j: Partial<ServerInfo>) => ({ ...EMPTY, ...j, pricing: j.pricing ?? EMPTY.pricing, agent: j.agent ?? EMPTY.agent }))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((j: Partial<ServerInfo>) => {
+        retryMs = RETRY_MIN_MS
+        return { ...EMPTY, ...j, pricing: j.pricing ?? EMPTY.pricing, agent: j.agent ?? EMPTY.agent }
+      })
       .catch(() => {
+        // Not answered (the server starting, say): every reader asks again a little later, rather than keep nothing for good.
         asked = null
+        setTimeout(forgetServerInfo, retryMs)
+        retryMs = Math.min(retryMs * 2, RETRY_MAX_MS)
         return EMPTY
       })
     let live = true

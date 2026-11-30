@@ -18,7 +18,9 @@ export const clock = (ms: number) => {
   const [h, m, sec] = [Math.floor(t / 3600), Math.floor((t % 3600) / 60), t % 60]
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`
 }
-export const typing = (e: KeyboardEvent) => e.metaKey || e.ctrlKey || e.altKey || (e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))
+/** A key that is not a shortcut: with a modifier, typed in a field, or while a modal dialog is open (its keys are its own). */
+export const typing = (e: KeyboardEvent) =>
+  e.metaKey || e.ctrlKey || e.altKey || (e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) || (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]') !== null)
 
 /** The time now, once a second, while `on`. */
 export function useNow(on: boolean): number {
@@ -107,6 +109,8 @@ export function usageOf(events: JournalEvent[], pricing: ServerInfo['pricing']) 
     estimated,
   }
 }
+
+export type Usage = ReturnType<typeof usageOf>
 
 // The thresholds sit where rounding would carry into the next unit (999 500 is "1.0 M", not "1000 k"); a rate per minute is no whole number.
 export const tokens = (n: number) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)} M` : n >= 999.5 ? `${(n / 1000).toFixed(n >= 99_950 ? 0 : 1)} k` : String(Math.round(n)))

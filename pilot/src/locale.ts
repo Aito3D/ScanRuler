@@ -9,6 +9,13 @@ export const t = {
   noJobs: 'No jobs yet. Run “eitri run <scan>”, or start “eitri serve” and add a scan.',
   loading: 'Loading…',
   disconnected: 'Connection lost, retrying…',
+  /** The unit every length is shown in. */
+  mm: 'mm',
+  /** A system notification's title. */
+  notifyTitle: (what: string) => `Eitri — ${what}`,
+  /** A tolerance profile in a list. */
+  profileOption: (label: string, tolerance: number) => `${label} (±${tolerance} mm)`,
+  stepButton: 'STEP',
 
   status: {
     queued: 'Queued',
@@ -287,6 +294,7 @@ export const t = {
     title: 'Fit',
     source: (n: number) => `snapshot ${n} · quick compare`,
     deltaHint: 'Since the previous snapshot',
+    delta: (points: string) => `${points} pt`,
     target: (pct: number) => `target ${pct}%`,
     best: (pct: string) => `best ${pct}%`,
   },
@@ -317,7 +325,6 @@ export const t = {
   live: 'Live',
   followLive: 'Follow live',
 
-  metrics: 'Measurements',
   within: (tol: string) => `within ±${tol} mm`,
   rms: 'RMS (mm)',
   p95: 'p95 (mm)',
@@ -327,7 +334,6 @@ export const t = {
   turns: 'turns',
   tokensIn: 'in',
   tokensOut: 'out',
-  cached: 'cached',
 
   controls: {
     pause: 'Pause',
@@ -356,7 +362,6 @@ export const t = {
     approved: 'Approved',
   },
 
-  notes: 'Notes',
   panel: { notes: 'Notes', activity: 'Activity', brief: 'Brief' },
   openNotes: (n: number) => `${n} open: the agent has not resolved ${n === 1 ? 'it' : 'them'} yet`,
   newReplies: (n: number) => (n === 1 ? '1 reply' : `${n} replies`),
@@ -393,10 +398,9 @@ export const t = {
   noteStatus: { pending: 'Queued', read: 'In progress', applied: 'Done', declined: 'Declined' },
   showDone: (n: number) => `Show ${n} done`,
   hideDone: 'Hide done',
-  reply: 'Reply:',
   showOnScan: 'Show on the scan',
-  notesOnScan: (n: number) => (n === 1 ? '1 on the scan' : `${n} on the scan`),
   notesBefore: 'The job is waiting its turn: the note goes to the agent when it starts.',
+  inInbox: 'Waiting in the job’s inbox: the agent reads it when the run starts. Until then it shows only in this window, and not after a reload.',
   notesAfter: 'The job has ended: a note starts a correction pass on this result.',
   /** The orchestrator's end reasons, as the journal words them. */
   reasons: {
@@ -461,7 +465,6 @@ export const t = {
     correction: 'correction',
     noQueue: 'Queue actions need “eitri serve”.',
   },
-  noNotes: 'No notes.',
 
   elapsed: 'Run time',
   profile: 'Profile',
@@ -481,7 +484,6 @@ export const t = {
   notMet: 'not met',
   queuePaused: (why: string) => `Queue paused: ${why}.`,
   resumeQueue: 'Resume the queue',
-  activity: 'Activity',
   questions: 'Open questions',
   assumed: 'assumed:',
   feed: {
