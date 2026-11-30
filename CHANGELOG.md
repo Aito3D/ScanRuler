@@ -7,6 +7,54 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Agent server: tighter file rules** (2026-11-30). A file a tool writes
+  must end in that file's own extension, and nothing is written, read or
+  opened in hidden, tool, credential or login-autostart folders, wherever
+  they are in the path. A folder opened from is no longer remembered for
+  reads when it is hidden or a tool's own, and open tools no longer list
+  the names in folders they were not opened from. A batch call's `to` no
+  longer replaces an existing file unless `overwrite: true`. A batch
+  rollback marks undone only the calls the page took back, and
+  `history.restore` refuses when steps after the checkpoint were dropped
+  or the history started afresh. A change the server stopped waiting for
+  is refused on the page instead of running later. A newer server copy
+  that fails after it started reading is no longer replaced by the older
+  one, and a version is given up only after it fails to start twice.
+  `scan_query` and `scan_fit_surface` refuse a zero normal;
+  `scan_query` with `mark`, `export_step` with `style` and
+  `deviation_volume` wait behind running changes.
+- **Large files and fits** (2026-11-30). GLB files with more than about
+  16.8 million vertices no longer have their triangles silently scrambled.
+  Length fields in millimetres no longer show float noise such as
+  "3.8100000000000005". Fitting a cylinder that steps along its axis is
+  faster on dense scans, and snapping to an edge after a click far off no
+  longer stalls.
+- **2D Measure and viewer fixes** (2026-11-30). A half-drawn element
+  follows a new calibration or profile. A touch the browser takes over no
+  longer adds or deletes a pick, frees a spline tangent, opens a
+  dimension's editor or selects a note, and a brush stroke cancelled that
+  way ends. Escape on a right-click menu closes only the menu. The
+  selected circle's outline sits on the circle.
+- **Reverse engineer fixes** (2026-11-30). A build shared out to helper
+  kernels no longer loses an imported STEP file's text, and a helper whose
+  kernel crashed starts a fresh one. A sketch arc the solver turned to a
+  negative radius keeps its ends. Tube trace reads a U-bend's bends and
+  stops a closed ring after one turn. Editing a feature with an index pick
+  on another body reads that body as it stood at the feature; refitting an
+  extrude's end in an update reads the regions it is given. A project with
+  an unknown feature kind, or plan regions `plan.set` would refuse, is
+  refused when opened. Volume compare remembers the part as it stood when
+  it started; a grip named twice in a network edit is removed once; sketch
+  lines behind the camera can no longer be picked; a pole or cone apex no
+  longer counts as an open edge.
+- **Mesh Tools fixes** (2026-11-30). Shrink / expand refuses a distance
+  where the part is thinner than twice the distance (or a gap narrower),
+  instead of turning it inside out. Hollow refuses a wall thinner than
+  twice the grid a large part is read on, names the thinnest wall that
+  works, and reports the grid. Wrap finds the right triangle on fine grids
+  far from the origin and no longer shows as running after the mesh
+  changed under it. A mesh both open and wrongly wound is told to Fill
+  holes and Flip normals.
 - **Agent server keeps to its folders** (2026-11-29). Files a call writes
   (exports, project saves, pictures, `saveTo`, a batch's `to`) are refused
   in hidden or tool folders and for agents' and tools' own files, and a
