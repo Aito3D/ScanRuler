@@ -583,8 +583,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('stage.finished', { stage: 'validate', ok: v.met })
     let iteration = 0
     let correctionFailed = false
-    // A pass that leaves every measure as it was ends the corrections: on the bench, passes after one that changed
-    // nothing changed nothing either, and cost half the job (an agent keeping a place on purpose keeps it).
+    // A pass that leaves every measure as it was, when only a place fails, ends the corrections: an agent keeping a
+    // place on purpose keeps it (on the bench, 3 such passes changed nothing and cost half the job). Where the
+    // share within or the deviation fails too, a pass that changed nothing can still be followed by one that helps.
     let unchanged = false
     const measured = () => JSON.stringify([v.metrics.withinPct, v.metrics.p99, v.metrics.volumeErrorPct, v.metrics.worstPlace])
     const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted && !correctionFailed && !unchanged
@@ -597,7 +598,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
         const before = measured()
         v = await check('final', iteration, `final-${iteration}`)
-        if (measured() === before) {
+        if (measured() === before && v.failed.every((f) => f.criterion === 'place')) {
           unchanged = true
           journal.append('progress.reported', { stage: 'correct', message: 'the correction pass changed nothing measured: corrections stop here' })
         }
