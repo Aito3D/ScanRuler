@@ -401,7 +401,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           const planCwd = mkdtempSync(join(tmpdir(), 'eitri-plan-'))
           const answer = await runPlanner({
             systemPrompt: PLANNER_SYSTEM_PROMPT,
-            input: plannerInput(graph, criteria(), notes, live.brief),
+            input: plannerInput(graph, { part: profileOf(cfg, live.profile).profile.label, ...criteria() }, notes, live.brief),
             cwd: planCwd,
             auth: o.auth,
             model: state.agentModel ?? cfg.agent.planModel ?? agentModel,

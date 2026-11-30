@@ -376,8 +376,7 @@ export interface Snapshot {
 
 /** What the model looks like now, from read-only calls only, so the agent's
  *  undo history and workspaces are left as they are. Writes into `dir`. */
-/** compare false: no score read here, the caller has one (a checkpoint's validation reads the model anyway). */
-export async function captureSnapshot(up: Upstream, dir: string, { saveProject: save, tolerance, step: wantStep = false, compare = true }: { saveProject: boolean; tolerance?: number; step?: boolean; compare?: boolean }): Promise<Snapshot> {
+export async function captureSnapshot(up: Upstream, dir: string, { saveProject: save, tolerance, step: wantStep = false }: { saveProject: boolean; tolerance?: number; step?: boolean }): Promise<Snapshot> {
   const quiet = <T>(p: Promise<T>) => p.catch(() => null)
   const list = await quiet(up.call('reverse_feature_list', { detail: 'brief' }))
   const bodies = await quiet(up.call('reverse_build'))
@@ -395,7 +394,7 @@ export async function captureSnapshot(up: Upstream, dir: string, { saveProject: 
       step = (await quiet(up.call('reverse_export_step', { verify: false, path: join(dir, 'model.step') })))?.file?.path ?? null
       stepMs = Date.now() - t0
     }
-    const c = compare ? await quiet(up.call('reverse_body_compare', { detail: 'score', ...(tolerance ? { tolerance } : {}) })) : null
+    const c = await quiet(up.call('reverse_body_compare', { detail: 'score', ...(tolerance ? { tolerance } : {}) }))
     // withinShare: the read vertices within tolerance, a fraction (within is their count).
     const share = num(c?.withinShare)
     if (c) metrics = { bodies: nBodies, withinPct: share === undefined ? undefined : share * 100, tolerance: num(c.tolerance), rms: num(c.rms), p95: num(c.p95) }
@@ -548,6 +547,8 @@ Rules:
 - Work by importance, biggest first. A missing feature is worth more than any refinement: a hole, pocket, slot, knockout or cut the model has not made (an excess place), or a boss, rib, ear or flange it lacks (a missing place), deep or large against T. Model every such feature before any blend, small round or sub-millimetre adjustment, and before finishing look over the scan and the review's places once more for one you have not modelled.
 - The scan is not the design. Shallow wide offsets (a few T deep), rough or noisy patches, warping, wear, dents and broken edges are scan or part defects: do not model them or chase them for score; model the intended part and say so in finish_job.
 - Model it straight and true. A moulded or printed part is often warped: faces that are meant flat (a base, a mating face, a rim) are flat, walls parallel, holes round, on nominal planes and axes, not following the warp.
+- Draft is design, not warp. On a cast or moulded part read it with scan_draft { pull } before the first extrude and put it on the walls (draftDeg) at the measured angle: a drafted wall is never modelled as a step or as a vertical wall with a cut under it.
+- A crack or break line (a part broken and glued back) is damage. Never trace it into a sketch, never fill or cut along it; take sections away from it. When it lies on a mirror plane, measure the half away from it and mirror.
 - Symmetry: where the feature graph finds a mirror plane and the part reads symmetric, build one half and mirror it (or mirror the features), so both sides stay equal. A broken or badly scanned side is rebuilt from the good one; its restored material goes under deliberate in finish_job.
 - Blends come last but are not skipped: read the rounds the scan shows (reverse_body_fillet_read) and model them at their measured radius. Then, if the task gives an edge break, round every other sharp outside edge with it, except edges that must stay sharp (a seat, a mating or locating edge); name those in finish_job.
 - A freeform part (the graph finds few planes and cylinders, or the plan says freeform) is not forced out of extrudes: take the surface route the guide describes (reverse_network_suggest_creases, reverse_network_create, scan_fit_surface, section stacks).
@@ -562,7 +563,7 @@ Answer with JSON only, no prose, in this shape:
 {"archetype": "prismatic | turned | sheet | moulded | freeform | other",
  "groups": [{"name": "…", "features": [{"kind": "sketch | extrude | revolve | hole | fillet | chamfer | shell | draft | pattern | mirror | other", "purpose": "…", "basis": "graph ids", "values": {"…": number}}]}],
  "assumptions": ["…"]}
-Order the groups as the part should be built: base body first, then cuts and holes, then edge treatments. Every hole cylinder and every pocket or cut the graph shows gets a feature in the plan. Plan only what the graph shows: no rounds, chamfers or drafts unless a cylinder, a plane or a note shows them (the graph's notes say why). Round values to their likely design values and say so in assumptions where the scan alone does not settle it. Keep it short.`
+Order the groups as the part should be built: base body first, then cuts and holes, then edge treatments. Every hole cylinder and every pocket or cut the graph shows gets a feature in the plan. Plan only what the graph shows: no rounds or chamfers unless a cylinder, a plane or a note shows them (the graph's notes say why). Draft is the exception: a cast, moulded or 3D-printed-from-mould part (the tolerance profile's part, the brief, or walls leaning a degree or two off the pull) has draft on its walls; plan it as draft read with scan_draft, never as a step, a constant thickness or a taper to ignore. A part broken and glued back has a crack: plan every outline across it as one continuous profile, measured away from the crack (one half mirrored when the crack lies on a mirror plane). Round values to their likely design values and say so in assumptions where the scan alone does not settle it. Keep it short.`
 
 export function plannerInput(graph: unknown, criteria: unknown, notes: { text: string; priority: string }[], brief: string | null = null): string {
   return `Feature graph:\n${JSON.stringify(graph)}\n\nTolerance profile: ${JSON.stringify(criteria)}\n\n${brief ? `${briefText(brief)}\n\n` : ''}Notes from the person: ${notes.length ? JSON.stringify(notes) : 'none'}`

@@ -63,9 +63,9 @@ export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|
 export const KILL_GRACE_MS = 10_000
 
 /** Once a conversation's context has grown this much past its first turn, it is carried on in a fresh one from the
- *  journal: every turn rereads it all. Growth, not size: the system prompt and tool schemas alone are ~100 k tokens,
- *  so a size limit near that renewed the conversation every few turns and the agent lost its thread. */
-export const CONTEXT_RENEW_TOKENS = 100_000
+ *  journal: every turn rereads it all. Growth, not size: what a session starts with is fixed. 100 k renewed a job
+ *  three times in 15 min (section pictures grow it fast), each time losing the agent's thread. */
+export const CONTEXT_RENEW_TOKENS = 150_000
 /** The context one API message was sent with. */
 export const contextTokens = (u: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }) =>
   (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
