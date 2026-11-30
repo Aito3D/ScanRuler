@@ -4,8 +4,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from './locale.ts'
 import { updateBilling, useBilling } from './server.ts'
+import { money } from './util.ts'
 
-const usd = (v: number) => v.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+const usd = (amount: number) => money({ amount, currency: 'USD' })
 
 export function BillingChip() {
   const b = useBilling()
@@ -13,6 +14,7 @@ export function BillingChip() {
   const [balance, setBalance] = useState('')
   const [error, setError] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
     const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
@@ -23,8 +25,16 @@ export function BillingChip() {
   const c = b.credits
   const low = c !== null && (c.leftUsd < 10 || c.leftUsd < c.balanceUsd * 0.1)
   return (
-    <div className="billing-chip" ref={box}>
-      <button className={`chip-btn auth-${b.defaultAuth}${low ? ' low' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open} title={t.billing.hint}>
+    <div
+      className="billing-chip"
+      ref={box}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !open) return
+        setOpen(false)
+        trigger.current?.focus()
+      }}
+    >
+      <button ref={trigger} className={`chip-btn auth-${b.defaultAuth}${low ? ' low' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open} title={t.billing.hint}>
         {t.billing.chip(b.defaultAuth === 'api_key' ? t.agent.billing.api_key : t.agent.billing.subscription)}
         {c && <b>{t.billing.left(usd(Math.max(0, c.leftUsd)))}</b>}
       </button>

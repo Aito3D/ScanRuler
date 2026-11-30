@@ -39,6 +39,7 @@ export function JobPicker({ jobs, value, onPick }: { jobs: JobSummary[]; value: 
   const [filter, setFilter] = useState('')
   const [active, setActive] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   const groups = useMemo(() => {
     const f = filter.trim().toLowerCase()
     return jobGroups(f ? jobs.filter((j) => j.jobId.toLowerCase().includes(f) || jobName(j.jobId).toLowerCase().includes(f)) : jobs)
@@ -61,12 +62,17 @@ export function JobPicker({ jobs, value, onPick }: { jobs: JobSummary[]; value: 
     setActive(value)
     setOpen(true)
   }
+  // Closed from the menu: the keyboard goes back to the button that opened it, not to the page's top.
+  const close = () => {
+    setOpen(false)
+    trigger.current?.focus()
+  }
   const pick = (id: string) => {
     onPick(id)
-    setOpen(false)
+    close()
   }
   const key = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') return setOpen(false)
+    if (e.key === 'Escape') return close()
     if (e.key === 'Enter' && active && flat.includes(active)) return pick(active)
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
     e.preventDefault()
@@ -78,6 +84,7 @@ export function JobPicker({ jobs, value, onPick }: { jobs: JobSummary[]; value: 
   return (
     <div className="job-picker" ref={root}>
       <button
+        ref={trigger}
         className="jp-button"
         aria-haspopup="listbox"
         aria-expanded={open}

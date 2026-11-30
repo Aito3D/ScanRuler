@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Notes to the agent: the thread and its composer, and the quick note a right click opens on the scan.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { NoteAnchor, NotePriority } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
 import { Icon } from './icons.tsx'
@@ -15,9 +15,18 @@ export const EMPTY_DRAFT: Draft = { text: '', priority: 'correction', anchorKind
 export const PLACES_MAX = 21
 /** A note the agent has finished with, applied or declined. */
 export const isDone = (n: { status: string }) => n.status === 'applied' || n.status === 'declined'
+type SetDraft = Dispatch<SetStateAction<Draft>>
+
+/** Empties the composer for a note on its way; the returned function brings the note back if it is refused,
+ *  unless the composer moved on meanwhile (another job opened, a new note begun): that is not overwritten. */
+export function clearForSend(draft: Draft, setDraft: SetDraft): () => void {
+  const cleared = { ...EMPTY_DRAFT, priority: draft.priority, radius: draft.radius }
+  setDraft(cleared)
+  return () => setDraft((now) => (now === cleared ? draft : now))
+}
 
 /** A note written where the right click was, on one place. */
-export function QuickNote({ jobId, at, draft, setDraft, onClose }: { jobId: string; at: { x: number; y: number; failed?: string }; draft: Draft; setDraft: (d: Draft) => void; onClose: (failed?: string) => void }) {
+export function QuickNote({ jobId, at, draft, setDraft, onClose }: { jobId: string; at: { x: number; y: number; failed?: string }; draft: Draft; setDraft: SetDraft; onClose: (failed?: string) => void }) {
   const error = at.failed ?? null
   const place = draft.places[0]
   const cancel = () => {
@@ -29,11 +38,11 @@ export function QuickNote({ jobId, at, draft, setDraft, onClose }: { jobId: stri
     if (!place || !draft.text.trim()) return
     const { text, priority } = draft
     const anchor: NoteAnchor = { kind: 'region', point: place.point, radius: draft.radius, ...(place.normal ? { normal: place.normal } : {}) }
-    setDraft({ ...EMPTY_DRAFT, priority: draft.priority, radius: draft.radius })
+    const restore = clearForSend(draft, setDraft)
     onClose()
     const err = await sendToJob(jobId, 'notes', { text, priority, anchor }, 'note.created', (noteId) => ({ noteId, text, priority, anchor }))
     if (err) {
-      setDraft(draft)
+      restore()
       onClose(err)
     }
   }
@@ -93,7 +102,7 @@ export function NotesPanel({
   /** The job's journal has come: what the thread holds then is not new. */
   loaded?: boolean
   draft: Draft
-  setDraft: (d: Draft) => void
+  setDraft: SetDraft
   picking: boolean
   setPicking: (on: boolean) => void
   features: string[]
@@ -126,12 +135,12 @@ export function NotesPanel({
   const send = async () => {
     if (!anchor || !draft.text.trim()) return
     const { text, priority } = draft
-    setDraft({ ...EMPTY_DRAFT, priority: draft.priority, radius: draft.radius })
+    const restore = clearForSend(draft, setDraft)
     setPicking(false)
     const err = await sendToJob(jobId, 'notes', { text, priority, anchor }, 'note.created', (noteId) => ({ noteId, text, priority, anchor }))
     setError(err)
     // Refused: the note leaves the thread and its text comes back to the composer.
-    if (err) setDraft(draft)
+    if (err) restore()
   }
   const thread = useRef<HTMLOListElement>(null)
   // The thread keeps its newest message in view, as a chat does.

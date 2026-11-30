@@ -4,7 +4,7 @@
 // curtain, or side by side. Its camera is the person's own: loading a new
 // snapshot never moves it. Renders only when something changed. The world
 // itself (renderer, cameras, draw) is in world.ts, the panels in ViewerPanels.tsx.
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import * as THREE from 'three'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -14,12 +14,13 @@ import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { applyLighting, applyLook, DEFAULT_LOOK, STYLES, type Look } from './look.ts'
 import { angleAt, readOne, relate, type Geo, type Measured, type Reading, type Vec } from './measure.ts'
-import { changeColor, deviationColor, disposeTree, findHotspots, GREY, loadScan, meshStep, niceStep, QUIET } from './scene.ts'
+import { changeColor, deviationColor, disposeTree, findHotspots, findThickness, GREY, loadScan, meshStep, niceStep, QUIET, thicknessColor } from './scene.ts'
+import { thicknessStats } from './thickness.ts'
 import { litFace, modelGroup, originGroup, pinsGroup, thickEdge } from './layers.ts'
 import { sectionSegments } from './section.ts'
 import { SectionProfile, type Profile } from './SectionProfile.tsx'
 import { typing, useSaved } from './util.ts'
-import { KeysHelp, Legend, LookMenu, MeasurePanel, SectionBar, type Clip } from './ViewerPanels.tsx'
+import { KeysHelp, Legend, LookMenu, MeasurePanel, SectionBar, ThicknessLegend, type Clip } from './ViewerPanels.tsx'
 import { createWorld, type Cast, type Click, type CompareMode, type World } from './world.ts'
 
 export type { CompareMode }
@@ -54,6 +55,8 @@ export interface Shown {
   model: boolean
   deviation: boolean
   notes: boolean
+  /** The scan coloured by its wall thickness instead of its deviation. */
+  thickness: boolean
 }
 
 /** What the deviation map of the shown snapshot says, for the side column. */
@@ -166,7 +169,8 @@ function sayReadings(rs: Reading[]): string[] {
 }
 const geoName = (g: Geo) => t.tools.geo[g.kind === 'circle' && !g.full ? 'arc' : g.kind]
 
-export function Viewer({
+// Memoised: the page redraws for the notes, the feed and the cards; the 3D view only when what it shows changes.
+export const Viewer = memo(function Viewer({
   jobId,
   snapshot,
   compareTo,
@@ -220,7 +224,13 @@ export function Viewer({
   /** The model on show was drawn from its STEP (else from its mesh). */
   const [fromCad, setFromCad] = useState(false)
 
-  const [shown, setShown] = useSaved<Shown>('eitri.view.shown', { scan: true, model: true, deviation: true, notes: true })
+  const [shown, setShown] = useSaved<Shown>('eitri.view.shown', { scan: true, model: true, deviation: true, notes: true, thickness: false })
+  // The two colourings of the scan exclude each other: turning one on turns the other off.
+  const showLayer = (k: keyof Shown, on: boolean) =>
+    setShown({ ...shown, [k]: on, ...(on && k === 'thickness' ? { deviation: false } : {}), ...(on && k === 'deviation' ? { thickness: false } : {}) })
+  const [minWall, setMinWall] = useSaved('eitri.view.minWall', 1)
+  /** The scan's wall thickness once worked out, for the scan it was worked out on (`scanReady`). */
+  const [thick, setThick] = useState<{ of: number; t: Float32Array | null } | null>(null)
   const [mode, setMode] = useSaved<CompareMode>('eitri.view.mode', 'overlay')
   const [split, setSplit] = useSaved('eitri.view.split', 0.5)
   const [scanOpacity, setScanOpacity] = useSaved('eitri.view.scanOpacity', 1)
@@ -552,6 +562,11 @@ export function Viewer({
 
   // Picks on another model mean nothing on this one.
   useEffect(() => setPicks([]), [jobId, snapshot?.n])
+  // Points and the probe read another scan.
+  useEffect(() => {
+    setPoints([])
+    setProbe(null)
+  }, [jobId])
 
   // Visibility, pose, section and the see-through scan.
   useEffect(() => {
@@ -649,7 +664,11 @@ export function Viewer({
     const colors = mesh.geometry.getAttribute('color') as THREE.BufferAttribute
     const paint = (d: Float32Array | null, ref: Float32Array | null, h: Histogram | null) => {
       const c = new THREE.Color()
-      if (!d) {
+      if (shown.thickness) {
+        const tk = thick?.of === scanReady ? thick.t : null
+        for (let i = 0; i < colors.count; i++) (tk ? thicknessColor(tk[i], minWall, c) : GREY).toArray(colors.array, i * 3)
+        setHist(null)
+      } else if (!d) {
         for (let i = 0; i < colors.count; i++) GREY.toArray(colors.array, i * 3)
         setHist(null)
       } else if (ref) {
@@ -669,6 +688,8 @@ export function Viewer({
       if (had?.tol === tol) return had.h
       const h = findHotspots(d, tol, sceneRadius.current / 6)
       hotCache.set(d, { tol, h })
+      // Asked of another scan's points: not an answer to keep.
+      h.catch(() => hotCache.get(d)?.h === h && hotCache.delete(d))
       return h
     }
     if (!snapshot?.hasModel) {
@@ -697,7 +718,9 @@ export function Viewer({
         const h = histogram(d, range, tol)
         paint(shown.deviation ? d : null, shown.deviation ? ref : null, h)
         setPaintOf(snapshot.n)
-        hot(d).then((spots) => !stopped && statsOut.current({ hist: h, hotspots: spots, tolerance: tol }))
+        hot(d)
+          .catch((): Hotspot[] => [])
+          .then((spots) => !stopped && statsOut.current({ hist: h, hotspots: spots, tolerance: tol }))
       })
       .catch(() => {
         if (stopped) return
@@ -708,7 +731,24 @@ export function Viewer({
     return () => {
       stopped = true
     }
-  }, [jobId, snapshot?.n, snapshot?.hasModel, compareTo, comparing, shown.deviation, outOnly, range, tol, scanReady])
+  }, [jobId, snapshot?.n, snapshot?.hasModel, compareTo, comparing, shown.deviation, shown.thickness, thick, minWall, outOnly, range, tol, scanReady])
+
+  // The wall thickness, worked out once per scan, the first time it is asked for.
+  useEffect(() => {
+    const n = scan.current?.geometry.getAttribute('position').count
+    if (!shown.thickness || !n || thick?.of === scanReady) return
+    let stopped = false
+    setBusy(t.thickness.computing)
+    findThickness(n)
+      .then((tk) => !stopped && setThick({ of: scanReady, t: tk }))
+      .catch(() => !stopped && setThick({ of: scanReady, t: null }))
+      .finally(() => !stopped && setBusy(null))
+    return () => {
+      stopped = true
+    }
+  }, [shown.thickness, scanReady, thick])
+  const thickNow = shown.thickness && thick?.of === scanReady ? thick.t : null
+  const thickStats = useMemo(() => (thickNow ? thicknessStats(thickNow, minWall) : null), [thickNow, minWall])
 
   useEffect(() => world.current?.project(projection), [projection])
 
@@ -931,7 +971,8 @@ export function Viewer({
       s: () => setShown({ ...shown, scan: !shown.scan }),
       m: () => setShown({ ...shown, model: !shown.model }),
       n: () => setShown({ ...shown, notes: !shown.notes }),
-      e: () => setShown({ ...shown, deviation: !shown.deviation }),
+      e: () => showLayer('deviation', !shown.deviation),
+      t: () => showLayer('thickness', !shown.thickness),
       h: () => setOutOnly(!outOnly),
       v: () => setMode(mode === 'overlay' ? 'curtain' : mode === 'curtain' ? 'side' : 'overlay'),
       i: savePicture,
@@ -1037,7 +1078,7 @@ export function Viewer({
       <div className="viewer-display">
         <div className="seg" role="group" aria-label={t.display.layers}>
           {(Object.keys(shown) as (keyof Shown)[]).map((k) => (
-            <button key={k} className={shown[k] ? 'on' : ''} aria-pressed={shown[k]} onClick={() => setShown({ ...shown, [k]: !shown[k] })} title={`${t.show[k]} (${t.keys.layer[k]})`}>
+            <button key={k} className={shown[k] ? 'on' : ''} aria-pressed={shown[k]} onClick={() => showLayer(k, !shown[k])} title={`${t.show[k]} (${t.keys.layer[k]})`}>
               <span className={`swatch swatch-${k}`} />
               {t.show[k]}
             </button>
@@ -1137,9 +1178,10 @@ export function Viewer({
           {fromCad ? t.cad.fromStep : t.cad.fromMesh}
         </div>
       )}
+      {shown.thickness && <ThicknessLegend stats={thickStats} failed={thick?.of === scanReady && !thick.t} minWall={minWall} setMinWall={setMinWall} />}
       {shown.deviation && snapshot?.hasModel && (
         <Legend hist={hist} comparing={comparing} outOnly={outOnly} setOutOnly={setOutOnly} tol={tol} range={range} rangeSet={rangeSet !== null} setRange={setRangeSet} />
       )}
     </div>
   )
-}
+})

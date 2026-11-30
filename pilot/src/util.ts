@@ -10,6 +10,8 @@ import { sendEvent } from './useJournal.ts'
 export type Snap = JournalEvent<'snapshot.created'>
 
 export const fmt = (v: number | undefined, digits = 3) => (v === undefined ? '—' : v.toFixed(digits))
+/** An event's time of day, as the feed and the timeline show it. */
+export const time = (ts: string) => new Date(ts).toLocaleTimeString('en-GB')
 /** 75 000 ms → "1:15", 3 725 000 → "1:02:05". */
 export const clock = (ms: number) => {
   const t = Math.max(0, Math.floor(ms / 1000))
@@ -106,8 +108,8 @@ export function usageOf(events: JournalEvent[], pricing: ServerInfo['pricing']) 
   }
 }
 
-// The thresholds sit where rounding would carry into the next unit (999 500 is "1.0 M", not "1000 k").
-export const tokens = (n: number) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)} M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 99_950 ? 0 : 1)} k` : String(n))
+// The thresholds sit where rounding would carry into the next unit (999 500 is "1.0 M", not "1000 k"); a rate per minute is no whole number.
+export const tokens = (n: number) => (n >= 999_500 ? `${(n / 1e6).toFixed(1)} M` : n >= 999.5 ? `${(n / 1000).toFixed(n >= 99_950 ? 0 : 1)} k` : String(Math.round(n)))
 export const money = (c: { amount: number; currency: string }) => c.amount.toLocaleString('en-US', { style: 'currency', currency: c.currency })
 
 /** The label a model id goes by in the config, else the id itself. */

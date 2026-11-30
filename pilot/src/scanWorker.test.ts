@@ -38,9 +38,9 @@ async function ask(req: ScanRequest, serve?: (url: string) => Response): Promise
   return posted.slice(from).map((p) => p.m)
 }
 
-test('hotspots before any scan is read find nothing', async () => {
+test('hotspots before any scan is read are refused, not answered "none"', async () => {
   const [r] = await ask({ id: 1, kind: 'hotspots', d: new Float32Array([5, 5, 5, 5]), tolerance: 0.1, radius: 1 })
-  assert.deepEqual(r, { id: 1, kind: 'hotspots', hotspots: [] })
+  assert.deepEqual(r, { id: 1, error: 'not the scan held' })
 })
 
 test('a scan comes back as its mesh with normals, then its picking tree', async () => {
@@ -72,12 +72,35 @@ test('hotspots are found on the points of the scan last read, and not on a map o
   const [r] = await ask({ id: 3, kind: 'hotspots', d: new Float32Array([0, 0.5, 0, -0.9]), tolerance: 0.1, radius: 1 })
   assert.deepEqual(r, { id: 3, kind: 'hotspots', hotspots: [{ point: [0, 0, 10], d: new Float32Array([-0.9])[0], count: 1 }, { point: [10, 0, 0], d: 0.5, count: 1 }] })
   const [other] = await ask({ id: 4, kind: 'hotspots', d: new Float32Array([1, 1, 1]), tolerance: 0.1, radius: 1 })
-  assert.deepEqual(other, { id: 4, kind: 'hotspots', hotspots: [] })
+  assert.deepEqual(other, { id: 4, error: 'not the scan held' })
 })
 
 test('a scan the server cannot give answers its error, and forgets the last scan’s points', async () => {
   const [r] = await ask({ id: 5, kind: 'scan', url: 'http://pilot.test/gone.bin' }, () => new Response('', { status: 404 }))
   assert.deepEqual(r, { id: 5, error: '404' })
   const [h] = await ask({ id: 6, kind: 'hotspots', d: new Float32Array([0, 0.5, 0, -0.9]), tolerance: 0.1, radius: 1 })
-  assert.deepEqual(h, { id: 6, kind: 'hotspots', hotspots: [] })
+  assert.deepEqual(h, { id: 6, error: 'not the scan held' })
+})
+
+test('a slower scan read that a newer one superseded posts nothing and leaves the newer scan’s points', async () => {
+  const saved = globalThis.fetch
+  let release!: () => void
+  const slow = new Promise<void>((done) => (release = done))
+  globalThis.fetch = (async (url: string) => {
+    if (url.endsWith('old.bin')) await slow
+    // The old scan has 5 points, the new one the tetrahedron's 4.
+    return new Response(url.endsWith('old.bin') ? scanBin([...POINTS, 1, 1, 1], TRIS) : scanBin(POINTS, TRIS))
+  }) as typeof fetch
+  const from = posted.length
+  try {
+    const old = worker.onmessage!({ data: { id: 7, kind: 'scan', url: 'http://pilot.test/old.bin' } })
+    await worker.onmessage!({ data: { id: 8, kind: 'scan', url: 'http://pilot.test/new.bin' } })
+    release()
+    await old
+  } finally {
+    globalThis.fetch = saved
+  }
+  assert.deepEqual(posted.slice(from).map((p) => p.m.id), [8, 8], 'the newer scan’s mesh and tree only')
+  const [h] = await ask({ id: 9, kind: 'hotspots', d: new Float32Array([0, 0.5, 0, -0.9]), tolerance: 0.1, radius: 1 })
+  assert.equal('hotspots' in h && h.hotspots.length, 2)
 })

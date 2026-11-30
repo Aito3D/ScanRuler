@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The pilot window: a pure observer of one job's journal. Scrubbing the
 // timeline or orbiting the view changes only this window.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { jobState, keptSnapshots } from '../../shared/src/jobState.ts'
 import { AddScan } from './AddScan.tsx'
 import { SettingsView } from './Settings.tsx'
@@ -17,7 +17,7 @@ import { StageBar } from './Stages.tsx'
 import { Timeline, type CompareSpec } from './Timeline.tsx'
 import { useQueueInfo, useServerInfo } from './server.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
-import { clock, fmt, sendToJob, store, typing, useNow } from './util.ts'
+import { clock, fmt, sendToJob, store, typing } from './util.ts'
 import { Viewer, type Marker, type ViewSnapshot, type ViewStats } from './Viewer.tsx'
 
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
@@ -55,13 +55,21 @@ export function App() {
   useEffect(() => {
     if (jobId) history.replaceState(null, '', `#job=${encodeURIComponent(jobId)}`)
   }, [jobId])
+  // A #job= link followed, or typed in the address bar, opens that job.
+  useEffect(() => {
+    const go = () => {
+      const id = jobFromHash()
+      if (id) setPicked(id)
+    }
+    window.addEventListener('hashchange', go)
+    return () => window.removeEventListener('hashchange', go)
+  }, [])
   const { events, connected } = useJournal(jobId)
   const [tab, setTab] = useState<'job' | 'queue' | 'settings'>('job')
   const state = useMemo(() => jobState(events), [events])
   // Snapshots dropped by a final part chosen before them are no longer in the history.
   const snaps = useMemo(() => keptSnapshots(events), [events])
   const running = state.status === 'running' || state.status === 'paused'
-  const now = useNow(running)
   const notify = useEndNotifications(jobs)
   // The job on show reaching the share within tolerance its criteria ask for, while it runs: worth a look before it ends.
   const target = state.lastValidation?.criteria.minWithinPct ?? null
@@ -131,9 +139,13 @@ export function App() {
   }
   /** Where a right click opened a note on the page, while it is open. */
   const [quick, setQuick] = useState<{ x: number; y: number; failed?: string } | null>(null)
+  // The job on show now, for answers that arrive after the person moved on.
+  const shownJob = useRef(jobId)
+  shownJob.current = jobId
   useEffect(() => {
     setDraft(EMPTY_DRAFT)
     setPicking(false)
+    setQuick(null)
   }, [jobId])
   const markers = useMemo<Marker[]>(() => {
     // One pin per place; the note's text on the first, its number on the others.
@@ -185,6 +197,29 @@ export function App() {
     return () => window.removeEventListener('keydown', on)
   }, [])
 
+  // Stable, so the memoised viewer does not redraw for a render of the page that changed nothing it shows.
+  const onNote = useCallback((id: string) => {
+    if (id.startsWith('draft')) return
+    setSelectedNote(id.split('~')[0])
+    setPanelState('notes')
+    store.set('eitri.panel', 'notes')
+  }, [])
+  const onContextNote = useCallback((point: [number, number, number], normal: [number, number, number], at: { x: number; y: number }) => {
+    // What was typed is kept; the note now points at the place clicked.
+    setDraft((d) => ({ ...d, anchorKind: 'region', places: [{ point, normal }] }))
+    setPicking(false)
+    setQuick(at)
+  }, [])
+  const onPick = useMemo(
+    () =>
+      picking
+        ? (point: [number, number, number], normal: [number, number, number]) =>
+            // Each click adds a place; picking goes on until the person says done.
+            setDraft((d) => ({ ...d, anchorKind: 'region', places: [...d.places, { point, normal }].slice(0, PLACES_MAX) }))
+        : null,
+    [picking],
+  )
+
   const noteHere = (point: [number, number, number]) => {
     setPanel('notes')
     setDraft((d) => ({ ...d, anchorKind: 'region', places: d.anchorKind === 'region' ? [...d.places, { point }].slice(0, PLACES_MAX) : [{ point }] }))
@@ -221,7 +256,7 @@ export function App() {
         <span key={landed} className={`chip chip-${state.status}${landed ? ' landed' : ''}`}>
           {state.endReason === 'approved' ? t.review.approved : t.status[state.status]}
         </span>
-        <Elapsed state={state} now={now} />
+        <Elapsed state={state} />
         <RunUsage events={events} />
         {jobId && <AgentPicker key={`agent:${jobId}`} jobId={jobId} state={state} events={events} />}
         {!connected && jobId && running && <span className="warn">{t.disconnected}</span>}
@@ -262,7 +297,7 @@ export function App() {
           />
         )}
       </header>
-      {tab === 'job' && <StageBar events={events} state={state} now={now} clock={clock} />}
+      {tab === 'job' && <StageBar events={events} state={state} clock={clock} />}
 
       {tab === 'settings' && <SettingsView />}
       {tab === 'queue' && (
@@ -287,29 +322,14 @@ export function App() {
               markers={markers}
               focus={focus}
               selectedNote={selectedNote}
-              onNote={(id) => {
-                if (id.startsWith('draft')) return
-                setSelectedNote(id.split('~')[0])
-                setPanel('notes')
-              }}
+              onNote={onNote}
               onStats={setStats}
-              onContextNote={(point, normal, at) => {
-                // What was typed is kept; the note now points at the place clicked.
-                setDraft((d) => ({ ...d, anchorKind: 'region', places: [{ point, normal }] }))
-                setPicking(false)
-                setQuick(at)
-              }}
+              onContextNote={onContextNote}
               caption={`${jobId} · ${snap ? t.snapshot(snap.data.n, snaps.at(-1)!.data.n) : ''}${snap?.data.metrics?.withinPct !== undefined ? ` · ${snap.data.metrics.withinPct.toFixed(1)}% ${t.within(fmt(snap.data.metrics.tolerance, 2))}` : ''}`}
-              onPick={
-                picking
-                  ? (point, normal) =>
-                      // Each click adds a place; picking goes on until the person says done.
-                      setDraft((d) => ({ ...d, anchorKind: 'region', places: [...d.places, { point, normal }].slice(0, PLACES_MAX) }))
-                  : null
-              }
+              onPick={onPick}
             />
           )}
-          {quick && jobId && <QuickNote jobId={jobId} at={quick} draft={draft} setDraft={setDraft} onClose={(failed) => setQuick(failed ? { ...quick, failed } : null)} />}
+          {quick && jobId && <QuickNote jobId={jobId} at={quick} draft={draft} setDraft={setDraft} onClose={(failed) => (!failed || shownJob.current === jobId) && setQuick(failed ? { ...quick, failed } : null)} />}
           <Timeline
             snaps={snaps}
             events={events}
@@ -337,7 +357,7 @@ export function App() {
             <HotspotsCard stats={stats} onGo={(point) => setFocus({ point, seq: Date.now() })} onNote={noteHere} />
             <FeaturesCard features={snap?.data.features} events={events} fit={state.lastValidation?.byFeature ?? null} target={state.lastValidation?.criteria.minWithinPct ?? null} />
             <Questions events={events} />
-            <UsageCard events={events} state={state} now={now} />
+            <UsageCard events={events} state={state} />
           </div>
           <div className="card bottom-panel">
             <div className="panel-tabs" role="tablist">

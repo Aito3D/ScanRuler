@@ -45,11 +45,21 @@ const EMPTY: ServerInfo = {
   agent: { models: [], defaultModel: null, defaultAuth: 'subscription', apiKey: false, onCreditExhausted: 'pause_queue' },
 }
 let asked: Promise<ServerInfo> | null = null
-/** After the settings change the defaults: the next reader asks the server again. */
-export const forgetServerInfo = () => void (asked = null)
+const infoReaders = new Set<() => void>()
+/** After the settings change the defaults: every reader, mounted or not, asks the server again. */
+export const forgetServerInfo = () => {
+  asked = null
+  infoReaders.forEach((f) => f())
+}
 
 export function useServerInfo(): ServerInfo {
   const [info, setInfo] = useState(EMPTY)
+  const [round, setRound] = useState(0)
+  useEffect(() => {
+    const again = () => setRound((n) => n + 1)
+    infoReaders.add(again)
+    return () => void infoReaders.delete(again)
+  }, [])
   useEffect(() => {
     asked ??= fetch('/api/profiles')
       .then((r) => r.json())
@@ -63,7 +73,7 @@ export function useServerInfo(): ServerInfo {
     return () => {
       live = false
     }
-  }, [])
+  }, [round])
   // Whether there is a key and who pays by default can change while the page is open: the billing poll has them.
   const b = useBilling()
   return b ? { ...info, agent: { ...info.agent, apiKey: b.apiKey, defaultAuth: b.defaultAuth } } : info

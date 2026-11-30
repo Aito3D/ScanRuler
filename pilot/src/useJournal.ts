@@ -16,6 +16,23 @@ const ridOf = (e: JournalEvent) => {
   const d = e.data as { rid?: string; noteId?: string }
   return d.rid ?? d.noteId
 }
+// The run may take no notice of these (a pause once it has stopped) while the server still answers 202:
+// they go after a while, or as soon as a later event says where the job stands, so a ghost never outlives the truth.
+const UNSURE = new Set<EventType>(['job.paused', 'job.resumed', 'job.stop_requested'])
+const SETTLED_BY = new Set<EventType>(['job.paused', 'job.resumed', 'job.stop_requested', 'job.finished', 'job.failed'])
+export const UNSURE_MS = 5000
+
+/** The job's events, its unconfirmed ones on top; forgets those the journal now holds or has overtaken. */
+export function withSent(server: JournalEvent[], jobId: string | null): JournalEvent[] {
+  const mine = [...sent.values()].filter((s) => s.jobId === jobId)
+  if (!mine.length) return server
+  const have = new Set(server.map(ridOf))
+  const settled = server.filter((e) => SETTLED_BY.has(e.type)).at(-1)?.ts
+  const gone = (s: Sent) => have.has(s.rid) || (UNSURE.has(s.event.type) && settled !== undefined && settled >= s.event.ts)
+  for (const s of mine) if (gone(s)) sent.delete(s.rid)
+  const left = mine.filter((s) => sent.has(s.rid))
+  return left.length ? [...server, ...left.map((s) => s.event)] : server
+}
 
 /** Shows `type`/`data` on the job at once, then sends `request` with the same rid; undone if it fails. Returns its error, or null. */
 export async function sendEvent<T extends EventType>(jobId: string, rid: string, type: T, data: JournalEvent<T>['data'], request: () => Promise<string | null>): Promise<string | null> {
@@ -23,28 +40,26 @@ export async function sendEvent<T extends EventType>(jobId: string, rid: string,
   sentChanged()
   const err = await request()
   if (err && sent.delete(rid)) sentChanged()
+  else if (!err && UNSURE.has(type)) setTimeout(() => sent.delete(rid) && sentChanged(), UNSURE_MS)
   return err
 }
 
+const NONE: JournalEvent[] = []
+
 export function useJournal(jobId: string | null): { events: JournalEvent[]; connected: boolean } {
-  const [server, setEvents] = useState<JournalEvent[]>([])
-  const [connected, setConnected] = useState(false)
+  // Kept with the job they belong to: on a switch, the first render must not pair the new job with the old one's events.
+  const [held, setHeld] = useState<{ jobId: string | null; events: JournalEvent[]; connected: boolean }>({ jobId, events: [], connected: false })
+  const mine = held.jobId === jobId
+  const server = mine ? held.events : NONE
   const [tick, setTick] = useState(0)
   useEffect(() => {
     const bump = () => setTick((n) => n + 1)
     sentReaders.add(bump)
     return () => void sentReaders.delete(bump)
   }, [])
-  const events = useMemo(() => {
-    const mine = [...sent.values()].filter((s) => s.jobId === jobId)
-    if (!mine.length) return server
-    const have = new Set(server.map(ridOf))
-    for (const s of mine) if (have.has(s.rid)) sent.delete(s.rid)
-    const left = mine.filter((s) => !have.has(s.rid))
-    return left.length ? [...server, ...left.map((s) => s.event)] : server
-  }, [server, jobId, tick])
+  const events = useMemo(() => withSent(server, jobId), [server, jobId, tick])
   useEffect(() => {
-    setEvents([])
+    setHeld({ jobId, events: [], connected: false })
     if (!jobId) return
     let ws: WebSocket | null = null
     let retry: ReturnType<typeof setTimeout> | undefined
@@ -54,7 +69,7 @@ export function useJournal(jobId: string | null): { events: JournalEvent[]; conn
       ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?job=${encodeURIComponent(jobId)}${after >= 0 ? `&after=${after}` : ''}`)
       ws.onopen = () => {
         if (stopped) return
-        setConnected(true)
+        setHeld((h) => (h.jobId === jobId ? { ...h, connected: true } : h))
       }
       ws.onmessage = (m) => {
         // A message still in flight from the previous job's socket must not land in this job's list.
@@ -67,12 +82,12 @@ export function useJournal(jobId: string | null): { events: JournalEvent[]; conn
         }
         if (msg.type !== 'events' || !Array.isArray(msg.events) || !msg.events.length) return
         after = Math.max(after, ...msg.events.map((e) => e.seq))
-        setEvents((prev) => [...prev, ...msg.events!])
+        setHeld((h) => (h.jobId === jobId ? { ...h, events: [...h.events, ...msg.events!] } : h))
       }
       ws.onclose = () => {
         if (stopped) return
-        setConnected(false)
-        if (!stopped) retry = setTimeout(open, 1500)
+        setHeld((h) => (h.jobId === jobId ? { ...h, connected: false } : h))
+        retry = setTimeout(open, 1500)
       }
     }
     open()
@@ -82,7 +97,7 @@ export function useJournal(jobId: string | null): { events: JournalEvent[]; conn
       ws?.close()
     }
   }, [jobId])
-  return { events, connected }
+  return { events, connected: mine && held.connected }
 }
 
 export interface JobSummary {

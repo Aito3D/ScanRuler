@@ -6,11 +6,52 @@ import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { useServerInfo } from './server.ts'
+import type { ScanCheck } from './scanCheck.ts'
+import type { CheckReply } from './scanCheckWorker.ts'
 import { refreshJobs, showJobs, type JobSummary } from './useJournal.ts'
 
 export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj', '.3mf']
 const isScan = (f: File) => SCAN_EXTENSIONS.some((x) => f.name.toLowerCase().endsWith(x))
 const size = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} kB`)
+
+// shortcut: files above this are sent unchecked (the worker would hold a second copy in memory); raise it if big scans need the check.
+const CHECK_MAX_BYTES = 500e6
+
+/** What the check says about one file, as one line and its warnings. */
+export function checkLine(c: ScanCheck): { line: string; warnings: string[] } {
+  const w: string[] = []
+  if (c.units) w.push(t.addScan.check.units[c.units](Math.max(...c.size).toPrecision(3)))
+  if (c.openEdges) w.push(t.addScan.check.open(c.openEdges))
+  if (c.nonManifold) w.push(t.addScan.check.nonManifold(c.nonManifold))
+  if (c.pieces > 1) w.push(t.addScan.check.pieces(c.pieces))
+  return { line: t.addScan.check.line(c.triangles.toLocaleString('en'), c.size.map((v) => v.toFixed(1)).join(' × '), !c.openEdges), warnings: w }
+}
+
+/** Checks each file in a worker of its own, stopped when the list changes. Map: index → check, null (format not checked), or 'busy'. */
+function useChecks(files: File[]) {
+  const [checks, setChecks] = useState<Map<number, ScanCheck | null | 'busy'>>(new Map())
+  useEffect(() => {
+    if (!files.length) return setChecks(new Map())
+    const w = new Worker(new URL('./scanCheckWorker.ts', import.meta.url), { type: 'module' })
+    const next = new Map<number, ScanCheck | null | 'busy'>()
+    files.forEach((f, i) => {
+      if (f.size > CHECK_MAX_BYTES) return next.set(i, null)
+      next.set(i, 'busy')
+      w.postMessage({ id: i, file: f })
+    })
+    setChecks(new Map(next))
+    w.onmessage = (e: MessageEvent<CheckReply>) => {
+      next.set(e.data.id, 'check' in e.data ? e.data.check : null)
+      setChecks(new Map(next))
+    }
+    w.onerror = () => {
+      for (const [i, v] of next) if (v === 'busy') next.set(i, null)
+      setChecks(new Map(next))
+    }
+    return () => w.terminate()
+  }, [files])
+  return checks
+}
 
 /** Sends the file; `progress` gets 0..1 as it goes. Resolves to the new job's id. */
 function upload(file: File, profile: string, first: boolean, model: string, auth: string, brief: string, progress: (p: number) => void, xhr: XMLHttpRequest): Promise<string> {
@@ -70,6 +111,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
   const [brief, setBrief] = useState('')
   const [open, setOpen] = useState(false)
   const [files, setFiles] = useState<File[]>([])
+  /** Only what the person picked: left empty, the server applies its default as it stands when the scan arrives. */
   const [profile, setProfile] = useState('')
   const [first, setFirst] = useState(false)
   /** The file being sent (its index in the list) and how far it is; then those sent. */
@@ -79,7 +121,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
   const [dragging, setDragging] = useState(false)
   const xhr = useRef<XMLHttpRequest | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  useEffect(() => setProfile((p) => p || defaultProfile || ''), [defaultProfile])
+  const checks = useChecks(open ? files : [])
 
   // While scans are being sent, new ones wait: the dialog may have to come back with the ones refused.
   const busy = useRef(false)
@@ -206,6 +248,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
                   <small>{size(f.size)}</small>
                   {sending && sending.i === i && <progress value={sending.p} max={1} />}
                   {sent.has(i) && <span className="ok">✓</span>}
+                  <CheckNote check={checks.get(i)} />
                 </li>
               ))}
             </ul>
@@ -215,7 +258,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
             </label>
             <label className="field">
               <span>{t.profile}</span>
-              <select value={profile} onChange={(e) => setProfile(e.target.value)} disabled={Boolean(sending)} autoFocus>
+              <select value={profile || defaultProfile || ''} onChange={(e) => setProfile(e.target.value)} disabled={Boolean(sending)} autoFocus>
                 {profiles.map((p) => (
                   <option key={p.name} value={p.name}>
                     {p.label} (±{p.tolerance} mm)
@@ -271,5 +314,22 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
         </div>
       )}
     </>
+  )
+}
+
+function CheckNote({ check }: { check: ScanCheck | null | 'busy' | undefined }) {
+  if (check === undefined) return null
+  if (check === 'busy') return <small className="scan-check muted">{t.addScan.check.busy}</small>
+  if (check === null) return <small className="scan-check muted">{t.addScan.check.none}</small>
+  const { line, warnings } = checkLine(check)
+  return (
+    <div className="scan-check">
+      <small className="muted">{line}</small>
+      {warnings.map((w) => (
+        <small key={w} className="warn">
+          {w}
+        </small>
+      ))}
+    </div>
   )
 }

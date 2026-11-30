@@ -6,7 +6,7 @@ import { BillingChip } from './Billing.tsx'
 import { t } from './locale.ts'
 import { useServerInfo } from './server.ts'
 import { changeJobs, queueChange, type JobSummary, type QueueAction } from './useJournal.ts'
-import { clock, fmt, modelLabel, money, post, sendToJob, useNow } from './util.ts'
+import { clock, fmt, modelLabel, money, post, sendToJob, tokens, useNow } from './util.ts'
 
 export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused: string | null; onOpen: (jobId: string) => void }) {
   const [error, setError] = useState<string | null>(null)
@@ -56,7 +56,6 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
     tops.current = next
   }, [order])
   const queued = rows.filter((j) => j.position !== null).length
-  const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)} k` : String(n))
   const now = useNow(jobs.some((j) => j.status === 'running' || j.status === 'paused'))
   return (
     <section className="queue">
@@ -116,7 +115,7 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                   <td className={j.criteriaMet === false ? 'warn' : j.criteriaMet ? 'ok' : ''}>{j.criteriaMet === null ? '—' : j.criteriaMet ? `✓ ${t.met}` : `✗ ${t.notMet}`}</td>
                   <td>{j.runStarted ? clock((j.runEnded ? Date.parse(j.runEnded) : now) - Date.parse(j.runStarted)) : '—'}</td>
                   <td>
-                    {j.tokens ? `${k(j.tokens)} · ${j.turns} ${t.turns}` : '—'}
+                    {j.tokens ? `${tokens(j.tokens)} · ${j.turns} ${t.turns}` : '—'}
                     {j.costUsd !== null && <small> · {money({ amount: j.costUsd, currency: 'USD' })}</small>}
                   </td>
                   <td>
@@ -126,10 +125,10 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                     <div className="row-actions" hidden={sending}>
                     {j.position !== null && (
                       <>
-                        <button disabled={j.position === 0} title={t.queue.up} onClick={() => act({ action: 'move', jobId: j.jobId, to: j.position! - 1 })}>
+                        <button disabled={j.position === 0} title={t.queue.up} aria-label={t.queue.up} onClick={() => act({ action: 'move', jobId: j.jobId, to: j.position! - 1 })}>
                           ↑
                         </button>
-                        <button disabled={j.position === queued - 1} title={t.queue.down} onClick={() => act({ action: 'move', jobId: j.jobId, to: j.position! + 1 })}>
+                        <button disabled={j.position === queued - 1} title={t.queue.down} aria-label={t.queue.down} onClick={() => act({ action: 'move', jobId: j.jobId, to: j.position! + 1 })}>
                           ↓
                         </button>
                       </>

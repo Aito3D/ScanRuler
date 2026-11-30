@@ -6,12 +6,13 @@ import type { AuthMode, JournalEvent } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
 import { t } from './locale.ts'
 import { useBilling, useServerInfo } from './server.ts'
-import { clock, modelLabel, money, post, sendToJob, tokens, usageOf, type UsageEvent } from './util.ts'
+import { clock, modelLabel, money, post, sendToJob, tokens, usageOf, useNow, type UsageEvent } from './util.ts'
 
-/** How long the run has taken: ticking while it runs, its final time once it ended. */
-export function Elapsed({ state, now }: { state: JobState; now: number }) {
+/** How long the run has taken: ticking while it runs, its final time once it ended. `now` is for tests; left out, it keeps its own clock. */
+export function Elapsed({ state, now }: { state: JobState; now?: number }) {
+  const ticking = useNow((state.status === 'running' || state.status === 'paused') && now === undefined)
   if (!state.runStarted) return null
-  const end = state.runEnded ? Date.parse(state.runEnded) : now
+  const end = state.runEnded ? Date.parse(state.runEnded) : (now ?? ticking)
   return (
     <span className="elapsed" title={t.elapsed}>
       ⏱ {clock(end - Date.parse(state.runStarted))}
@@ -40,6 +41,7 @@ export function AgentPicker({ jobId, state, events }: { jobId: string; state: Jo
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
     const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
@@ -57,8 +59,16 @@ export function AgentPicker({ jobId, state, events }: { jobId: string; state: Jo
   const set = async (model: string | null, auth: AuthMode | null) => setError(await sendToJob(jobId, 'control', { type: 'agent', model, auth }, 'job.agent_set', (rid) => ({ model, auth, rid })))
   const left = billing?.credits?.leftUsd
   return (
-    <div className="billing-chip" ref={box}>
-      <button className={`chip-btn auth-${nowAuth}${switching ? ' switching' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open} title={t.agent.chipHint}>
+    <div
+      className="billing-chip"
+      ref={box}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !open) return
+        setOpen(false)
+        trigger.current?.focus()
+      }}
+    >
+      <button ref={trigger} className={`chip-btn auth-${nowAuth}${switching ? ' switching' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open} title={t.agent.chipHint}>
         {t.agent.thisJob} · {modelLabel(nowModel, agent)} · {t.agent.billing[nowAuth]}
         {switching && <b>→ {modelLabel(wantModel, agent)} · {t.agent.billing[wantAuth]}</b>}
       </button>
@@ -122,40 +132,69 @@ export function ProfilePicker({ jobId, state }: { jobId: string; state: JobState
   )
 }
 
+type Control = 'pause' | 'resume' | 'stop' | 'accept'
+/** The event each control shows at once, before the journal confirms it. */
+const SHOWN = { pause: 'job.paused', resume: 'job.resumed', stop: 'job.stop_requested', accept: 'job.stop_requested' } as const
+
 export function Controls({ jobId, state }: { jobId: string; state: JobState }) {
   const [confirming, setConfirming] = useState<'stop' | 'accept' | null>(null)
+  const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const live = state.status === 'running' || state.status === 'paused'
-  useEffect(() => setConfirming(null), [state.status])
-  if (!live || state.accepted) return null
-  const act = async (type: 'pause' | 'resume' | 'stop' | 'accept') => {
+  useEffect(() => setConfirming(null), [state.status, state.stopRequested])
+  if (!live) return null
+  // Accepted: nothing left to ask, but the run still validates and exports; say so rather than go blank.
+  if (state.accepted) return <div className="controls"><span className="control-state">{t.controls.accepted}</span></div>
+  const act = async (type: Control) => {
     setConfirming(null)
-    const shown = type === 'pause' ? 'job.paused' : type === 'resume' ? 'job.resumed' : 'job.stop_requested'
-    setError(await sendToJob(jobId, 'control', { type }, shown, (rid) => ({ rid, ...(type === 'accept' ? { accepted: true } : {}) })))
+    setSending(true)
+    setError(await sendToJob(jobId, 'control', { type }, SHOWN[type], (rid) => ({ rid, ...(type === 'accept' ? { accepted: true } : {}) })))
+    setSending(false)
   }
   return (
     <div className="controls">
+      {state.stopRequested && <span className="control-state">{t.controls.stopping}</span>}
+      {state.status === 'paused' && state.resumeWaiting && !state.stopRequested && (
+        <span className="control-state" title={t.controls.waitingSlotHint}>
+          {t.controls.waitingSlot}
+        </span>
+      )}
       {confirming === 'accept' ? (
         <>
-          <button className="good" onClick={() => act('accept')} title={t.controls.acceptHint}>
+          <button className="good" disabled={sending} onClick={() => act('accept')} title={t.controls.acceptHint}>
             {t.controls.confirmAccept}
           </button>
           <button onClick={() => setConfirming(null)}>{t.controls.cancel}</button>
         </>
       ) : confirming === 'stop' ? (
         <>
-          <button className="danger" onClick={() => act('stop')}>
+          <button className="danger" disabled={sending} onClick={() => act('stop')} title={t.controls.stopHint}>
             {t.controls.confirmStop}
           </button>
           <button onClick={() => setConfirming(null)}>{t.controls.cancel}</button>
         </>
       ) : (
         <>
-          <button className="good" onClick={() => setConfirming('accept')} title={t.controls.acceptHint}>
+          <button className="good" disabled={sending} onClick={() => setConfirming('accept')} title={t.controls.acceptHint}>
             {t.controls.accept}
           </button>
-          {!state.stopRequested && (state.status === 'running' ? <button onClick={() => act('pause')}>{t.controls.pause}</button> : <button onClick={() => act('resume')}>{t.controls.resume}</button>)}
-          {!state.stopRequested && <button onClick={() => setConfirming('stop')}>{t.controls.stop}</button>}
+          {!state.stopRequested &&
+            (state.status === 'running' ? (
+              <button disabled={sending} onClick={() => act('pause')} title={t.controls.pauseHint}>
+                {t.controls.pause}
+              </button>
+            ) : (
+              !state.resumeWaiting && (
+                <button disabled={sending} onClick={() => act('resume')}>
+                  {t.controls.resume}
+                </button>
+              )
+            ))}
+          {!state.stopRequested && (
+            <button disabled={sending} onClick={() => setConfirming('stop')}>
+              {t.controls.stop}
+            </button>
+          )}
         </>
       )}
       {error && <span className="warn">{t.sendFailed(error)}</span>}

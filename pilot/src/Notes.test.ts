@@ -7,7 +7,7 @@ import { emptyJobState, type JobState, type NoteState } from '../../shared/src/j
 import { render, text } from './testRender.ts'
 
 process.env.TZ = 'UTC'
-const { NotesPanel, QuickNote, EMPTY_DRAFT } = await import('./Notes.tsx')
+const { NotesPanel, QuickNote, EMPTY_DRAFT, clearForSend } = await import('./Notes.tsx')
 type Draft = typeof EMPTY_DRAFT
 
 const noop = () => {}
@@ -104,4 +104,24 @@ test('the quick note: kept inside the window, waiting for a place and text, show
   } finally {
     delete (globalThis as { window?: unknown }).window
   }
+})
+
+test('a refused note comes back to the composer only if it still waits empty for it', () => {
+  let held: Draft = EMPTY_DRAFT
+  const setDraft = (v: Draft | ((d: Draft) => Draft)) => void (held = typeof v === 'function' ? v(held) : v)
+  const note: Draft = { ...EMPTY_DRAFT, text: 'thicker wall', priority: 'stop', radius: 5 }
+  let restore = clearForSend(note, setDraft)
+  assert.deepEqual([held.text, held.priority, held.radius], ['', 'stop', 5], 'emptied, its priority and radius kept')
+  restore()
+  assert.equal(held, note)
+  // Another job opened meanwhile (the page resets the composer): nothing comes back.
+  restore = clearForSend(note, setDraft)
+  held = EMPTY_DRAFT
+  restore()
+  assert.equal(held, EMPTY_DRAFT)
+  // A new note begun meanwhile is not overwritten.
+  restore = clearForSend(note, setDraft)
+  held = { ...held, text: 'another' }
+  restore()
+  assert.equal(held.text, 'another')
 })

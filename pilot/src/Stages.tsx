@@ -2,9 +2,11 @@
 // The run's stages in order: done ones with their time, the current one live,
 // the ones not reached greyed, the ones the run went past without entering
 // marked skipped.
+import { useMemo } from 'react'
 import type { JournalEvent, Stage } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
 import { t } from './locale.ts'
+import { useNow } from './util.ts'
 
 export const STAGES: Stage[] = ['ingest', 'analyze', 'plan', 'build', 'validate', 'correct', 'export']
 
@@ -45,9 +47,12 @@ export function stageRows(events: JournalEvent[], live: boolean, now: number): S
   })
 }
 
-export function StageBar({ events, state, now, clock }: { events: JournalEvent[]; state: JobState; now: number; clock: (ms: number) => string }) {
+/** `now` is for tests; left out, the bar keeps its own clock, so the tick redraws it alone. */
+export function StageBar({ events, state, now, clock }: { events: JournalEvent[]; state: JobState; now?: number; clock: (ms: number) => string }) {
   const live = state.status === 'running' || state.status === 'paused'
-  const rows = stageRows(events, live, now)
+  const ticking = useNow(live && now === undefined)
+  const at = now ?? ticking
+  const rows = useMemo(() => stageRows(events, live, at), [events, live, at])
   // Drawn before any stage too: a queued job shows the stages to come, and the page grid keeps its rows.
   return (
     <ol className="stagebar" aria-label={t.stagesTitle}>

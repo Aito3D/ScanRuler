@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import type { JournalEvent, Stage } from '../../shared/src/journal.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
-import { featureChange, snapAtOrAfter } from './util.ts'
+import { featureChange, snapAtOrAfter, time } from './util.ts'
 
 type Snap = JournalEvent<'snapshot.created'>
 export type CompareSpec = 'none' | 'prev' | 'first' | number
@@ -20,8 +20,6 @@ const STAGE_TINT: Record<Stage, string> = {
   correct: '#e07a3a',
   export: '#3ab8c4',
 }
-
-const time = (ts: string) => new Date(ts).toLocaleTimeString('en-GB')
 
 export function Timeline({
   snaps,

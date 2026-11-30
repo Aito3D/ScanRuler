@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The side column's cards: the brief, the verdict, the criteria, the hotspots, the features, usage and questions.
 
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import type { Failed, JournalEvent, Metrics } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { useQueueInfo, useServerInfo } from './server.ts'
-import { fmt, money, sendToJob, tokens, usageOf, type Snap } from './util.ts'
+import { fmt, money, sendToJob, tokens, usageOf, useNow, type Snap } from './util.ts'
 import type { ViewStats } from './Viewer.tsx'
 
 /** What the person said about the part when sending it; it can change until the job runs. */
@@ -248,13 +248,15 @@ export function FeaturesCard({ features, events, fit, target }: { features: unkn
   )
 }
 
-export function UsageCard({ events, state, now }: { events: JournalEvent[]; state: JobState; now: number }) {
+/** `now` is for tests; left out, the card keeps its own clock while the run goes on. */
+export function UsageCard({ events, state, now }: { events: JournalEvent[]; state: JobState; now?: number }) {
   const { pricing, agent } = useServerInfo()
   const usage = useMemo(() => usageOf(events, pricing), [events, pricing])
+  const ticking = useNow((state.status === 'running' || state.status === 'paused') && now === undefined)
   const auth = state.runAuth ?? state.agentAuth ?? agent.defaultAuth
   if (!usage.turns && !usage.input) return null
   const k = tokens
-  const minutes = state.runStarted ? ((state.runEnded ? Date.parse(state.runEnded) : now) - Date.parse(state.runStarted)) / 60_000 : 0
+  const minutes = state.runStarted ? ((state.runEnded ? Date.parse(state.runEnded) : (now ?? ticking)) - Date.parse(state.runStarted)) / 60_000 : 0
   const cacheShare = usage.input ? (100 * usage.read) / usage.input : 0
   return (
     <div className="card">
@@ -300,7 +302,7 @@ export function UsageCard({ events, state, now }: { events: JournalEvent[]; stat
   )
 }
 
-export function Questions({ events }: { events: JournalEvent[] }) {
+export const Questions = memo(function Questions({ events }: { events: JournalEvent[] }) {
   const answered = new Set(events.flatMap((e) => (e.type === 'question.answered' ? [e.data.questionId] : [])))
   const open = events.filter((e): e is JournalEvent<'question.opened'> => e.type === 'question.opened' && !answered.has(e.data.questionId))
   if (!open.length) return null
@@ -321,4 +323,4 @@ export function Questions({ events }: { events: JournalEvent[] }) {
       </ul>
     </div>
   )
-}
+})

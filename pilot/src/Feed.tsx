@@ -5,13 +5,11 @@
 import { useMemo, useState } from 'react'
 import type { JournalEvent } from '../../shared/src/journal.ts'
 import { t } from './locale.ts'
+import { fmt, time } from './util.ts'
 
 type Kind = 'agent' | 'tools' | 'snaps' | 'errors' | 'system'
 const KINDS: Kind[] = ['agent', 'tools', 'snaps', 'errors', 'system']
 const KIND_OF: Record<string, Kind> = { agent: 'agent', progress: 'agent', tool: 'tools', snap: 'snaps', err: 'errors', stage: 'system', sys: 'system' }
-
-const time = (ts: string) => new Date(ts).toLocaleTimeString('en-GB')
-const fmt = (v: number | undefined, digits = 3) => (v === undefined ? '—' : v.toFixed(digits))
 
 /** The agent writes Markdown; the feed shows it as plain text. */
 const plain = (md: string) => md.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/^#+\s*/gm, '')
@@ -27,6 +25,10 @@ function feedLine(e: JournalEvent): { cls: string; text: string; snap?: number }
       return { cls: 'sys', text: t.feed.paused }
     case 'job.resumed':
       return { cls: 'sys', text: t.feed.resumed }
+    case 'job.resume_waiting':
+      return { cls: 'sys', text: t.feed.resumeWaiting }
+    case 'job.stop_requested':
+      return { cls: 'sys', text: e.data.accepted ? t.feed.acceptedAsIs : t.feed.stopAsked }
     case 'stage.started':
       return { cls: 'stage', text: t.feed.stageStarted(t.stage[e.data.stage]) }
     case 'stage.finished':

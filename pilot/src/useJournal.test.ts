@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // node --test pilot/src/useJournal.test.ts
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-import { changeJobs, queueChange, sendEvent, type JobSummary } from './useJournal.ts'
+import { mock, test } from 'node:test'
+import type { JournalEvent } from '../../shared/src/journal.ts'
+import { changeJobs, queueChange, sendEvent, UNSURE_MS, withSent, type JobSummary } from './useJournal.ts'
 
 const job = (jobId: string, status: string, position: number | null) => ({ jobId, status, position, endReason: null }) as JobSummary
 const jobs = [job('a', 'queued', 0), job('b', 'queued', 1), job('c', 'queued', 2), job('d', 'done', null)]
@@ -52,4 +53,35 @@ test('hold and release show at once, the job keeping its place', () => {
   const held = queueChange({ action: 'hold', jobId: 'b' })(jobs)
   assert.deepEqual([held.find((j) => j.jobId === 'b')!.held, view(held)], [true, view(jobs)])
   assert.equal(queueChange({ action: 'release', jobId: 'b' })(held).find((j) => j.jobId === 'b')!.held, false)
+})
+
+const real = (seq: number, type: string, ts: string, data: object = {}) => ({ seq, ts, type, data }) as JournalEvent
+const shown = (events: JournalEvent[]) => events.map((e) => `${e.type}${e.seq < 0 ? '*' : ''}`).join(' ')
+
+test('a pause the run took no notice of goes after a while; a note waits for its journal line', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await sendEvent('p1', 'rp', 'job.paused', { rid: 'rp' }, async () => null)
+    await sendEvent('p1', 'rn', 'note.created', { noteId: 'rn', text: 'x', priority: 'info', anchor: { kind: 'part' } }, async () => null)
+    assert.equal(shown(withSent([], 'p1')), 'job.paused* note.created*')
+    assert.equal(shown(withSent([], 'other')), '', 'only on its own job')
+    mock.timers.tick(UNSURE_MS)
+    assert.equal(shown(withSent([], 'p1')), 'note.created*', 'the 202 the run ignored leaves no ghost')
+    // Its journal line takes the note's place.
+    assert.equal(shown(withSent([real(1, 'note.created', '2000-01-01T00:00:00.000Z', { noteId: 'rn' })], 'p1')), 'note.created')
+    assert.equal(shown(withSent([], 'p1')), '')
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('a later pause, resume or end in the journal overtakes an unconfirmed control at once', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  await sendEvent('p2', 'rr', 'job.resumed', { rid: 'rr' }, async () => null)
+  const before = real(1, 'job.paused', '2000-01-01T00:00:00.000Z')
+  assert.equal(shown(withSent([before], 'p2')), 'job.paused job.resumed*', 'an older pause is no answer')
+  const later = real(2, 'job.finished', '2999-01-01T00:00:00.000Z', { status: 'done' })
+  assert.equal(shown(withSent([before, later], 'p2')), 'job.paused job.finished')
+  assert.equal(shown(withSent([before], 'p2')), 'job.paused', 'forgotten, not only hidden')
+  mock.timers.reset()
 })

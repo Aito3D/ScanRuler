@@ -216,10 +216,14 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
     cube.render(camera, controls.target)
   }
   let queued = false
+  // Frames still queued when the view goes would draw into a disposed renderer.
+  let disposed = false
+  let renderFrame = 0
+  let hoverFrame = 0
   const render = () => {
-    if (queued) return
+    if (queued || disposed) return
     queued = true
-    requestAnimationFrame(() => {
+    renderFrame = requestAnimationFrame(() => {
       queued = false
       drawNow()
     })
@@ -307,7 +311,7 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
     // Orbiting or panning is not hovering.
     if (!hooks.hover || e.buttons !== 0 || hoverQueued) return
     hoverQueued = true
-    requestAnimationFrame(() => {
+    hoverFrame = requestAnimationFrame(() => {
       hoverQueued = false
       hooks.hover?.(cast(e))
     })
@@ -343,7 +347,10 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
     lights: { hemi, key },
     glide,
     dispose: () => {
+      disposed = true
       cancelAnimationFrame(gliding)
+      cancelAnimationFrame(renderFrame)
+      cancelAnimationFrame(hoverFrame)
       observer.disconnect()
       cube.dispose()
       controls.dispose()

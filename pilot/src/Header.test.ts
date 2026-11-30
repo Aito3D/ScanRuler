@@ -53,12 +53,15 @@ test('no tolerance profiles known: no profile picker', () => {
 test('the controls show only while the job runs and until the part is accepted', () => {
   const controls = (o: Partial<JobState>) => render(h(Controls, { jobId: 'j1', state: state(o) }))
   for (const status of ['queued', 'done', 'needs_review', 'failed'] as const) assert.equal(controls({ status }), '', status)
-  assert.equal(controls({ status: 'running', accepted: true }), '')
   const running = controls({ status: 'running' })
-  assert.match(running, /<button class="good" title="The model is good as it stands[^"]*">Good part ✓<\/button><button>Pause<\/button><button>Stop<\/button>/)
+  assert.match(running, /<button class="good" title="The model is good as it stands[^"]*">Good part ✓<\/button><button title="The agent halts at its next tool call[^"]*">Pause<\/button><button>Stop<\/button>/)
   assert.equal(text(controls({ status: 'paused' })), 'Good part ✓ResumeStop')
-  // Once a stop is asked for, only the acceptance is left.
-  assert.equal(text(controls({ status: 'running', stopRequested: true })), 'Good part ✓')
+  // Once a stop is asked for, only the acceptance is left, and the window says the run is ending.
+  assert.equal(text(controls({ status: 'running', stopRequested: true })), 'Stopping: the agent ends at its next step, then the model is exported for reviewGood part ✓')
+  // Accepted: no button left, but the run is still exporting.
+  assert.equal(text(controls({ status: 'running', stopRequested: true, accepted: true })), 'Validated as is: exporting the model')
+  // A resume that waits for a slot: no second Resume button, the wait said instead.
+  assert.equal(text(controls({ status: 'paused', resumeWaiting: true })), 'Resuming as soon as a slot is free…Good part ✓Stop')
 })
 
 test('the review offers good and bad, bad saying whether it holds the job or finishes the open notes', () => {

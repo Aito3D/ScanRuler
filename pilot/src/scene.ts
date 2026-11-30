@@ -101,11 +101,26 @@ export function loadScan(url: string, onMesh: (g: THREE.BufferGeometry) => void,
   })
 }
 
-/** The deviation map's worst places, found where the scan's points are kept; a copy of `d` is sent. */
+/** The deviation map's worst places, found where the scan's points are kept; a copy of `d` is sent.
+ *  Rejects when the worker holds another scan's points (or none yet). */
 export function findHotspots(d: Float32Array, tolerance: number, radius: number): Promise<Hotspot[]> {
   const copy = d.slice()
-  return new Promise((done) => scanAsk({ kind: 'hotspots', d: copy, tolerance, radius }, [copy.buffer], (r) => (done('hotspots' in r ? r.hotspots : []), true)))
+  return new Promise((done, fail) => scanAsk({ kind: 'hotspots', d: copy, tolerance, radius }, [copy.buffer], (r) => ('hotspots' in r ? done(r.hotspots) : fail(new Error('error' in r ? r.error : 'no hotspots')), true)))
 }
+
+/** The scan's wall thickness per vertex, worked out where its points are kept (seconds on a large scan).
+ *  Rejects when the worker holds another scan. */
+export function findThickness(vertices: number): Promise<Float32Array> {
+  return new Promise((done, fail) => scanAsk({ kind: 'thickness', vertices }, [], (r) => ('thickness' in r ? done(r.thickness) : fail(new Error('error' in r ? r.error : 'no thickness')), true)))
+}
+
+/** Thin walls red, up to `min`; then yellow to blue as the wall reaches three times `min`. */
+export function thicknessColor(v: number, min: number, out: THREE.Color): THREE.Color {
+  if (!Number.isFinite(v)) return out.copy(NO_READING)
+  if (v < min) return out.copy(HIGH)
+  return out.copy(THICK_MID).lerp(LOW, Math.min(1, (v - min) / (2 * min)))
+}
+const THICK_MID = new THREE.Color('#e8c13a')
 
 /** Frees what an object and its children hold on the GPU. */
 export function disposeTree(o: THREE.Object3D) {

@@ -25,6 +25,7 @@ test('numbers, token counts and money as the window shows them', () => {
   assert.deepEqual([0, 999, 1000, 12_345, 99_949, 100_000, 456_789, 1_000_000, 2_340_000].map(tokens), ['0', '999', '1.0 k', '12.3 k', '99.9 k', '100 k', '457 k', '1.0 M', '2.3 M'])
   // Rounding never carries a figure into a fourth digit of the smaller unit.
   assert.deepEqual([99_950, 99_999, 999_499, 999_500, 999_999].map(tokens), ['100 k', '100 k', '999 k', '1.0 M', '1.0 M'])
+  assert.deepEqual([845.3333, 999.4, 999.6].map(tokens), ['845', '999', '1.0 k'], 'a rate per minute, rounded')
   assert.equal(money({ amount: 1.5, currency: 'USD' }), '$1.50')
   assert.equal(money({ amount: 1234.567, currency: 'EUR' }), '€1,234.57')
 })

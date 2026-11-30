@@ -37,8 +37,8 @@ test('queued jobs come first in run order, then the rest as listed', () => {
     [['1', 'a', 'Queued'], ['2', 'b', 'Queued'], ['', 'd', 'Done'], ['', 'f', 'Failed cancelled']],
   )
   // The first can't go up, the last queued can't go down; queued jobs cancel, ended ones re-queue or delete.
-  assert.match(rowOf(html, 'a'), /<button disabled="" title="Move up">↑<\/button><button title="Move down">↓<\/button><button title="Keep it in the queue[^"]*">Hold<\/button><button>Cancel<\/button>/)
-  assert.match(rowOf(html, 'b'), /<button title="Move up">↑<\/button><button disabled="" title="Move down">↓<\/button>/)
+  assert.match(rowOf(html, 'a'), /<button disabled="" title="Move up" aria-label="Move up">↑<\/button><button title="Move down" aria-label="Move down">↓<\/button><button title="Keep it in the queue[^"]*">Hold<\/button><button>Cancel<\/button>/)
+  assert.match(rowOf(html, 'b'), /<button title="Move up" aria-label="Move up">↑<\/button><button disabled="" title="Move down" aria-label="Move down">↓<\/button>/)
   assert.match(rowOf(html, 'd'), /<button>Re-queue<\/button><button class="" title="Deletes the job, its STEP, report and project, and the scan the queue took">Delete<\/button>/)
   assert.doesNotMatch(rowOf(html, 'd'), /Cancel|↑/)
 })
@@ -63,7 +63,7 @@ test('an ended run shows its duration, fit, criteria, tokens, cost and agent', (
     job('n', { status: 'needs_review', criteriaMet: true }),
   ])
   const [d, n] = rows(html)
-  assert.deepEqual(d.slice(1, 9), ['d', 'Done approved by you', '87.5% within ±0.10 mm', '0', '✗ not met', '1:02:05', '2 k · 7 turns · $0.50', 'claude-x · API credits'])
+  assert.deepEqual(d.slice(1, 9), ['d', 'Done approved by you', '87.5% within ±0.10 mm', '0', '✗ not met', '1:02:05', '1.5 k · 7 turns · $0.50', 'claude-x · API credits'])
   // A done job's ordinary end reason is not repeated; nothing measured shows as dashes.
   assert.deepEqual(n.slice(1, 9), ['n', 'Needs review', '—', '0', '✓ met', '—', '—', 'Default · Claude subscription'])
   assert.match(rowOf(html, 'd'), /<td class="warn">✗ not met<\/td>/)
@@ -89,7 +89,7 @@ test('a long queue draws every job', () => {
   const r = rows(queue(jobs))
   assert.equal(r.length, 300)
   assert.equal(r[299][0], '300')
-  assert.match(rowOf(queue(jobs), 'j299'), /disabled="" title="Move down"/)
+  assert.match(rowOf(queue(jobs), 'j299'), /disabled="" title="Move down" aria-label="Move down"/)
 })
 
 test('a queued job holds; one on hold says so and releases', () => {

@@ -239,3 +239,32 @@ export function MeasurePanel({
     </div>
   )
 }
+
+/** The wall thickness map's key: red under the minimum wall, yellow to blue up to three times it. */
+export function ThicknessLegend({ stats, failed, minWall, setMinWall }: { stats: { thinnest: number | null; under: number; total: number } | null; failed: boolean; minWall: number; setMinWall: (v: number) => void }) {
+  return (
+    <div className="legend">
+      <div className="legend-bar thickness" />
+      <div className="legend-ends">
+        <span>0</span>
+        <small>
+          {failed
+            ? t.thickness.failed
+            : !stats
+              ? t.thickness.computing
+              : stats.thinnest === null
+                ? t.thickness.none
+                : t.thickness.summary(stats.thinnest.toFixed(2), ((100 * stats.under) / stats.total).toFixed(1), minWall.toFixed(2))}
+        </small>
+        <span>{(3 * minWall).toFixed(2)}</span>
+      </div>
+      <div className="legend-controls">
+        <label title={t.thickness.minHint}>
+          {t.thickness.min}
+          <RangeInput range={minWall} setRange={setMinWall} />
+          mm
+        </label>
+      </div>
+    </div>
+  )
+}

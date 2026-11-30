@@ -4,7 +4,17 @@
 // about the cursor, a drag pans, and the cursor's place in the plane is read out.
 import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent } from 'react'
 import { t } from './locale.ts'
+import { profileDxf, profileName, profileSvg } from './profileExport.ts'
 import { niceStep } from './scene.ts'
+
+function save(text: string, name: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 /** Outlines in the plane, as 2D segment pairs: u0 v0 u1 v1 … */
 export interface Profile {
@@ -94,6 +104,16 @@ export function SectionProfile({ profile, onClose }: { profile: Profile; onClose
         <button className="link" onClick={() => setBox(null)}>
           {t.fitView}
         </button>
+        {fit && (
+          <>
+            <button className="link" title={t.tools.exportHint} onClick={() => save(profileSvg(profile), `${profileName(profile)}.svg`, 'image/svg+xml')}>
+              SVG
+            </button>
+            <button className="link" title={t.tools.exportHint} onClick={() => save(profileDxf(profile), `${profileName(profile)}.dxf`, 'application/dxf')}>
+              DXF
+            </button>
+          </>
+        )}
         <button className="icon-btn" onClick={onClose} aria-label={t.tools.clear}>
           ×
         </button>
