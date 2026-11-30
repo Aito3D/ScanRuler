@@ -270,7 +270,7 @@ export function App() {
           }}
         />
         <span key={landed} className={`chip chip-${state.status}${landed ? ' landed' : ''}`}>
-          {state.endReason === 'approved' ? t.review.approved : t.status[state.status]}
+          {state.endReason === 'approved' ? (state.criteriaMet === false ? t.review.approvedNotMet : t.review.approved) : t.status[state.status]}
         </span>
         <Elapsed state={state} />
         <RunUsage usage={usage} />
@@ -301,7 +301,7 @@ export function App() {
           </button>
         )}
         {jobId && connected && <Controls key={`controls:${jobId}`} jobId={jobId} state={state} />}
-        {jobId && connected && (state.status === 'done' || state.status === 'needs_review' || state.status === 'failed') && (
+        {jobId && connected && state.status !== 'queued' && (
           <Restart key={`restart:${jobId}`} jobId={jobId} state={state} serving={queueInfo.serving} />
         )}
         {jobId && connected && state.status === 'failed' && snap && (

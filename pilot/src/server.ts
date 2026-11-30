@@ -8,6 +8,11 @@ export interface ProfileInfo {
   name: string
   label: string
   tolerance: number
+  /** The rest of the exit criteria, for the settings page to show what a profile asks. */
+  minWithinPct?: number
+  maxDeviation?: number
+  maxVolumeErrorPct?: number
+  edgeBreak?: number
 }
 
 export interface ModelPrice {

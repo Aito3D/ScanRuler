@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// An ended job started again from its scan: the part was not right, so the person changes what the run
+// A job started again from its scan (a running or paused one is stopped first): the part was not right, so the person changes what the run
 // is given (the brief, the tolerance profile, the AI model and who pays) and queues it afresh. The server
 // writes every setting before it queues the job, so the run starts with all of them.
 import { useState } from 'react'
@@ -37,15 +37,16 @@ export function Restart({ jobId, state, serving }: { jobId: string; state: JobSt
     if (!err) setOpen(false)
   }
 
+  const live = state.status === 'running' || state.status === 'paused'
   return (
     <>
-      <button onClick={show} disabled={!serving} title={serving ? t.restart.hint : t.restart.needsServe}>
+      <button onClick={show} disabled={!serving || Boolean(state.restartRequested)} title={state.restartRequested ? t.restart.pending : serving ? t.restart.hint : t.restart.needsServe}>
         {t.restart.button}
       </button>
       {open && (
         <Modal labelledBy="restart-title" onClose={sending ? null : () => setOpen(false)}>
           <h2 id="restart-title">{t.restart.title}</h2>
-          <p className="muted small">{t.restart.explain}</p>
+          <p className="muted small">{live ? t.restart.explainLive : t.restart.explain}</p>
           <label className="field">
             <span>{t.brief.label}</span>
             <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={5} maxLength={4000} placeholder={t.brief.placeholder} disabled={sending} autoFocus />

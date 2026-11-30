@@ -49,6 +49,7 @@ test('phrases put in what they are given, and count right', () => {
   assert.equal(t.toolRun(2), '2 tool calls')
   assert.equal(t.picked([1.26, -3, 0]), 'point (1.3, -3.0, 0.0)')
   assert.equal(t.feed.finished('Done'), 'Job done')
+  assert.equal(t.feed.finished('Done', false), 'Job done, exit criteria not met', 'accepted by the person, short of its criteria')
   assert.equal(t.feed.recovered(null), 'Recovered from the scan')
   assert.equal(t.feed.recovered(4), 'Recovered from snapshot 4')
 })

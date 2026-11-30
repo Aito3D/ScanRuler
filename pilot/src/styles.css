@@ -269,12 +269,12 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 .card p { margin: 4px 0; }
 
 .verdict { position: relative; overflow: hidden; }
-.verdict::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 2px; background: var(--muted); }
+.verdict::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 2px; background: var(--muted); transition: background-color 300ms ease; }
 .verdict-good::before { background: var(--ok); }
 .verdict-near::before { background: var(--warn); }
 .verdict-far::before { background: var(--err); }
 .verdict-main { display: flex; align-items: flex-end; gap: 12px; }
-.verdict-pct { font-size: 34px; line-height: 1; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.verdict-pct { transition: color 300ms ease; font-size: 34px; line-height: 1; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 .verdict-good .verdict-pct { color: #8ee0b2; }
 .verdict-near .verdict-pct { color: #ffd88f; }
 .verdict-far .verdict-pct { color: #ffb4ab; }
@@ -353,10 +353,72 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 
 /* Queue */
 .queue { padding: 14px; overflow: auto; }
-.settings { padding: 14px; overflow: auto; }
-.settings form { max-width: 560px; display: grid; gap: 10px; }
-.settings h2 { margin: 6px 0 0; }
-.settings small { color: var(--muted); }
+/* Settings: one centred column, each section its purpose on the left and its controls on the right. */
+.settings { overflow: auto; height: 100%; }
+.set-page { max-width: 880px; margin: 0 auto; padding: 32px 24px 0; display: grid; }
+.set-head { padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+.set-head h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.set-head p, .set-about p { margin: 0; color: var(--muted); max-width: 60ch; }
+.set-empty { margin: 48px 0; text-align: center; }
+.set-section { display: grid; grid-template-columns: 220px 1fr; gap: 12px 32px; padding: 24px 0; border-bottom: 1px solid var(--line-soft); }
+.set-about h2 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--text); }
+.set-about p { font-size: 12px; }
+.set-controls { display: grid; gap: 18px; align-content: start; min-width: 0; }
+.set-field { display: grid; gap: 6px; }
+.set-label { font-weight: 500; }
+.set-controls small { color: var(--muted); font-size: 12px; }
+.set-controls input[type='number'] {
+  font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 5px 8px; width: 100%; font-variant-numeric: tabular-nums;
+}
+.set-controls input[type='number']:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+
+.set-stepper { display: inline-flex; width: max-content; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--bg); }
+.set-stepper button { border: none; border-radius: 0; background: var(--raise); width: 32px; font-size: 15px; }
+.set-stepper button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, var(--raise)); }
+.set-controls .set-stepper input[type='number'] { width: 52px; border: none; border-radius: 0; text-align: center; font-size: 15px; font-weight: 600; -moz-appearance: textfield; }
+.set-stepper input::-webkit-inner-spin-button, .set-stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+.set-choices { display: grid; gap: 6px; }
+.set-choice {
+  position: relative; display: grid; grid-template-columns: 16px 1fr; column-gap: 10px; row-gap: 2px; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.set-choice:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.set-choice.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.set-choice input { margin: 0; accent-color: var(--accent); grid-row: 1; }
+.set-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.set-choice-title { font-weight: 500; }
+.set-choice-detail { grid-column: 2; color: var(--muted); font-size: 12px; }
+.set-criteria { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 2px; }
+.set-criteria span { padding: 1px 7px; border-radius: 999px; background: var(--raise); color: var(--text); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.set-choice.on .set-criteria span { background: color-mix(in srgb, var(--accent) 16%, var(--raise)); }
+
+.set-seg { display: flex; flex-wrap: wrap; justify-self: start; max-width: 100%; }
+.set-seg button { padding: 6px 12px; }
+
+.set-budgets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+.set-unit { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.set-unit:focus-within { border-color: var(--accent); }
+.set-controls .set-unit input[type='number'] { border: none; background: transparent; outline: none; min-width: 0; }
+.set-unit > span { padding: 0 10px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+/* The save bar: there only while something is unsaved, or to say how the save went. */
+.set-bar {
+  position: sticky; bottom: 0; margin: 0 -24px; padding: 12px 24px; display: flex; align-items: center; gap: 8px;
+  background: var(--glass); backdrop-filter: blur(10px); border-top: 1px solid var(--line);
+  transform: translateY(100%); opacity: 0; pointer-events: none; transition: transform 200ms var(--ease-out), opacity 200ms var(--ease-out);
+}
+.set-bar.show { transform: none; opacity: 1; pointer-events: auto; }
+.set-bar button { padding: 6px 14px; }
+@media (prefers-reduced-motion: reduce) { .set-bar { transition: none; } }
+@media (max-width: 720px) {
+  .set-page { padding: 20px 16px 0; }
+  .set-section { grid-template-columns: 1fr; gap: 12px; }
+  .set-bar { margin: 0 -16px; padding: 12px 16px; }
+}
+@media (max-width: 420px) { .set-budgets { grid-template-columns: 1fr; } }
 .queue table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .queue th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .queue td { padding: 7px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
@@ -379,10 +441,11 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 .viewer-busy { transition: opacity 200ms ease-out 300ms; }
 .badge.new { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
 /* A note sent, or the agent's reply, that arrives while the thread is open; a warning (a send that failed) fades in rather than jumps in. */
-.msg.arrived { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
+.msg.arrived, .verdict-side .arrived { transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
 :is(p, span).warn { transition: opacity 150ms ease-out; }
 @starting-style {
-  .msg.arrived { opacity: 0; transform: translateY(4px); }
+  .msg.arrived, .verdict-side .arrived { opacity: 0; transform: translateY(4px); }
+  .tool-list { opacity: 0; }
   :is(p, span).warn { opacity: 0; }
   /* The menu grows from the point right-clicked, above it. */
   .tl-menu { opacity: 0; transform: translateY(-100%) scale(0.97); }
@@ -397,12 +460,16 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 @keyframes stg-done { from { transform: scale(1.4); } }
 /* A job that has just ended, while watched: its status lands once. */
 .chip.landed { animation: landed 300ms var(--ease-out); }
+/* The fit reaching its target on the latest snapshot: the share lands once. */
+.verdict-pct.crossed { animation: landed 300ms var(--ease-out); }
+/* An unfolded tool run fades in under its caret rather than jumping in. */
+.tool-list { transition: opacity 150ms ease-out; }
 @keyframes landed { from { transform: scale(1.15); } }
 
 /* Reduced motion: fades and colour changes stay, movement goes; what says work is under way slows rather than stops. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-property: opacity, color, background-color, border-color, clip-path !important; }
-  .stg-done .stg-dot, .chip.landed { animation: none; }
+  .stg-done .stg-dot, .chip.landed, .verdict-pct.crossed { animation: none; }
   .pulse, .stg-active .stg-dot { animation-duration: 3.2s; }
 }
 @media (max-width: 1100px) {

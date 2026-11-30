@@ -29,6 +29,8 @@ function feedLine(e: JournalEvent): { cls: string; text: string; snap?: number }
       return { cls: 'sys', text: t.feed.resumeWaiting }
     case 'job.stop_requested':
       return { cls: 'sys', text: e.data.accepted ? t.feed.acceptedAsIs : t.feed.stopAsked }
+    case 'job.restart_requested':
+      return { cls: 'sys', text: t.feed.restartAsked }
     case 'stage.started':
       return { cls: 'stage', text: t.feed.stageStarted(t.stage[e.data.stage]) }
     case 'stage.finished':
@@ -51,7 +53,7 @@ function feedLine(e: JournalEvent): { cls: string; text: string; snap?: number }
       // A clean end's summary is the agent's last message, already in the feed.
       return e.data.ok ? { cls: 'sys', text: t.feed.agentEnded(e.data.turns) } : { cls: 'err', text: `${t.feed.agentEnded(e.data.turns)} — ${plain(e.data.summary).slice(0, 400)}` }
     case 'job.finished':
-      return { cls: 'sys', text: t.feed.finished(t.status[e.data.status]) }
+      return { cls: 'sys', text: t.feed.finished(t.status[e.data.status], e.data.criteriaMet) }
     case 'job.failed':
       return { cls: 'err', text: `${t.feed.failed} — ${t.reasons[e.data.error] ?? e.data.error}` }
     case 'analysis.created':

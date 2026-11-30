@@ -51,7 +51,7 @@ test('the verdict: the share, its change, the target and the best so far', () =>
   // An older snapshot shows the best mark at the better one; its fall is shown down.
   const later = render(h(VerdictCard, { snaps, index: 3, state: state() }))
   assert.match(later, /^<div class="card verdict verdict-neutral">/)
-  assert.match(later, /<span class="down" title="Since the previous snapshot">▼ 7\.0 pt<\/span>/)
+  assert.match(later, /<span class="down arrived" title="Since the previous snapshot">▼ 7\.0 pt<\/span>/)
   assert.match(later, /<div class="gauge-best" style="left:92%" title="best 92\.0%"><\/div>/)
   assert.match(render(h(VerdictCard, { snaps, index: 0, state: state({ lastValidation: validation() }) })), /verdict-far/)
   assert.match(render(h(VerdictCard, { snaps: [snap(1, { withinPct: 99 })], index: 0, state: state({ lastValidation: validation() }) })), /verdict-good/)
@@ -73,6 +73,10 @@ test('the criteria: pending, then each row against its limit', () => {
   assert.match(met, /<span class="chip chip-done">met<\/span>/)
   assert.match(met, /Full body review · at the last checkpoint<\/p>/)
   assert.match(met, /<td>—<\/td>/)
+  // Once the STEP is exported and read back, its two rows join.
+  const step = render(h(CriteriaCard, { state: state({ lastValidation: validation({ metrics: { stepOk: true, stepParts: 2 }, failed: [{ criterion: 'parts', value: 2, limit: 1 }] }) }) }))
+  assert.match(step, /<tr class="good"><td>STEP reads back valid<\/td><td>✓<\/td><td>✓<\/td><td>✓<\/td><\/tr>/)
+  assert.match(step, /<tr class="bad"><td>Solids in the STEP<\/td><td>1<\/td><td>2<\/td><td>✗<\/td><\/tr>/)
 })
 
 test('the hotspots: none without a map, then each place with go and note buttons', () => {

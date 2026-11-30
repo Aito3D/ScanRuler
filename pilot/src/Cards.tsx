@@ -70,6 +70,9 @@ export function VerdictCard({ snaps, index, state }: { snaps: Snap[]; index: num
   const delta = pct !== undefined && prev !== undefined ? pct - prev : null
   const best = Math.max(...snaps.map((x) => x.data.metrics?.withinPct ?? -1))
   const tone = pct === undefined ? '' : target === null ? 'neutral' : pct >= target ? 'good' : pct >= target - 10 ? 'near' : 'far'
+  // Only the live end of the timeline marks what is new: scrubbing back through old snapshots stays still.
+  const latest = index === snaps.length - 1
+  const crossed = latest && tone === 'good' && prev !== undefined && target !== null && prev < target
   return (
     <div className={`card verdict verdict-${tone}`}>
       <div className="card-head">
@@ -77,11 +80,11 @@ export function VerdictCard({ snaps, index, state }: { snaps: Snap[]; index: num
         {s && <small className="muted">{t.verdict.source(s.data.n)}</small>}
       </div>
       <div className="verdict-main">
-        <b className="verdict-pct">{pct === undefined ? '—' : `${pct.toFixed(1)}%`}</b>
+        <b className={`verdict-pct${crossed ? ' crossed' : ''}`}>{pct === undefined ? '—' : `${pct.toFixed(1)}%`}</b>
         <div className="verdict-side">
           <span>{t.within(fmt(m?.tolerance, 2))}</span>
           {delta !== null && Math.abs(delta) >= 0.05 && (
-            <span className={delta > 0 ? 'up' : 'down'} title={t.verdict.deltaHint}>
+            <span key={s?.data.n} className={`${delta > 0 ? 'up' : 'down'}${latest ? ' arrived' : ''}`} title={t.verdict.deltaHint}>
               {delta > 0 ? '▲' : '▼'} {t.verdict.delta(Math.abs(delta).toFixed(1))}
             </span>
           )}
@@ -144,6 +147,8 @@ export function CriteriaCard({ state }: { state: JobState }) {
               {row('deviation', t.criterion.deviation, `≤ ${v.criteria.maxDeviation}`, fmt(v.metrics.p99))}
               {row('place', t.criterion.place, `≤ ${v.criteria.maxDeviation}`, fmt(v.metrics.worstPlace))}
               {row('volume', t.criterion.volume, `≤ ${v.criteria.maxVolumeErrorPct}%`, v.metrics.volumeErrorPct === undefined ? '—' : `${v.metrics.volumeErrorPct.toFixed(2)}%`)}
+              {v.metrics.stepOk !== undefined && row('step', t.criterion.step, '✓', v.metrics.stepOk ? '✓' : '✗')}
+              {v.metrics.stepParts !== undefined && row('parts', t.criterion.parts, '1', String(v.metrics.stepParts))}
             </tbody>
           </table>
           <p className="muted small">{t.criteriaVsSnapshot}</p>
