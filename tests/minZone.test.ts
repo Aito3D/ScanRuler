@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest'
 import { mulberry32 } from '../src/core/fit/ransac'
-import { minimumZone } from '../src/core/fit/minZone'
+import { minimumZone, selectNth } from '../src/core/fit/minZone'
 import { fitPlaneClipped } from '../src/core/fit/plane'
 import { fitSphereClipped } from '../src/core/fit/sphere'
 import { fitCylinderClipped } from '../src/core/fit/cylinder'
@@ -161,5 +161,21 @@ describe('the minimum zone', () => {
     const lifted = liftFlatFit({ origin: [0, 0, 3], normal: [0, 0, 1], basisU: [1, 0, 0], basisV: [0, 1, 0] }, flat)
     expect(lifted.zoneWidth).toBe(flat.zoneWidth)
     expect(scaleFit(lifted as CircleFit, 25.4).zoneWidth!).toBeCloseTo(flat.zoneWidth! * 25.4, 9)
+  })
+})
+
+describe('selectNth', () => {
+  it('gives what a sort puts at each rank, on float32 readings with ties, as compare reads p50 and p95', () => {
+    const rand = mulberry32(7)
+    for (const n of [1, 2, 3, 20, 1001, 50_000]) {
+      // Rounded to a few hundred values: many ties, as a scan's readings have.
+      const values = Float32Array.from({ length: n }, () => Math.round(rand() * 300) / 100)
+      const sorted = values.slice().sort()
+      for (const p of [0, 0.5, 0.95, 0.999]) {
+        const nth = Math.min(n - 1, Math.floor(p * n))
+        // Each pick on what the one before left reordered, as compare does.
+        expect(selectNth(values, nth)).toBe(sorted[nth])
+      }
+    }
   })
 })

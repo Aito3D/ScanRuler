@@ -10,7 +10,8 @@ import { fitPlaneFromSeed } from '../src/core/fit/fitPlaneFromSeed'
 import { planeRegionReport, segmentPlanes, type Segmentation } from '../src/core/fit/segment'
 import type { MeshGraph } from '../src/core/types'
 import { chamferedBlock, face, facetedSolid, type Face } from './facetedSolid'
-import { icosphere } from './helpers'
+import { mulberry32 } from '../src/core/fit/ransac'
+import { gaussian, icosphere } from './helpers'
 
 const graphOf = (m: { positions: Float32Array; indices: Uint32Array }): MeshGraph =>
   buildMeshGraph({ kind: 'indexed', positions: m.positions, indices: m.indices })
@@ -92,6 +93,71 @@ describe('segmentPlanes', () => {
       expect(r.sigma).toBeLessThanOrEqual(0.01)
       expect(r.area).toBeLessThan(15)
     }
+  })
+})
+
+/** Two planes turned `deg` apart, joined by a round of radius `r`, as an
+ *  open strip 16 mm long: plane A is y = 0 up to x = 0, the round turns
+ *  from there, plane B runs on from its end. Noise along the normal. */
+function roundedEdge(deg: number, r: number, noise = 0, h = 0.2) {
+  const th = (deg * Math.PI) / 180
+  const rand = mulberry32(9)
+  const L = 12, W = 16
+  const prof: { p: [number, number]; n: [number, number] }[] = []
+  for (let x = -L; x < 0; x += h) prof.push({ p: [x, 0], n: [0, 1] })
+  for (let s = 0; s < r * th; s += h) {
+    const f = s / r
+    prof.push({ p: [r * Math.sin(f), -r + r * Math.cos(f)], n: [Math.sin(f), Math.cos(f)] })
+  }
+  const end: [number, number] = [r * Math.sin(th), -r + r * Math.cos(th)]
+  for (let s = 0; s <= L; s += h) prof.push({ p: [end[0] + s * Math.cos(th), end[1] - s * Math.sin(th)], n: [Math.sin(th), Math.cos(th)] })
+  const nz = Math.round(W / h) + 1
+  const positions = new Float32Array(prof.length * nz * 3)
+  prof.forEach(({ p, n }, i) => {
+    for (let j = 0; j < nz; j++) {
+      const e = noise ? gaussian(rand) * noise : 0
+      positions.set([p[0] + e * n[0], p[1] + e * n[1], j * h], (i * nz + j) * 3)
+    }
+  })
+  const indices: number[] = []
+  for (let i = 0; i + 1 < prof.length; i++)
+    for (let j = 0; j + 1 < nz; j++) {
+      const a = i * nz + j, b = (i + 1) * nz + j
+      indices.push(a, a + 1, b, b, a + 1, b + 1)
+    }
+  return graphOf({ positions, indices: new Uint32Array(indices) })
+}
+
+describe('the round between two regions', () => {
+  for (const [deg, r, noise] of [[90, 1, 0.003], [90, 1, 0.01], [60, 2, 0.01], [120, 0.8, 0.003], [120, 1, 0.02]]) {
+    it(`is read off the gap the regions leave: R${r} at ${deg}° (noise ${noise})`, () => {
+      // 50 mm²: the round's own strips are given back, as a narrow round's are.
+      const s = segmentPlanes(roundedEdge(deg, r, noise), { minArea: 50, maxDeg: 15 })
+      expect(s.regions).toHaveLength(2)
+      const n = s.regions[0].neighbours[0]
+      expect(n.deg).toBeCloseTo(deg, 0)
+      expect(n.radius).toBeDefined()
+      expect(Math.abs(n.radius! - r)).toBeLessThan(0.1 * r)
+    })
+  }
+
+  it('is not read on a sharp edge', () => {
+    const s = segmentPlanes(graphOf(facetedSolid(chamferedBlock(), { noise: 0.003 })), { minArea: 10, maxDeg: 15 })
+    for (const r of s.regions) for (const n of r.neighbours) expect(n.radius).toBeUndefined()
+  })
+})
+
+describe('maxRms by default', () => {
+  it('is 0.05 mm on a clean scan and three times the noise on a rough one', () => {
+    const clean = segmentPlanes(graphOf(facetedSolid(chamferedBlock(), { noise: 0.003 })), { minArea: 10, maxDeg: 15 })
+    expect(clean.maxRms).toBe(0.05)
+    const rough = segmentPlanes(graphOf(facetedSolid(chamferedBlock(), { noise: 0.04 })), { minArea: 10, maxDeg: 15 })
+    expect(rough.maxRms).toBeCloseTo(3 * rough.noise, 9)
+    expect(rough.maxRms).toBeGreaterThan(0.05)
+    // Every face still found, none given back as too rough.
+    expect(rough.regions).toHaveLength(chamferedBlock().length)
+    // Given, it is kept.
+    expect(segmentPlanes(graphOf(facetedSolid(chamferedBlock(), { noise: 0.04 })), { minArea: 10, maxRms: 0.05, maxDeg: 15 }).maxRms).toBe(0.05)
   })
 })
 

@@ -1,6 +1,6 @@
 {
   "app": "0.12.0",
-  "saved": "2026-11-30T09:27:01.831Z",
+  "saved": "2026-11-30T13:42:29.858Z",
   "commands": [
     {
       "name": "align.auto",
@@ -4129,7 +4129,7 @@
     {
       "name": "scan.segment",
       "title": "Find the scan’s flat regions",
-      "description": "The scan’s planar regions, found all at once: grown from the flattest places outward within maxDeg (15°) and maxRms (0.05 mm), those smaller than minArea given back. Returns found, considered, claimed, noise and the regions, largest first, at most limit (20): id, normal, point, sigma, area (mm²), box, vertices, neighbours { id, deg, smooth } and, with symmetric, mirror (its twin across that plane). Trap: a round surface comes out as strips that look like facets — such a region says curved { sagitta } and run, and curvedRuns joins them into surfaces with a note saying what to model each as; read the runs before taking regions for faces. mark: a region’s id, or several, leaves their points marked for element.fit_marked { marked: true }. Changes nothing.",
+      "description": "The scan’s planar regions, found all at once: grown from the flattest places outward within maxDeg (15°) and maxRms (by default 3 × the scan’s noise, 0.05 mm at least), those smaller than minArea given back. Returns found, considered, claimed, noise and the regions, largest first, at most limit (20): id, normal, point, sigma, area (mm²), box, vertices, neighbours { id, deg, smooth, radius? } (radius: the round across that edge, estimated from the gap the two planes leave, mm; none on a sharp edge or one a run takes) and, with symmetric, mirror (its twin across that plane). Trap: a round surface comes out as strips that look like facets — such a region says curved { sagitta } and run, and curvedRuns joins them into surfaces with a note saying what to model each as; read the runs before taking regions for faces. mark: a region’s id, or several, leaves their points marked for element.fit_marked { marked: true }. Changes nothing.",
       "input": {
         "type": "object",
         "properties": {
@@ -4176,7 +4176,7 @@
           },
           "maxRms": {
             "type": "number",
-            "description": "mm; 0.05 by default.",
+            "description": "mm; by default 3 × the scan’s noise, 0.05 at least.",
             "exclusiveMinimum": 0
           },
           "maxDeg": {

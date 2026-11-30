@@ -664,8 +664,9 @@ export interface SegmentOptions {
   box?: { min: Vec3; max: Vec3 }
   /** Regions smaller than this are given back, mm². */
   minArea: number
-  /** A region rougher than this off its plane is not flat, mm. */
-  maxRms: number
+  /** A region rougher than this off its plane is not flat, mm; by default
+   *  SEGMENT_RMS_FLOOR, or SEGMENT_NOISE_RMS × the scan's noise when more. */
+  maxRms?: number
   /** How far a vertex normal may lean off the region's plane and join. */
   maxDeg: number
 }
@@ -683,8 +684,9 @@ export interface SegmentedPlane {
   count: number
   /** The regions it meets, by id (1 is the largest), with the angle between
    *  the two planes' outward normals, and whether the two are one smooth
-   *  surface across the edge — see SMOOTH_OWN. */
-  neighbours: { id: number; deg: number; smooth: boolean }[]
+   *  surface across the edge — see SMOOTH_OWN — and, across a crease whose
+   *  edge is rounded, the radius of that round, estimated (filletRadius). */
+  neighbours: { id: number; deg: number; smooth: boolean; radius?: number }[]
   /** A quadric over the region (see curveOf): its sagitta and the RMS it
    *  leaves, mm. Null for too few points. */
   curve: { sagitta: number; sigma: number } | null
@@ -731,6 +733,9 @@ export interface Segmentation {
   /** The scan's noise: the median scatter off a plane over each sampled
    *  vertex's two rings (see localNoise), mm. */
   noise: number
+  /** The maxRms the regions were grown under, mm: the one given, or the
+   *  default from the noise. */
+  maxRms: number
   /** The curved runs, the largest first. */
   runs: CurvedRun[]
 }
@@ -755,6 +760,105 @@ const MEET_RINGS = 6
 const MEET_EDGES = 3
 /** Seeds are ordered by flatness in this many steps. */
 const SEED_BUCKETS = 4096
+/** maxRms by default: this, or SEGMENT_NOISE_RMS × the scan's noise when
+ *  that is more — a clean scan keeps the old 0.05 mm, a noisy one no longer
+ *  has its faces given back as too rough. */
+export const SEGMENT_RMS_FLOOR = 0.05
+/** The noise is the median two-ring scatter; a whole face's σ adds the
+ *  waviness two rings cannot see, so three times it, as the band's 3.5 σ
+ *  and CYLINDER_OWN's 3 leave about as much room over a σ. */
+export const SEGMENT_NOISE_RMS = 3
+/** A crease's round is read only when each region stops this many mean
+ *  edge lengths short of the planes' line, on average: a sharp edge leaves
+ *  about one ring unclaimed. */
+const FILLET_LEAST_EDGES = 2.5
+/** …and only between planes turned at least this far, degrees: below it
+ *  tan(θ/2) is too small to divide by. */
+const FILLET_LEAST_DEG = 10
+
+/** The mean edge length over a sample of the scan's vertices. */
+function meanEdge(g: MeshGraph): number {
+  const { positions: P, adjOffsets, adjList, vertexCount: n } = g
+  const step = Math.max(1, Math.floor(n / NOISE_SAMPLE))
+  let sum = 0, count = 0
+  for (let v = 0; v < n; v += step)
+    for (let e = adjOffsets[v]; e < adjOffsets[v + 1]; e++) {
+      const w = adjList[e]
+      sum += Math.hypot(P[w * 3] - P[v * 3], P[w * 3 + 1] - P[v * 3 + 1], P[w * 3 + 2] - P[v * 3 + 2])
+      count++
+    }
+  return count ? sum / count : 0
+}
+
+/**
+ * The radius of the round between two planar regions, estimated from how
+ * far short of the planes' line each stops. A round of radius r between
+ * planes turned θ meets each one r·tan(θ/2) from the line; a region creeps
+ * onto the round until the round leaves its band b (√(2rb) along it) or
+ * its normal leans past maxDeg (r·sin maxDeg), whichever comes first — so
+ * the setback t measured is r·tan(θ/2) less that, solved for r. Measured
+ * where both regions run along the line, so a region that runs on past the
+ * other's end does not count its far part. Undefined: no round (the setback
+ * a sharp edge leaves) or planes too near parallel. Only a round narrow
+ * enough for the fronts to meet across (MEET_RINGS each side) is read; a
+ * wider one is regions of its own, curved strips a run joins.
+ */
+function filletRadius(
+  P: Float32Array,
+  members: [Uint32Array, Uint32Array],
+  rs: [SegmentedPlane, SegmentedPlane],
+  deg: number,
+  bands: [number, number],
+  maxDeg: number,
+  edge: number,
+): number | undefined {
+  if (deg < FILLET_LEAST_DEG || deg > 180 - FILLET_LEAST_DEG) return undefined
+  const [na, nb] = [rs[0].normal, rs[1].normal]
+  const L: Vec3 = [na[1] * nb[2] - na[2] * nb[1], na[2] * nb[0] - na[0] * nb[2], na[0] * nb[1] - na[1] * nb[0]]
+  const ll = L[0] ** 2 + L[1] ** 2 + L[2] ** 2
+  // A point of the planes' line: (da (nb × L) + db (L × na)) / |L|².
+  const da = na[0] * rs[0].point[0] + na[1] * rs[0].point[1] + na[2] * rs[0].point[2]
+  const db = nb[0] * rs[1].point[0] + nb[1] * rs[1].point[1] + nb[2] * rs[1].point[2]
+  const x0 = [0, 1, 2].map((k) => {
+    const nbL = [nb[1] * L[2] - nb[2] * L[1], nb[2] * L[0] - nb[0] * L[2], nb[0] * L[1] - nb[1] * L[0]][k]
+    const Lna = [L[1] * na[2] - L[2] * na[1], L[2] * na[0] - L[0] * na[2], L[0] * na[1] - L[1] * na[0]][k]
+    return (da * nbL + db * Lna) / ll
+  })
+  const s = Math.sqrt(ll)
+  const u: Vec3 = [L[0] / s, L[1] / s, L[2] / s]
+  const along = (v: number) => (P[v * 3] - x0[0]) * u[0] + (P[v * 3 + 1] - x0[1]) * u[1] + (P[v * 3 + 2] - x0[2]) * u[2]
+  const range = (vs: Uint32Array) => {
+    let lo = Infinity, hi = -Infinity
+    for (const v of vs) {
+      const t = along(v)
+      if (t < lo) lo = t
+      if (t > hi) hi = t
+    }
+    return [lo, hi]
+  }
+  const [a, b] = [range(members[0]), range(members[1])]
+  const lo = Math.max(a[0], b[0]), hi = Math.min(a[1], b[1])
+  if (!(hi > lo)) return undefined
+  const setback = (vs: Uint32Array) => {
+    let least = Infinity
+    for (const v of vs) {
+      const t = along(v)
+      if (t < lo || t > hi) continue
+      const dx = P[v * 3] - x0[0] - t * u[0], dy = P[v * 3 + 1] - x0[1] - t * u[1], dz = P[v * 3 + 2] - x0[2] - t * u[2]
+      least = Math.min(least, Math.hypot(dx, dy, dz))
+    }
+    return least
+  }
+  const t = (setback(members[0]) + setback(members[1])) / 2
+  if (!Number.isFinite(t) || t < FILLET_LEAST_EDGES * edge) return undefined
+  const k = Math.tan((deg * DEG) / 2)
+  const band = (bands[0] + bands[1]) / 2
+  // t = r·k − √(2rb): a quadratic in √r.
+  const root = (Math.sqrt(2 * band) + Math.sqrt(2 * band + 4 * k * t)) / (2 * k)
+  const byBand = root * root
+  const sinMax = Math.sin(Math.min(89, Math.max(0.1, maxDeg)) * DEG)
+  return k > sinMax ? Math.min(byBand, t / (k - sinMax)) : byBand
+}
 
 /** Running sums over a region's points, about a fixed origin near them so
  *  the squares keep their precision far from the world's origin. */
@@ -807,7 +911,10 @@ class Moments {
 export function segmentPlanes(g: MeshGraph, opts: SegmentOptions): Segmentation {
   const { positions: P, normals: N, adjOffsets, adjList, vertexCount: n } = g
   const cosMax = Math.cos(Math.min(89, Math.max(0.1, opts.maxDeg)) * DEG)
-  const maxRms = Math.max(opts.maxRms, 1e-9)
+  // The noise first: it sets the default maxRms, and costs a few thousand
+  // two-ring fits whatever the scan's size.
+  const noise = localNoise(g, NOISE_SAMPLE).median
+  const maxRms = Math.max(opts.maxRms ?? Math.max(SEGMENT_RMS_FLOOR, SEGMENT_NOISE_RMS * noise), 1e-9)
   const bandFloor = Math.max(1e-5 * g.bboxDiag, 1e-7)
   const bandOf = (sigma: number) => Math.min(BAND_MAX_RMS * maxRms, Math.max(BAND_SIGMAS * sigma, bandFloor))
   const areas = vertexAreas(g)
@@ -1033,9 +1140,11 @@ export function segmentPlanes(g: MeshGraph, opts: SegmentOptions): Segmentation 
     return region
   })
 
-  const noise = localNoise(g, NOISE_SAMPLE).median
   const samples = regions.map((_, k) => strided(vertices.subarray(offsets[k], offsets[k + 1]), REGION_SAMPLE))
 
+  const region = (k: number) => vertices.subarray(offsets[k], offsets[k + 1])
+  let edgeLength: number | undefined
+  const edge = () => (edgeLength ??= meanEdge(g))
   for (const [key, edges] of meets) {
     if (edges < MEET_EDGES) continue
     const a = Math.floor(key / 1e6)
@@ -1044,13 +1153,14 @@ export function segmentPlanes(g: MeshGraph, opts: SegmentOptions): Segmentation 
     const na = ra.normal, nb = rb.normal
     const deg = Math.acos(Math.max(-1, Math.min(1, na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]))) / DEG
     const smooth = deg <= SMOOTH_DEG && smoothJoin(P, [ra, rb], [samples[a - 1], samples[b - 1]], noise)
-    ra.neighbours.push({ id: b, deg, smooth })
-    rb.neighbours.push({ id: a, deg, smooth })
+    const radius = smooth || ra.curved || rb.curved ? undefined : filletRadius(P, [region(a - 1), region(b - 1)], [ra, rb], deg, [bandOf(ra.sigma), bandOf(rb.sigma)], opts.maxDeg, edge())
+    ra.neighbours.push({ id: b, deg, smooth, ...(radius !== undefined ? { radius } : {}) })
+    rb.neighbours.push({ id: a, deg, smooth, ...(radius !== undefined ? { radius } : {}) })
   }
   for (const r of regions) r.neighbours.sort((x, y) => x.id - y.id)
 
   const runs = growRuns(g, regions, vertices, offsets, samples, noise)
-  return { regions, vertices, offsets, considered, claimed: vertices.length, noise, runs }
+  return { regions, vertices, offsets, considered, claimed: vertices.length, noise, maxRms, runs }
 }
 
 // ---- Curved strips, and the surface they are strips of -----------------------

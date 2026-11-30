@@ -10,7 +10,7 @@
 // region, not the list again. Mirror twins are paired across a plane given.
 
 import { worldAxisDir } from '../../core/section/frame'
-import { SMOOTH_DEG, type CurvedRun, type Segmentation, type SegmentedPlane } from '../../core/fit/segment'
+import { SEGMENT_NOISE_RMS, SEGMENT_RMS_FLOOR, SMOOTH_DEG, type CurvedRun, type Segmentation, type SegmentedPlane } from '../../core/fit/segment'
 import { roundTo } from '../../core/round'
 import type { Vec3 } from '../../core/types'
 import { useStore } from '../../state/store'
@@ -21,11 +21,10 @@ import { arr, bool, enumOf, int, num, obj, oneOf, vec3 } from '../schema'
 import { CommandError, type Command } from '../types'
 
 /** Unless told otherwise: the angle a vertex normal may lean off its
- *  region's plane, degrees; the RMS a region may have off it, mm; how many
- *  regions are listed. The smallest region kept is a square 2 % of the
- *  scan's diagonal on a side. */
+ *  region's plane, degrees; how many regions are listed. The RMS a region
+ *  may have off it follows the scan's noise (SEGMENT_RMS_FLOOR). The
+ *  smallest region kept is a square 2 % of the scan's diagonal on a side. */
 const SEGMENT_DEG = 15
-const SEGMENT_RMS = 0.05
 const SEGMENT_LIMIT = 20
 const SEGMENT_LIMIT_MAX = 200
 const MIN_SIDE_SHARE = 0.02
@@ -148,12 +147,12 @@ const segment: Command<SegmentIn> = {
   name: 'segment',
   title: 'Find the scan’s flat regions',
   description:
-    `The scan’s planar regions, found all at once: grown from the flattest places outward within maxDeg (${SEGMENT_DEG}°) and maxRms (${SEGMENT_RMS} mm), those smaller than minArea given back. Returns found, considered, claimed, noise and the regions, largest first, at most limit (${SEGMENT_LIMIT}): id, normal, point, sigma, area (mm²), box, vertices, neighbours { id, deg, smooth } and, with symmetric, mirror (its twin across that plane). Trap: a round surface comes out as strips that look like facets — such a region says curved { sagitta } and run, and curvedRuns joins them into surfaces with a note saying what to model each as; read the runs before taking regions for faces. mark: a region’s id, or several, leaves their points marked for element.fit_marked { marked: true }. Changes nothing.`,
+    `The scan’s planar regions, found all at once: grown from the flattest places outward within maxDeg (${SEGMENT_DEG}°) and maxRms (by default ${SEGMENT_NOISE_RMS} × the scan’s noise, ${SEGMENT_RMS_FLOOR} mm at least), those smaller than minArea given back. Returns found, considered, claimed, noise and the regions, largest first, at most limit (${SEGMENT_LIMIT}): id, normal, point, sigma, area (mm²), box, vertices, neighbours { id, deg, smooth, radius? } (radius: the round across that edge, estimated from the gap the two planes leave, mm; none on a sharp edge or one a run takes) and, with symmetric, mirror (its twin across that plane). Trap: a round surface comes out as strips that look like facets — such a region says curved { sagitta } and run, and curvedRuns joins them into surfaces with a note saying what to model each as; read the runs before taking regions for faces. mark: a region’s id, or several, leaves their points marked for element.fit_marked { marked: true }. Changes nothing.`,
   input: obj({
     kind: enumOf(['plane'], 'What to find; plane, the default and for now the only one.'),
     box: obj({ min: vec3('Lowest corner, mm.'), max: vec3('Highest corner, mm.') }, ['min', 'max'], 'Only the scan inside this box.'),
     minArea: num('mm²; by default a square 2 % of the scan’s diagonal on a side.', { minimum: 0 }),
-    maxRms: num(`mm; ${SEGMENT_RMS} by default.`, { exclusiveMinimum: 0 }),
+    maxRms: num(`mm; by default ${SEGMENT_NOISE_RMS} × the scan’s noise, ${SEGMENT_RMS_FLOOR} at least.`, { exclusiveMinimum: 0 }),
     maxDeg: num(`Degrees; ${SEGMENT_DEG} by default.`, { exclusiveMinimum: 0, maximum: 60 }),
     limit: int(`How many regions are listed; ${SEGMENT_LIMIT} by default.`, { minimum: 1, maximum: SEGMENT_LIMIT_MAX }),
     symmetric: elementRefSchema('Pair regions mirrored across this plane: a plane element, or "XY", "YZ", "XZ".'),
@@ -161,14 +160,14 @@ const segment: Command<SegmentIn> = {
     list: bool('With mark: the list of regions too.'),
   }),
   readOnly: true,
-  run: async ({ box, minArea, maxRms = SEGMENT_RMS, maxDeg = SEGMENT_DEG, limit = SEGMENT_LIMIT, symmetric, mark, list }, ctx) => {
+  run: async ({ box, minArea, maxRms, maxDeg = SEGMENT_DEG, limit = SEGMENT_LIMIT, symmetric, mark, list }, ctx) => {
     requireScan()
     const client = commandHost().session.clientRef.current
     if (!client) throw new CommandError('unavailable', 'The mesh worker is not running.')
     if (box) for (let k = 0; k < 3; k++) if (!(box.min[k] <= box.max[k])) throw new CommandError('invalid_input', 'The box’s min lies past its max.')
     const mirror = symmetric !== undefined ? mirrorPlane(symmetric) : null
     const diag = 2 * useStore.getState().modelSize
-    const options = { ...(box ? { box } : {}), minArea: minArea ?? (MIN_SIDE_SHARE * diag) ** 2, maxRms, maxDeg }
+    const options = { ...(box ? { box } : {}), minArea: minArea ?? (MIN_SIDE_SHARE * diag) ** 2, ...(maxRms !== undefined ? { maxRms } : {}), maxDeg }
     const key = cacheKey(options)
     let result: Segmentation
     if (last && last.key === key) result = last.result
@@ -210,7 +209,7 @@ const segment: Command<SegmentIn> = {
         ...(r.curved && r.curve ? { curved: { sagitta: roundTo(r.curve.sagitta, 3) } } : {}),
         ...(r.run !== undefined ? { run: r.run + 1 } : {}),
         // Past the regions listed, the neighbours a run could run through.
-        neighbours: r.neighbours.filter((n) => n.id <= shown || n.deg <= SMOOTH_DEG).map((n) => ({ id: n.id, deg: roundTo(n.deg, 1), smooth: n.smooth })),
+        neighbours: r.neighbours.filter((n) => n.id <= shown || n.deg <= SMOOTH_DEG).map((n) => ({ id: n.id, deg: roundTo(n.deg, 1), smooth: n.smooth, ...(n.radius !== undefined ? { radius: roundTo(n.radius, 2) } : {}) })),
         ...(twins?.[i] ? { mirror: twins[i] } : {}),
       }
     }
@@ -223,11 +222,11 @@ const segment: Command<SegmentIn> = {
       ...(listed && shown < regions.length ? { shown } : {}),
       considered: result.considered,
       claimed: result.claimed,
-      maxRms,
+      maxRms: roundTo(result.maxRms, 4),
       noise: roundTo(result.noise, 4),
       ...(marked ? { marked, region: ids.length === 1 ? row(ids[0] - 1) : ids.map((id) => row(id - 1)) } : {}),
       ...(listed ? { regions: regions.slice(0, shown).map((_, i) => row(i)) } : {}),
-      ...(listed && result.runs.length ? { curvedRuns: result.runs.slice(0, runsShown).map((r, i) => runRow(r, i, maxRms)) } : {}),
+      ...(listed && result.runs.length ? { curvedRuns: result.runs.slice(0, runsShown).map((r, i) => runRow(r, i, roundTo(result.maxRms, 4))) } : {}),
       ...(listed && runsShown < result.runs.length ? { runsFound: result.runs.length } : {}),
     }
   },

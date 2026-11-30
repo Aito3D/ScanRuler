@@ -133,7 +133,7 @@ function edges(r: Float64Array, n: number, set: Set<number>): Set<number> {
 }
 
 /** The value a sort of `a` would put at `nth` (quickselect, reordering `a`). */
-function selectNth(a: Float64Array, nth: number): number {
+export function selectNth(a: Float32Array | Float64Array, nth: number): number {
   let lo = 0
   let hi = a.length - 1
   while (hi > lo) {
