@@ -9,7 +9,7 @@ import type { Rigid } from '../../../src/core/deviation/rigid'
 import type { MeshUnits } from '../../../src/core/meshUnits'
 import type { Vec3 } from '../../../src/core/types'
 import type { LoadedScan, MeshWorkerClient } from '../../../src/core/workerClient'
-import { MESH_TOOLS, type MeshRegion, type MeshToolsOps, type ScanEditRequest, type TrimBody } from './protocol'
+import { MESH_TOOLS, type MeshRegion, type MeshToolsOps, type ScanEditRequest, type TrimBody, type TrimBodyRef, TRIM_BODY_MISSING } from './protocol'
 import type { ReduceSettings } from './reduce'
 import type { StretchSettings } from './stretch'
 import type { TrimSettings } from './trimToScan'
@@ -20,6 +20,12 @@ export class PreviewSuperseded extends Error {
   constructor() {
     super('A newer preview took its place.')
   }
+}
+
+/** One panel's preview: the newest asked for, and the one in the worker. */
+interface PanelSlot {
+  generation: number
+  running: Promise<unknown> | null
 }
 
 class MeshToolsClient {
@@ -74,7 +80,8 @@ class MeshToolsClient {
     return this.call('stretch-preview', { settings })
   }
 
-  private panelStretch: { generation: number; running: Promise<unknown> | null } = { generation: 0, running: null }
+  private panelStretch: PanelSlot = { generation: 0, running: null }
+  private panelCut: PanelSlot = { generation: 0, running: null }
 
   /** The panel's preview, which follows a hand on the amount: one at a time
    *  in the worker, and one asked for while another runs waits for it and
@@ -82,14 +89,22 @@ class MeshToolsClient {
    *  meanwhile. The worker holds every request back behind the one it is
    *  on, so it cannot see the newer ones queued; the dropping is done here,
    *  before they are sent. */
-  async latestStretchPreview(settings: StretchSettings) {
-    const panel = this.panelStretch
+  latestStretchPreview(settings: StretchSettings) {
+    return this.latest(this.panelStretch, () => this.stretchPreview(settings))
+  }
+
+  /** The cut panel's cap, dropped the same way as latestStretchPreview's. */
+  latestCutPreview(origin: Vec3, normal: Vec3) {
+    return this.latest(this.panelCut, () => this.cutPreview(origin, normal))
+  }
+
+  private async latest<T>(panel: PanelSlot, send: () => Promise<T>): Promise<T> {
     const generation = ++panel.generation
     while (panel.running) {
       await panel.running.catch(() => undefined)
       if (generation !== panel.generation) throw new PreviewSuperseded()
     }
-    const running = this.stretchPreview(settings)
+    const running = send()
     panel.running = running
     try {
       return await running
@@ -151,13 +166,24 @@ class MeshToolsClient {
   /** The break where `body` reaches into it deeper than `depth`: the
    *  vertices of it, to show as a marking. Nothing changes. */
   findBreak(body: TrimBody, depth: number) {
-    return this.call('find-break', { body, depth })
+    return this.withBody(body, (b) => this.call('find-break', { body: b, depth }))
   }
 
   /** `body` cut to fit its break, as `settings` say — a piece to show beside
    *  it and export. Nothing changes. */
   trimToScan(body: TrimBody, settings: TrimSettings) {
-    return this.call('trim-to-scan', { body, settings })
+    return this.withBody(body, (b) => this.call('trim-to-scan', { body: b, settings }))
+  }
+
+  /** The body sent by its key alone, which the worker keeps it prepared
+   *  under, and with its triangles only when the worker does not hold it. */
+  private async withBody<T>(body: TrimBody, send: (b: TrimBodyRef) => Promise<T>): Promise<T> {
+    try {
+      return await send({ key: body.key, name: body.name })
+    } catch (e) {
+      if (e instanceof Error && e.message === TRIM_BODY_MISSING) return send(body)
+      throw e
+    }
   }
 
   /** The edited copy's render arrays again, split for sharp edges as

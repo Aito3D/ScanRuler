@@ -309,6 +309,26 @@ describe('filling holes', () => {
     expect(Math.hypot(after.marks.centres[0] - c[3], after.marks.centres[1] - c[4])).toBeLessThan(1e-4)
   })
 
+  it('never lays a patch triangle on a chord the scan already has', () => {
+    // A two-triangle sheet: its rim is the square, and the diagonal 1–3 is
+    // already an edge — a patch across it would give it four triangles.
+    const positions = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0])
+    for (const tris of [[0, 1, 3, 1, 2, 3], [0, 1, 2, 0, 2, 3]]) {
+      for (const mode of ['flat', 'curved'] as const) {
+        const filled = fillHoles(positions, new Uint32Array(tris), 4, 10, mode)
+        const uses = new Map<string, number>()
+        for (let t = 0; t < filled.indices.length; t += 3) {
+          for (let k = 0; k < 3; k++) {
+            const a = filled.indices[t + k], b = filled.indices[t + ((k + 1) % 3)]
+            const key = `${Math.min(a, b)}-${Math.max(a, b)}`
+            uses.set(key, (uses.get(key) ?? 0) + 1)
+          }
+        }
+        expect([...uses.values()].every((u) => u === 2)).toBe(true)
+      }
+    }
+  })
+
   it('fills a long rim by laying it flat', () => {
     // A 64-gon hole in a finely meshed face, with more rim than the search
     // takes on.

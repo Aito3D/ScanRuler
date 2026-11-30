@@ -94,8 +94,9 @@ export function closedness(indices: Uint32Array, vertexCount: number): Closednes
           if (same === 2) misWound++
         }
       }
-      // Counted from the smaller end only, so an edge is one count.
-      else if ((same > 1 || back > 1) && a < b) bad++
+      // Counted from the smaller end only, and its first half-edge there, so
+      // an edge is one count.
+      else if ((same > 1 || back > 1) && a < b && h === first) bad++
     }
   }
   return { open, bad, misWound }
@@ -254,10 +255,10 @@ export function booleanMesh(
     // original of its own, so what of its surface the result holds can be
     // read back.
     const union = solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids))
-    const pieces = union.decompose().map((piece) => {
-      keep(piece)
-      return keep(piece.asOriginal())
-    })
+    // All kept first, so a throw in asOriginal frees the pieces after it.
+    const parts = union.decompose()
+    parts.forEach(keep)
+    const pieces = parts.map((piece) => keep(piece.asOriginal()))
     const b = pieces.length === 1 ? pieces[0] : keep(wasm.Manifold.compose(pieces))
 
     const result = keep(op === 'subtract' ? a.subtract(b) : op === 'add' ? a.add(b) : a.intersect(b))

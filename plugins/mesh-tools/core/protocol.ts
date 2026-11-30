@@ -103,6 +103,14 @@ export interface TrimBody extends BooleanTool {
   key: string
 }
 
+/** A TrimBody as the worker is sent it: the key alone while it holds the body
+ *  prepared under it, the triangles too once it said it does not. */
+export type TrimBodyRef = Partial<TrimBody> & { key: string }
+
+/** The worker's answer to a TrimBodyRef without triangles whose key it does
+ *  not hold. */
+export const TRIM_BODY_MISSING = 'The mesh worker does not hold this body prepared.'
+
 export interface TrimResult {
   /** The piece, welded and closed, in scan coordinates. */
   positions: Float32Array
@@ -190,8 +198,8 @@ export interface MeshToolsOps {
   /** The break where the body reaches into the mesh deeper than `depth` —
    *  its vertices, the marking it is shown as (core/breakSurface). Nothing
    *  changes. */
-  'find-break': { payload: { body: TrimBody; depth: number }; result: { vertices: Uint32Array; report: BreakReport } }
+  'find-break': { payload: { body: TrimBodyRef; depth: number }; result: { vertices: Uint32Array; report: BreakReport } }
   /** The body cut to fit the mesh's break (core/trimToScan) — a piece beside
    *  the mesh, not an edit of it. Nothing changes. */
-  'trim-to-scan': { payload: { body: TrimBody; settings: TrimSettings }; result: TrimResult }
+  'trim-to-scan': { payload: { body: TrimBodyRef; settings: TrimSettings }; result: TrimResult }
 }

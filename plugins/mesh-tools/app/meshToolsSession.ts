@@ -57,7 +57,7 @@ import { WrapCancelled, WrapClient } from '../core/wrapClient'
 import type { WrapReport } from '../core/wrap'
 import { boundLength } from '../../../src/app/useUnits'
 import type { DisplayUnits } from '../../../src/core/units'
-import { typedLen } from '../ui/meshFormat'
+import { inUnits, typedLen } from '../ui/meshFormat'
 
 const count = (n: number) => n.toLocaleString('en-US')
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -412,12 +412,14 @@ export function createMeshToolsSession({
     useMeshTools.getState().setEditing(true)
     try {
       await runImport(imports, busyText, async () => {
+        // Read before the worker runs: the frame the positions it hands back
+        // are in, whatever is applied while it works.
+        const alignment = useStore.getState().appliedAlignment
         const result = await produce()
         const s = useStore.getState()
         // Kept in the frame the scan was opened in, so the alignment goes on
         // it as it goes on the scan: when it is read, from a project or by a
         // restarted worker.
-        const alignment = s.appliedAlignment
         if (alignment) rigidApplyToPoints(rigidInvert(alignment), result.positions)
         const name = s.fileName ?? 'scan'
         const source: EditedCopy['source'] = {
@@ -574,7 +576,13 @@ export function createMeshToolsSession({
       label,
       busyText,
       async () => {
-        const { positions, indices, vertexMap, report } = await tools().editScan(request())
+        let edited: ScanEdited
+        try {
+          edited = await tools().editScan(request())
+        } catch (e) {
+          throw new Error(inUnits(message(e), run?.units))
+        }
+        const { positions, indices, vertexMap, report } = edited
         return { positions, indices, vertexMap, report, ...describe(report) }
       },
       run,
@@ -932,6 +940,9 @@ export function createMeshToolsSession({
     const have = solidMeshes.get(solid.key)
     if (have && have.version === solid.version) return have.mesh
     const mesh = await solid.mesh(BOOLEAN_CHORD_MM)
+    // Solids no longer on offer go, so the cache holds only what can be asked for.
+    const onOffer = new Set(booleanSolids().map((s) => s.key))
+    for (const key of solidMeshes.keys()) if (!onOffer.has(key)) solidMeshes.delete(key)
     solidMeshes.set(solid.key, { version: solid.version, mesh })
     return mesh
   }
@@ -1027,7 +1038,7 @@ export function createMeshToolsSession({
       return { report: r, name: solid.name, status }
     } catch (e) {
       if (scanVersion !== client.scanVersion || editedVersion !== client.editedVersion) return null
-      useMeshTools.getState().trimFail(message(e))
+      useMeshTools.getState().trimFail(inUnits(message(e), units))
       useStore.getState().setStatus('')
       return null
     }

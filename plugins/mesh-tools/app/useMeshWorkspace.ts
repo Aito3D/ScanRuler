@@ -26,6 +26,7 @@ import { editedCopy } from '../state/editedCopy'
 import { offeredSolids, useSolids } from '../../../src/app/solids'
 import { booleanSolids, elementSolidsKey } from './booleanSolids'
 import type { EditRun, MeshToolsSession } from './meshToolsSession'
+import { inUnits } from '../ui/meshFormat'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -273,7 +274,7 @@ export function useMeshWorkspace(session: MeshToolsSession) {
       } catch (e) {
         if (!current()) return
         clearMarking()
-        useMeshTools.getState().setTrimBreak(null, message(e))
+        useMeshTools.getState().setTrimBreak(null, inUnits(message(e), usePrefs.getState().units))
         useStore.getState().setStatus('')
       }
     })()
@@ -433,7 +434,7 @@ export function useMeshWorkspace(session: MeshToolsSession) {
     let stale = false
     const timer = setTimeout(() => {
       client
-        .cutPreview(plane.frame.origin, plane.frame.normal)
+        .latestCutPreview(plane.frame.origin, plane.frame.normal)
         .then((p) => {
           if (stale || scanVersion !== client.scanVersion || editedVersion !== client.editedVersion) return
           meshSceneOf(scene).setCutCap(cutCap ? p.cap : null, cutCap ? p.open : null)

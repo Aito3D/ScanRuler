@@ -282,3 +282,30 @@ describe('a box trimmed to a flat sheet through it', () => {
     )
   })
 })
+
+describe('the body as the worker is sent it', () => {
+  it('goes by its key alone, and with its triangles only when the worker does not hold it', async () => {
+    const { meshToolsOf } = await import('../core/meshClient')
+    const { TRIM_BODY_MISSING } = await import('../core/protocol')
+    const held = new Set<string>()
+    const sent: { key: string; triangles: boolean }[] = []
+    const worker = {
+      pluginCall: async (_id: string, _op: string, payload: { body: { key: string; positions?: Float32Array } }) => {
+        const { key, positions } = payload.body
+        sent.push({ key, triangles: positions !== undefined })
+        if (!held.has(key) && !positions) throw new Error(TRIM_BODY_MISSING)
+        held.add(key)
+        return key
+      },
+    }
+    const client = meshToolsOf(worker as never)
+    const body = { key: 'a@1', name: 'A', positions: new Float32Array(9), indices: new Uint32Array([0, 1, 2]) }
+    expect(await client.findBreak(body, DEPTH)).toBe('a@1')
+    expect(await client.trimToScan(body, { depth: DEPTH, offset: 0, flip: false })).toBe('a@1')
+    expect(sent).toEqual([
+      { key: 'a@1', triangles: false },
+      { key: 'a@1', triangles: true },
+      { key: 'a@1', triangles: false },
+    ])
+  })
+})

@@ -237,10 +237,22 @@ function patchFor(
     const v = loop.vertices[i] * 3
     pos.push(positions[v], positions[v + 1], positions[v + 2])
   }
+  // Chords between rim vertices the scan already has as an edge: a patch
+  // triangle on one would give that edge four triangles.
+  const local = new Map<number, number>()
+  for (let i = 0; i < n; i++) local.set(loop.vertices[i], i)
+  const taken = new Set<number>()
+  for (let i = 0; i < n; i++) {
+    const g = loop.vertices[i]
+    for (let k = adjacency.offsets[g]; k < adjacency.offsets[g + 1]; k++) {
+      const j = local.get(adjacency.list[k])
+      if (j !== undefined && j > i) taken.add(i * n + j)
+    }
+  }
   let tris: number[] | null
   if (n === 3) tris = [0, 2, 1]
-  else if (n <= SEARCH_LIMIT) tris = searchTriangulation(pos, positions, loop)
-  else tris = flatTriangulation(pos, n)
+  else if (n <= SEARCH_LIMIT) tris = searchTriangulation(pos, positions, loop, taken)
+  else tris = flatTriangulation(pos, n, taken)
   if (!tris || tris.length === 0) return null
 
   // How dense the scan is along the rim: the mean of the two rim edges at
@@ -251,7 +263,7 @@ function patchFor(
     const q = (i + 1) % n
     sigma.push((dist(pos, p, i) + dist(pos, i, q)) / 2)
   }
-  const mesh = new PatchMesh(pos, tris)
+  const mesh = new PatchMesh(pos, tris, n, taken)
   refine(mesh, sigma)
   const free = mesh.pos.length / 3 - n
   fair(mesh, n, positions, loop.vertices, adjacency, mode, Math.min(MAX_FAIR_ITERATIONS, 50 + 2 * free))
@@ -272,7 +284,7 @@ const MAX_FAIR_ITERATIONS = 600
  * other way from the scan's triangle on them, as a patch joined to the scan
  * must.
  */
-function searchTriangulation(pos: number[], positions: Float32Array, loop: BoundaryLoop): number[] {
+function searchTriangulation(pos: number[], positions: Float32Array, loop: BoundaryLoop, taken: Set<number>): number[] | null {
   const n = loop.vertices.length
   // The scan's triangle on each rim edge i → i+1, by its unit normal.
   const rim = new Float64Array(n * 3)
@@ -301,11 +313,14 @@ function searchTriangulation(pos: number[], positions: Float32Array, loop: Bound
   for (let span = 2; span < n; span++) {
     for (let i = 0; i + span < n; i++) {
       const j = i + span
+      // A chord the scan already has stays out; best −1 marks the cell closed.
+      if (taken.has(i * n + j) && !(i === 0 && j === n - 1)) continue
       let bestCos = -Infinity
       let bestArea = Infinity
       let bestK = -1
       let bx = 0, by = 0, bz = 0
       for (let k = i + 1; k < j; k++) {
+        if ((k > i + 1 && best[cell(i, k)] < 0) || (j > k + 1 && best[cell(k, j)] < 0)) continue
         // The triangle (i, j, k), wound against the rim.
         const a2 = unitNormal(
           pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2],
@@ -338,6 +353,7 @@ function searchTriangulation(pos: number[], positions: Float32Array, loop: Bound
     }
   }
 
+  if (best[cell(0, n - 1)] < 0) return null
   const tris: number[] = []
   const stack: [number, number][] = [[0, n - 1]]
   while (stack.length > 0) {
@@ -352,7 +368,7 @@ function searchTriangulation(pos: number[], positions: Float32Array, loop: Bound
 
 /** A long rim laid flat across the plane it lies nearest (Newell's), and
  *  ear-clipped there — or null where it crosses itself seen from there. */
-function flatTriangulation(pos: number[], n: number): number[] | null {
+function flatTriangulation(pos: number[], n: number, taken: Set<number>): number[] | null {
   let nx = 0, ny = 0, nz = 0
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n
@@ -373,7 +389,17 @@ function flatTriangulation(pos: number[], n: number): number[] | null {
   if (selfCrossing(flat)) return null
   const loop = Array.from({ length: n }, (_, i) => i)
   const fill = fillPlanarLoops(pos, [loop], u, v)
-  return fill.faces > 0 ? fill.triangles : null
+  if (fill.faces === 0) return null
+  // shortcut: ear clipping cannot route round a chord the scan has, so such a rim fails; upgrade if long rims with one turn up.
+  const t = fill.triangles
+  for (let f = 0; f < t.length; f += 3) {
+    for (let e = 0; e < 3; e++) {
+      const a = t[f + e], b = t[f + ((e + 1) % 3)]
+      const lo = Math.min(a, b), hi = Math.max(a, b)
+      if (hi - lo !== 1 && hi - lo !== n - 1 && taken.has(lo * n + hi)) return null
+    }
+  }
+  return t
 }
 
 // ---- Refine -------------------------------------------------------------------
@@ -385,7 +411,9 @@ class PatchMesh {
   tris: number[]
   private edges = new Map<number, number>()
 
-  constructor(pos: number[], tris: number[]) {
+  /** The rim's vertices are 0..rimCount−1; `taken` holds lo·rimCount+hi of
+   *  the chords between them the scan already has. */
+  constructor(pos: number[], tris: number[], readonly rimCount: number, readonly taken: Set<number>) {
     this.pos = pos
     this.tris = tris
     for (let t = 0; t < tris.length / 3; t++) this.index(t, true)
@@ -516,6 +544,7 @@ function flipIfBetter(mesh: PatchMesh, a: number, b: number): boolean {
   const d = mesh.third(t2, a, b)
   if (c < 0 || d < 0 || c === d) return false
   if (mesh.walking(c, d) !== undefined || mesh.walking(d, c) !== undefined) return false
+  if (c < mesh.rimCount && d < mesh.rimCount && mesh.taken.has(Math.min(c, d) * mesh.rimCount + Math.max(c, d))) return false
   const p = mesh.pos
   if (angleAt(p, c, a, b) + angleAt(p, d, a, b) <= Math.PI + 1e-9) return false
   // Before and after, by the triangles' normals: the flip must keep the two

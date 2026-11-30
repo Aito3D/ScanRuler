@@ -1077,6 +1077,14 @@ export class MeshScene {
     })
   }
 
+  /** The viewport's pick ray through a client point — walked back behind a
+   *  parallel view's near plane — on this layer's own raycaster, which hits
+   *  every crossing rather than the first. */
+  private aim(clientX: number, clientY: number): void {
+    this.host.setPickRay(clientX, clientY)
+    this.raycaster.ray.copy(this.host.raycaster.ray)
+  }
+
   /** The point of the stretched part under a client point, taken back to
    *  where it lies on the mesh before the stretch — null off it. */
   private stretchAt(clientX: number, clientY: number): Vec3 | null {
@@ -1087,10 +1095,8 @@ export class MeshScene {
     // Built on the first pick, not with every preview: most are never
     // clicked.
     if (!geometry.boundsTree) geometry.computeBoundsTree()
-    const rect = this.host.canvas.getBoundingClientRect()
-    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1)
     this.host.partGroup.updateMatrixWorld(true)
-    this.raycaster.setFromCamera(ndc, this.host.camera())
+    this.aim(clientX, clientY)
     const hit = this.raycaster.intersectObject(part, false)[0]
     if (!hit || hit.faceIndex == null) return null
     const order = part.userData.order as Uint32Array
@@ -1220,10 +1226,8 @@ export class MeshScene {
    *  well as one in front. */
   private solidAt(clientX: number, clientY: number): string | null {
     if (this.booleanSolids.length === 0) return null
-    const rect = this.host.canvas.getBoundingClientRect()
-    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1)
     this.host.partGroup.updateMatrixWorld(true)
-    this.raycaster.setFromCamera(ndc, this.host.camera())
+    this.aim(clientX, clientY)
     const hits = this.raycaster.intersectObjects(this.booleanSolids.map((d) => d.fill), false)
     return hits.length > 0 ? (hits[0].object.userData.key as string) : null
   }

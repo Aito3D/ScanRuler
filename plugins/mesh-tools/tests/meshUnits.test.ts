@@ -5,13 +5,20 @@
 import { describe, expect, it } from 'vitest'
 import { scanEditFigure, scanEditText } from '../state/meshStore'
 import { cutPlaneOf } from '../core/cutPlane'
-import { typedLen } from '../ui/meshFormat'
+import { inUnits, typedLen } from '../ui/meshFormat'
 
 describe('Mesh Tools text in inches', () => {
   it('writes a typed setting as its field shows it', () => {
     expect(typedLen(5.08, 'in')).toBe('0.2 in')
     expect(typedLen(2, 'in')).toBe('0.07874 in')
     expect(typedLen(5)).toBe('5 mm')
+  })
+
+  it('puts a worker’s message in inches, and leaves it in mm for a command', () => {
+    const text = 'Cannot expand by 2.54 mm — a gap in the part is narrower than twice the distance here, 5.08 mm: take less.'
+    expect(inUnits(text, 'in')).toBe('Cannot expand by 0.100 in — a gap in the part is narrower than twice the distance here, 0.200 in: take less.')
+    expect(inUnits(text)).toBe(text)
+    expect(inUnits('A hole in the break, 25.4 mm across', 'in')).toBe('A hole in the break, 1.000 in across')
   })
 
   it('writes a reduction as the tolerance it held, or the figure it reached, rounded', () => {

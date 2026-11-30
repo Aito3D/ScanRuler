@@ -344,8 +344,10 @@ function cutBody(
     let volume = 0
     let dropped = 0
     let specks = 0
-    for (const part of cut.decompose()) {
-      keep(part)
+    // All kept before the loop, so a throw in it frees the parts not reached.
+    const parts = cut.decompose()
+    parts.forEach(keep)
+    for (const part of parts) {
       const v = part.volume()
       if (v < speck) {
         specks++

@@ -159,6 +159,11 @@ describe('how far a mesh is from closed', () => {
     )
   })
 
+  it('counts an edge walked twice one way and once back as one bad edge, from either end', () => {
+    expect(closedness(new Uint32Array([0, 1, 2, 0, 1, 3, 1, 0, 4]), 5)).toEqual({ open: 6, bad: 1, misWound: 0 })
+    expect(closedness(new Uint32Array([1, 0, 2, 1, 0, 3, 0, 1, 4]), 5)).toEqual({ open: 6, bad: 1, misWound: 0 })
+  })
+
   it('counts an edge three triangles walk the same way as one bad edge, not mis-wound', () => {
     // Three fans sharing the edge 0→1, each walking it the same way.
     expect(closedness(new Uint32Array([0, 1, 2, 0, 1, 3, 0, 1, 4]), 5)).toEqual({ open: 6, bad: 1, misWound: 0 })

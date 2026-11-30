@@ -29,7 +29,7 @@ import { loadManifold } from './core/manifold'
 import { defaultBreakSpeck, findBreak } from './core/breakSurface'
 import { prepareBody, trimToScan, type PreparedBody } from './core/trimToScan'
 import { selectVertices } from './core/select'
-import { MESH_TOOLS, type MeshEditReport, type MeshToolsOps, type TrimBody } from './core/protocol'
+import { MESH_TOOLS, type MeshEditReport, type MeshToolsOps, type TrimBodyRef, TRIM_BODY_MISSING } from './core/protocol'
 import { extentOf } from '../../src/core/geometry/bounds'
 import { tetraVolume6 } from '../../src/core/geometry/centroid'
 
@@ -50,12 +50,13 @@ function subjectOf(ctx: WorkerContext): MeshGraph {
   return g
 }
 
-async function preparedBody(tool: TrimBody, ctx: WorkerContext): Promise<PreparedBody> {
+async function preparedBody(tool: TrimBodyRef, ctx: WorkerContext): Promise<PreparedBody> {
   if (trimBody?.key === tool.key) return trimBody.body
+  if (!tool.positions || !tool.indices) throw new Error(TRIM_BODY_MISSING)
   ctx.progress('Loading the mesh boolean…')
   const wasm = await loadManifold()
   ctx.progress(`Preparing ${tool.name ?? 'the body'}…`)
-  const body = prepareBody(wasm, tool, tool.name)
+  const body = prepareBody(wasm, { positions: tool.positions, indices: tool.indices }, tool.name)
   trimBody = { key: tool.key, body }
   return body
 }
