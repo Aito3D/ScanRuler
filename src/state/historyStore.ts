@@ -9,6 +9,7 @@
 // or an editor holds work, and a new scan, reference or image starts afresh.
 
 import { create } from 'zustand'
+import { noteUndo } from '../plugins/installUndo'
 import { draftHolds, useStore } from './store'
 import { flatDraftHolds, useFlat } from './flatStore'
 import { useDeviation } from './deviationStore'
@@ -337,11 +338,11 @@ export function registerHistory(participant: HistoryParticipant): () => void {
   }
   participants.push(participant)
   const unwrap = wrapActions ? (participant.actions ?? []).map((a) => wrapActions!(a)) : []
-  return () => {
+  return noteUndo(() => {
     unwrap.forEach((u) => u())
     const i = participants.indexOf(participant)
     if (i >= 0) participants.splice(i, 1)
-  }
+  })
 }
 
 /** The participants' watch hooks, as the undo keys call them. */

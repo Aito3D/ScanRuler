@@ -65,6 +65,14 @@ describe('the command registry', () => {
     expect(() => registerCommands('test', [{ ...bump, name: 'x', input: { type: 'string' } }])).toThrow('must take an object')
   })
 
+  it('adds none of a list refused part way, nor a list naming one command twice', () => {
+    expect(() => registerCommands('half', [{ ...bump, name: 'first' }, { ...bump, name: 'second', input: { type: 'string' } }])).toThrow('must take an object')
+    expect(() => registerCommands('half', [{ ...bump, name: 'twice' }, { ...bump, name: 'twice' }])).toThrow('Two commands share the name "half.twice"')
+    expect(listCommands().some((c) => c.name.startsWith('half.'))).toBe(false)
+    // Nothing left behind to clash with the list put right.
+    registerCommands('half', [{ ...bump, name: 'first' }])()
+  })
+
   it('refuses a command whose schema an agent’s client would drop, and holds the app’s own within it', () => {
     // Nested past the budget, then wide past it.
     let deep: JsonSchema = num()

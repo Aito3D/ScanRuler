@@ -1233,6 +1233,13 @@ export class Overlays {
         _pinWorld.copy(pin.point).applyMatrix4(partGroup.matrixWorld)
         _pinNdc.copy(_pinWorld).project(camera)
         raycaster.setFromCamera(_pinCoords.set(_pinNdc.x, _pinNdc.y), camera)
+        // An orthographic ray starts on the camera plane, which the near
+        // plane may lie behind (see OrthoNavigator.setPickRay): walked back
+        // past the whole part, so what is drawn in front of the pin is met.
+        if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
+          const back = raycaster.ray.origin.distanceTo(_pinWorld) - 2.02 * this.ctx.modelRadius()
+          if (back < 0) raycaster.ray.recast(back)
+        }
         const hit = raycaster.intersectObject(occluder, false)[0]
         seen = !hit || hit.distance >= raycaster.ray.origin.distanceTo(_pinWorld) - slack
       }

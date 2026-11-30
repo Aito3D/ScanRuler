@@ -272,6 +272,8 @@ export class FlatScene {
    *  — see setBoxSelect — and the box in hand, if one is. */
   private boxSelect = false
   private box: { end: () => void } | null = null
+  /** How to stop listening to each drag under way — see followDrag. */
+  private drags = new Set<() => void>()
 
   /** The view moved — a pan, a zoom, a framing, a resize: what is under the
    *  screen centre now, in document units, and the units per screen pixel.
@@ -664,14 +666,10 @@ export class FlatScene {
           }
           // A gesture the browser takes over is no click.
           const up = (ev: PointerEvent) => {
-            document.removeEventListener('pointermove', move)
-            document.removeEventListener('pointerup', up)
-            document.removeEventListener('pointercancel', up)
+            off()
             if (!moved && ev.type !== 'pointercancel') open()
           }
-          document.addEventListener('pointermove', move)
-          document.addEventListener('pointerup', up)
-          document.addEventListener('pointercancel', up)
+          const off = this.followDrag(move, up)
         })
         this.dimensionOpeners.set(edit.id, { div, open })
       }
@@ -884,9 +882,7 @@ export class FlatScene {
       this.onSheetDrag?.(p, { alt: ev.altKey, ctrl: modHeld(ev), unitsPerScreenPx: this.unitsPerScreenPx() })
     }
     const up = (ev: PointerEvent) => {
-      document.removeEventListener('pointermove', move)
-      document.removeEventListener('pointerup', up)
-      document.removeEventListener('pointercancel', up)
+      off()
       const d = this.sheetDragging
       this.sheetDragging = null
       this.container.style.cursor = this.pinHover || this.dragHover ? 'grab' : this.baseCursor
@@ -898,9 +894,7 @@ export class FlatScene {
         if (p) this.onPick?.(p, meta)
       }
     }
-    document.addEventListener('pointermove', move)
-    document.addEventListener('pointerup', up)
-    document.addEventListener('pointercancel', up)
+    const off = this.followDrag(move, up)
     e.preventDefault()
   }
 
@@ -1128,18 +1122,14 @@ export class FlatScene {
       this.onHandleDrag?.(index, end, p, { alt: ev.altKey, unitsPerScreenPx: this.unitsPerScreenPx() })
     }
     const up = (ev: PointerEvent) => {
-      document.removeEventListener('pointermove', move)
-      document.removeEventListener('pointerup', up)
-      document.removeEventListener('pointercancel', up)
+      off()
       // A gesture the browser takes over is no click: the tangent stays.
       const clicked = ev.type !== 'pointercancel' && this.handleDragging !== null && !this.handleDragging.moved
       this.handleDragging = null
       this.container.style.cursor = this.pinHover ? 'grab' : this.baseCursor
       if (clicked) this.onHandleReset?.(index)
     }
-    document.addEventListener('pointermove', move)
-    document.addEventListener('pointerup', up)
-    document.addEventListener('pointercancel', up)
+    const off = this.followDrag(move, up)
     e.preventDefault()
   }
 
@@ -1162,9 +1152,7 @@ export class FlatScene {
       this.onPickDrag?.(index, p, { alt: ev.altKey, unitsPerScreenPx: this.unitsPerScreenPx() })
     }
     const up = (ev: PointerEvent) => {
-      document.removeEventListener('pointermove', move)
-      document.removeEventListener('pointerup', up)
-      document.removeEventListener('pointercancel', up)
+      off()
       // A gesture the browser takes over is no click: the pick stays.
       const clicked = ev.type !== 'pointercancel' && this.dragging !== null && !this.dragging.moved
       this.dragging = null
@@ -1175,9 +1163,7 @@ export class FlatScene {
         this.setPinHover(false)
       }
     }
-    document.addEventListener('pointermove', move)
-    document.addEventListener('pointerup', up)
-    document.addEventListener('pointercancel', up)
+    const off = this.followDrag(move, up)
     e.preventDefault()
   }
 
@@ -1188,11 +1174,7 @@ export class FlatScene {
     this.container.appendChild(div)
     this.bandDiv = div
     const move = (ev: PointerEvent) => this.layoutBand(ev.clientX, ev.clientY)
-    const stop = () => {
-      document.removeEventListener('pointermove', move)
-      document.removeEventListener('pointerup', up)
-      document.removeEventListener('pointercancel', cancel)
-    }
+    const stop = () => off()
     const up = (ev: PointerEvent) => {
       stop()
       this.finishBand(ev.clientX, ev.clientY, ev)
@@ -1203,9 +1185,7 @@ export class FlatScene {
       stop()
       this.dropBand()
     }
-    document.addEventListener('pointermove', move)
-    document.addEventListener('pointerup', up)
-    document.addEventListener('pointercancel', cancel)
+    const off = this.followDrag(move, up, cancel)
     this.layoutBand(e.clientX, e.clientY)
   }
 
@@ -1547,7 +1527,7 @@ export class FlatScene {
       geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
       geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
       const mat = new THREE.PointsMaterial({
-        size: size * window.devicePixelRatio,
+        size: size * this.viewport.renderer.getPixelRatio(),
         sizeAttenuation: false,
         vertexColors: true,
         map: this.roundDot(),
@@ -1806,15 +1786,11 @@ export class FlatScene {
           if (p) this.onNoteDrag?.(item.id, [p[0] + offset[0], p[1] + offset[1]])
         }
         const up = (ev: PointerEvent) => {
-          document.removeEventListener('pointermove', move)
-          document.removeEventListener('pointerup', up)
-          document.removeEventListener('pointercancel', up)
+          off()
           div.classList.remove('dragging')
           if (!moved && ev.type !== 'pointercancel') this.onNoteSelect?.(item.id)
         }
-        document.addEventListener('pointermove', move)
-        document.addEventListener('pointerup', up)
-        document.addEventListener('pointercancel', up)
+        const off = this.followDrag(move, up)
       }
       div.addEventListener('pointerdown', down)
       const enter = () => {
@@ -2130,7 +2106,25 @@ export class FlatScene {
     if (!paused) this.viewport.resize()
   }
 
+  /** Listen on the document for one drag's moves and release, so the drag
+   *  may leave the canvas; the returned function stops listening. Kept here
+   *  too, so a viewport disposed mid-drag hears no more of it. */
+  private followDrag(move: (e: PointerEvent) => void, up: (e: PointerEvent) => void, cancel = up): () => void {
+    document.addEventListener('pointermove', move)
+    document.addEventListener('pointerup', up)
+    document.addEventListener('pointercancel', cancel)
+    const off = () => {
+      document.removeEventListener('pointermove', move)
+      document.removeEventListener('pointerup', up)
+      document.removeEventListener('pointercancel', cancel)
+      this.drags.delete(off)
+    }
+    this.drags.add(off)
+    return off
+  }
+
   dispose(): void {
+    for (const off of [...this.drags]) off()
     this.container.removeEventListener('pointermove', this.hoverMove)
     this.container.removeEventListener('pointerleave', this.hoverLeave)
     this.setCurvatureComb(null)

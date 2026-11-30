@@ -187,6 +187,12 @@ export function spaceMouseAttached(): boolean {
   return index !== -1
 }
 
+/** Whether the puck may move this viewport — it is attached and drives
+ *  this one, or none yet: what keeps a viewport's frames running for it. */
+export function spaceMouseDriving(owner: object): boolean {
+  return index !== -1 && (driver === null || driver === owner)
+}
+
 /** Point the puck at this viewport: the mouse is over it, or it has just
  *  opened. */
 export function aimSpaceMouse(owner: object): void {

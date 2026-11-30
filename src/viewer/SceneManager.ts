@@ -505,7 +505,10 @@ export class SceneManager {
   /** Who currently owns the plain left-drag. The brush and the grips both need
    *  it and must not fight over handing it back — the navigator is told once,
    *  from whether anyone is holding it at all. */
-  private dragClaims = new Set<'paint' | 'handle' | 'gizmo' | 'layer'>()
+  private dragClaims = new Set<'paint' | 'handle' | 'gizmo' | object>()
+  /** The layer hosts' own claims, one key each — so one plugin's layer
+   *  giving the drag back does not take it from another's. */
+  private layerClaims = new Set<object>()
 
   onPick: ((hit: PickHit) => void) | null = null
   onHover: ((hit: PickHit | null) => void) | null = null
@@ -598,7 +601,7 @@ export class SceneManager {
         // attribute, and before the frame that uploads it.
         this.syncCopies()
       },
-      onAfterRender: (w, h) => this.drawGizmo(w, h),
+      onAfterRender: (w, h, picture) => this.drawGizmo(w, h, picture),
       // What wants frames although nothing is marked yet: the motion of the
       // deviation map, a stroke's positions still queued, and what is drawn
       // on the part waiting to be dressed for the section view's cut. The
@@ -1022,23 +1025,12 @@ export class SceneManager {
     }
   }
 
-  /** Replace the displayed mesh. Synchronous and heavy (includes the BVH
-   *  build where no worker builds it — see boundsTreeFrom) — callers should
-   *  show a status message and yield a frame first.
-   *  `copyOf` names the scan vertex behind each render vertex past the
-   *  scan's own — the copies its sharp edges were split into for shading. */
-  setMesh(
-    positions: Float32Array,
-    indices: Uint32Array,
-    normals: Float32Array,
-    wireSlots?: Uint8Array,
-    copyOf: Uint32Array = new Uint32Array(0),
-    surface: Uint8Array | null = null,
-  ): void {
-    this.prepareMesh(positions, indices, normals, wireSlots, copyOf, surface).commit()
-  }
-
   /** Allocate and index a replacement before releasing the current mesh.
+   *  Synchronous and heavy (includes the BVH build where no worker builds
+   *  it — see boundsTreeFrom) — callers should show a status message and
+   *  yield a frame first. `copyOf` names the scan vertex behind each render
+   *  vertex past the scan's own — the copies its sharp edges were split
+   *  into for shading.
    *  `surface` is the part's own colour at each of the scan's vertices,
    *  sRGB bytes — a textured scan's — worn by bare surface. */
   prepareMesh(
@@ -1442,9 +1434,10 @@ export class SceneManager {
    *  at every viewport size. A custom property rather than a React state,
    *  because this is decided per rendered frame and nothing else depends on
    *  it. */
-  private drawGizmo(w: number, h: number): void {
-    const size = this.gizmo.render(this.viewport.renderer, this.camera, this.controls.target, w, h)
-    if (size === this.gizmoCorner) return
+  private drawGizmo(w: number, h: number, picture = false): void {
+    const size = this.gizmo.render(this.viewport.renderer, this.camera, this.controls.target, w, h, picture)
+    // A picture's corner is the picture's size, not the screen's.
+    if (picture || size === this.gizmoCorner) return
     this.gizmoCorner = size
     this.container.style.setProperty('--gizmo-size', `${Math.round(size)}px`)
   }
@@ -1538,6 +1531,8 @@ export class SceneManager {
   /** The view as it stands as the bytes of a PNG, `width` × `height` pixels
    *  — the canvas's own size by default. See OrthoViewport.capture. */
   async capture(width?: number, height?: number): Promise<Uint8Array> {
+    // The whole scan, not the coarse proxy a turn just made swapped in.
+    this.hideLod()
     const size = this.viewSize()
     const blob = await this.viewport.capture(Math.round(width ?? size.width), Math.round(height ?? size.height))
     return new Uint8Array(await blob.arrayBuffer())
@@ -2597,7 +2592,7 @@ export class SceneManager {
 
   /** Take the plain left-drag away from the camera, or give it back, for one
    *  reason among several. The navigator only ever hears the total. */
-  private claimDrag(reason: 'paint' | 'handle' | 'gizmo' | 'layer', on: boolean): void {
+  private claimDrag(reason: 'paint' | 'handle' | 'gizmo' | object, on: boolean): void {
     const had = this.dragClaims.size > 0
     if (on) this.dragClaims.add(reason)
     else this.dragClaims.delete(reason)
@@ -2620,7 +2615,10 @@ export class SceneManager {
 
   setPaused(paused: boolean): void {
     this.viewport.paused = paused
-    if (!paused) this.viewport.resize()
+    // A paused viewport ticks no more, so stepLod would never give the scan
+    // its draw range back — and the split picker draws that same geometry.
+    if (paused) this.hideLod()
+    else this.viewport.resize()
   }
 
   /** The scan's geometry, BVH and all. Handed to the split-screen picker so it
@@ -2739,15 +2737,6 @@ export class SceneManager {
   /** Load the reference part. It never moves: a nominal is the datum a
    *  measurement is taken against, so the alignment is applied to the scan and
    *  the world ends up in the reference's coordinates. */
-  setNominal(
-    positions: Float32Array,
-    indices: Uint32Array,
-    normals: Float32Array,
-    wireSlots?: Uint8Array,
-  ): void {
-    this.prepareNominal(positions, indices, normals, wireSlots).commit()
-  }
-
   prepareNominal(
     positions: Float32Array,
     indices: Uint32Array,
@@ -3605,6 +3594,7 @@ export class SceneManager {
     this.cancelWarm()
     for (const { keep } of this.warmKeepers.values()) keep.dispose()
     this.warmKeepers.clear()
+    this.capGeometry.dispose()
     this.viewport.dispose()
   }
 
@@ -3621,12 +3611,20 @@ export class SceneManager {
       if (i < 0) return
       this.layers.splice(i, 1)
       layer.dispose()
+      // shortcut: a host is not tied to the layers it serves, so a claim
+      // left by a removed layer is only let go with the last layer; tie
+      // claims to layers if a plugin ever removes one while another stays.
+      if (this.layers.length === 0) {
+        for (const key of this.layerClaims) this.claimDrag(key, false)
+        this.layerClaims.clear()
+      }
       this.invalidate()
     }
   }
 
   /** What a layer is lent of this viewport. */
   layerHost(): SceneLayerHost {
+    const claim = {}
     return {
       scene: this.scene,
       partGroup: this.partGroup,
@@ -3642,7 +3640,11 @@ export class SceneManager {
       setCursor: (cursor) => {
         this.viewport.renderer.domElement.style.cursor = cursor
       },
-      claimDrag: (on) => this.claimDrag('layer', on),
+      claimDrag: (on) => {
+        if (on) this.layerClaims.add(claim)
+        else this.layerClaims.delete(claim)
+        this.claimDrag(claim, on)
+      },
       theme: () => this.theme,
       modelRadius: () => this.modelRadius,
       modelCenter: () => this.modelCenter(),

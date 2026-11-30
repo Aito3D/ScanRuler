@@ -171,6 +171,21 @@ describe('SpaceMouse routing', () => {
     expect(sm.readSpaceMouse(main, true)).not.toBeNull()
   })
 
+  it('keeps only the viewport it drives awake for it, any while none drives', () => {
+    const main = {}
+    const other = {}
+    sm.listenForSpaceMouse()
+    expect(sm.spaceMouseDriving(main)).toBe(false)
+    plugIn()
+    expect(sm.spaceMouseDriving(main)).toBe(true)
+    expect(sm.spaceMouseDriving(other)).toBe(true)
+    sm.aimSpaceMouse(main)
+    expect(sm.spaceMouseDriving(main)).toBe(true)
+    expect(sm.spaceMouseDriving(other)).toBe(false)
+    sm.releaseSpaceMouse(main)
+    expect(sm.spaceMouseDriving(other)).toBe(true)
+  })
+
   it('ignores a deflected puck in an unfocused window without polling the device', () => {
     sm.listenForSpaceMouse()
     plugIn()

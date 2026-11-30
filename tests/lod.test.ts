@@ -105,6 +105,17 @@ describe('level of detail', () => {
     expect(latch.update([2, 0], 111)).toBe(false)
   })
 
+  it('sees a matrix changed in place, as a camera\'s is', () => {
+    const latch = new MotionLatch(100)
+    const m = new Float32Array([1, 0])
+    latch.update(m, 0)
+    m[1] = 3
+    expect(latch.update(m, 10)).toBe(true)
+    expect(latch.changed).toBe(true)
+    expect(latch.update(m, 20)).toBe(true)
+    expect(latch.changed).toBe(false)
+  })
+
   it('wants the proxy only once the full scan turns slowly', () => {
     // 60 frames a second while turning: never.
     const quick = new SlowMotion(50)

@@ -10,6 +10,7 @@
 // the rest. Everything else in the app reads the installed list.
 
 import type { ScanRulerPlugin } from './api'
+import { installOrUndo } from './installUndo'
 
 const found = import.meta.glob<{ default: ScanRulerPlugin }>('/plugins/*/plugin.ts', { eager: true })
 
@@ -83,7 +84,8 @@ export function installPlugins(): readonly ScanRulerPlugin[] {
  *  installed. Only enabled plugins are checked for a shared id, so
  *  `?plugins=none` still opens an app whose build has a clash. A plugin
  *  whose install() throws is left out of the list, so nothing — the
- *  headless engine included — takes it for one in use. */
+ *  headless engine included — takes it for one in use, and what it had
+ *  registered through api.ts is taken out again. */
 export function installEnabled(all: readonly ScanRulerPlugin[]): readonly ScanRulerPlugin[] {
   const enabled = all.filter(pluginEnabled).sort((a, b) => a.id.localeCompare(b.id))
   const ids = new Set<string>()
@@ -94,7 +96,7 @@ export function installEnabled(all: readonly ScanRulerPlugin[]): readonly ScanRu
   const done: ScanRulerPlugin[] = []
   for (const p of enabled) {
     try {
-      p.install?.()
+      installOrUndo(() => p.install?.())
       done.push(p)
     } catch (error) {
       console.error(`The plugin "${p.id}" could not be installed.`, error)

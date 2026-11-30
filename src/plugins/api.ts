@@ -11,6 +11,14 @@
 // file, and a plugin's part in it is whatever it registers there.
 
 import type { ComponentType, ReactNode, RefObject } from 'react'
+import { registerBusy as addBusy } from '../commands/activity'
+import { registerGuide as addGuide } from '../commands/guides'
+import { registerMapReport as addMapReport } from '../commands/mapReports'
+import { registerCommands as addCommands, registerSettle as addSettle } from '../commands/registry'
+import { registerSectionLayers as addSectionLayers, registerSheetPlanes as addSheetPlanes } from '../commands/sectionLayers'
+import { registerStateSection as addStateSection } from '../commands/stateSections'
+import { registerViewToggles as addViewToggles } from '../commands/viewToggles'
+import { undoable } from './installUndo'
 import type { ReferenceOptions } from '../app/deviationWorkspace'
 import type { ImportQueue } from '../app/importQueue'
 import type { SourceFiles } from '../app/project'
@@ -47,15 +55,20 @@ import type { GripSide, PickHit, SceneManager } from '../viewer/SceneManager'
 // guide) adds a guide guide.read serves an agent before a task — the
 // plugin's workflow in Markdown, loaded when first read.
 
-export { registerCommands, registerSettle, runningChange } from '../commands/registry'
-export { registerStateSection } from '../commands/stateSections'
-export { registerBusy } from '../commands/activity'
-export { registerViewToggles } from '../commands/viewToggles'
+// Each register noted while a plugin installs, so an install that throws
+// leaves none of it behind — see installUndo.ts.
+export const registerCommands = undoable(addCommands)
+export const registerSettle = undoable(addSettle)
+export { runningChange } from '../commands/registry'
+export const registerStateSection = undoable(addStateSection)
+export const registerBusy = undoable(addBusy)
+export const registerViewToggles = undoable(addViewToggles)
 export type { ViewToggle } from '../commands/viewToggles'
-export { registerMapReport } from '../commands/mapReports'
+export const registerMapReport = undoable(addMapReport)
 export type { MapReport } from '../commands/mapReports'
-export { registerSectionLayers, registerSheetPlanes } from '../commands/sectionLayers'
-export { registerGuide } from '../commands/guides'
+export const registerSectionLayers = undoable(addSectionLayers)
+export const registerSheetPlanes = undoable(addSheetPlanes)
+export const registerGuide = undoable(addGuide)
 export type { Guide } from '../commands/guides'
 export type { SectionLayer, SectionLayerDrawing, SectionOutline, SectionPiece, SectionSheet, SheetPlanes } from '../commands/sectionLayers'
 export { CommandError } from '../commands/types'

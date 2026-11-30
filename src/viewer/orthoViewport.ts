@@ -20,6 +20,7 @@ import {
   readSpaceMouse,
   releaseSpaceMouse,
   spaceMouseAttached,
+  spaceMouseDriving,
   watchSpaceMouse,
 } from './spaceMouse'
 import type { ViewTheme } from './viewThemes'
@@ -147,8 +148,8 @@ export interface OrthoViewportOptions {
    *  until something else does. */
   onTick?: () => void
   /** Runs after the scene render, before the labels — a corner gizmo drawn
-   *  into the same canvas goes here. */
-  onAfterRender?: (width: number, height: number) => void
+   *  into the same canvas goes here. `picture`: the render was a capture's. */
+  onAfterRender?: (width: number, height: number, picture: boolean) => void
   /** Whether the owner has something under way that wants frames although
    *  nothing is marked for drawing yet — a stroke still queued, a motion
    *  playing. Asked before the loop goes to sleep; see FrameLoop. */
@@ -170,11 +171,14 @@ export interface OrthoViewportOptions {
  * spans what the parallel one spans, with the same clip range about the
  * target. A point at that depth lands on the same pixel in both.
  */
+const _forward = new THREE.Vector3()
+const _toTarget = new THREE.Vector3()
+
 export function perspectiveFrom(ortho: THREE.OrthographicCamera, target: THREE.Vector3, into: THREE.PerspectiveCamera): THREE.PerspectiveCamera {
   const halfH = (ortho.top - ortho.bottom) / 2 / ortho.zoom
   const back = halfH / Math.tan(THREE.MathUtils.degToRad(into.fov / 2))
-  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(ortho.quaternion)
-  const targetDepth = new THREE.Vector3().subVectors(target, ortho.position).dot(forward)
+  const forward = _forward.set(0, 0, -1).applyQuaternion(ortho.quaternion)
+  const targetDepth = _toTarget.subVectors(target, ortho.position).dot(forward)
   into.position.copy(target).addScaledVector(forward, -back)
   into.quaternion.copy(ortho.quaternion)
   into.up.copy(ortho.up)
@@ -388,7 +392,11 @@ export class OrthoViewport {
     // spaceMouse.ts.
     listenForSpaceMouse()
     aimSpaceMouse(this)
-    this.renderer.domElement.addEventListener('pointermove', () => aimSpaceMouse(this))
+    // Woken too: only the driving viewport keeps its frames running for the puck.
+    this.renderer.domElement.addEventListener('pointermove', () => {
+      aimSpaceMouse(this)
+      this.wake()
+    })
 
     const rc = this.raycaster as THREE.Raycaster & { firstHitOnly?: boolean }
     rc.firstHitOnly = true
@@ -467,7 +475,7 @@ export class OrthoViewport {
     this.nav.updateClipPlanes()
     this.controls.update()
     this.opts.onTick?.()
-    if (!this.needsRender) return this.flight !== null || spaceMouseAttached() || this.opts.keepAwake?.() === true
+    if (!this.needsRender) return this.flight !== null || spaceMouseDriving(this) || this.opts.keepAwake?.() === true
     this.needsRender = false
     const { w, h } = this.size
     this.keyLight.position.copy(this.camera.position)
@@ -475,7 +483,7 @@ export class OrthoViewport {
     this.renderer.setViewport(0, 0, w, h)
     const view = this.view
     this.renderer.render(this.scene, view)
-    this.opts.onAfterRender?.(w, h)
+    this.opts.onAfterRender?.(w, h, false)
     this.labelRenderer.render(this.scene, view)
     spreadLabels(this.labelRenderer.domElement)
     return true
@@ -530,11 +538,6 @@ export class OrthoViewport {
    *  client points against. */
   canvasRect(): DOMRect {
     return this.nav.canvasRect()
-  }
-
-  /** How the view is drawn — see Projection. */
-  getProjection(): Projection {
-    return this.projection
   }
 
   setProjection(projection: Projection): void {
@@ -980,7 +983,7 @@ export class OrthoViewport {
     this.ambientLight.intensity = fill + PICTURE_FILL_MORE
     this.renderer.setViewport(0, 0, width, height)
     this.renderer.render(this.scene, this.view)
-    this.opts.onAfterRender?.(width, height)
+    this.opts.onAfterRender?.(width, height, true)
     const blob = new Promise<Blob>((resolve, reject) =>
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('The view could not be encoded as a PNG.'))), 'image/png'),
     )
@@ -992,6 +995,9 @@ export class OrthoViewport {
   }
 
   resize(): void {
+    // The window may have moved to a screen of another density.
+    const ratio = Math.min(window.devicePixelRatio, 2)
+    if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio)
     const cw = this.container.clientWidth
     const ch = this.container.clientHeight
     this.isShown = cw > 0 && ch > 0

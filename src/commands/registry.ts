@@ -38,11 +38,12 @@ const NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
  * it. The returned function takes them out again.
  */
 export function registerCommands(namespace: string, list: readonly Command<never>[]): () => void {
+  // All checked before any is added: a list refused adds none of it.
   const added: string[] = []
   for (const command of list as readonly Command[]) {
     const name = `${namespace}.${command.name}`
     if (!NAME.test(name)) throw new Error(`"${name}" is not a command name — namespace and verb, dotted, lower case.`)
-    if (commands.has(name)) throw new Error(`Two commands share the name "${name}".`)
+    if (commands.has(name) || added.includes(name)) throw new Error(`Two commands share the name "${name}".`)
     if (command.input.type !== 'object') throw new Error(`Command "${name}" must take an object.`)
     const weight = schemaWeight(command.input)
     if (weight.bytes > SCHEMA_BUDGET.bytes || weight.depth > SCHEMA_BUDGET.depth) {
@@ -50,9 +51,9 @@ export function registerCommands(namespace: string, list: readonly Command<never
         `Command "${name}" has an input schema of ${weight.bytes} bytes nested ${weight.depth} deep — past ${SCHEMA_BUDGET.bytes} bytes and ${SCHEMA_BUDGET.depth} deep an agent's client may drop it. List the shape loosely and check it when the command runs.`,
       )
     }
-    commands.set(name, command)
     added.push(name)
   }
+  added.forEach((name, i) => commands.set(name, list[i] as Command))
   return () => {
     for (const name of added) commands.delete(name)
   }

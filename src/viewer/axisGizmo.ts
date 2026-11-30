@@ -156,13 +156,15 @@ export class AxisGizmo {
 
   /** Draw the gizmo into a bottom-right corner of the given canvas, sharing
    *  the main camera's orientation so it reads as the part's world axes.
-   *  Returns the size of the corner it took. */
+   *  Returns the size of the corner it took. `picture`: drawn into a
+   *  capture, so the corner hitTest reads stays the screen's. */
   render(
     renderer: THREE.WebGLRenderer,
     mainCamera: THREE.Camera,
     target: THREE.Vector3,
     w: number,
     h: number,
+    picture = false,
   ): number {
     const size = gizmoSize(w, h)
     const pad = GIZMO_PAD
@@ -172,7 +174,7 @@ export class AxisGizmo {
       .multiplyScalar(6)
     this.camera.quaternion.copy(mainCamera.quaternion)
 
-    this.drawn = { x: w - size - pad, y: h - size - pad, size }
+    if (!picture) this.drawn = { x: w - size - pad, y: h - size - pad, size }
 
     renderer.autoClear = false
     renderer.setViewport(w - size - pad, pad, size, size)

@@ -31,6 +31,8 @@ describe('the rubber band', () => {
       layoutBand: proto.layoutBand,
       dropBand: proto.dropBand,
       finishBand: vi.fn(),
+      followDrag: proto.followDrag,
+      drags: new Set<() => void>(),
     }
     ;(proto.beginBand as Band['beginBand']).call(scene, pointer('pointerdown', 10, 10))
     expect(scene.bandDiv).not.toBeNull()
@@ -38,5 +40,32 @@ describe('the rubber band', () => {
     expect(scene.bandDiv).toBeNull()
     doc.dispatchEvent(pointer('pointerup', 80, 80))
     expect(scene.finishBand).not.toHaveBeenCalled()
+    expect(scene.drags.size).toBe(0)
+  })
+
+  it('stops listening when the viewport goes mid-drag, as dispose does', () => {
+    const doc = Object.assign(new EventTarget(), {
+      createElement: () => ({ style: {}, className: '', remove: vi.fn() }),
+    })
+    globalThis.document = doc as unknown as Document
+    const proto = FlatScene.prototype as unknown as Record<string, unknown>
+    const scene = {
+      container: { appendChild: () => {}, getBoundingClientRect: () => ({ x: 0, y: 0 }) },
+      bandDiv: null,
+      bandStart: null,
+      layoutBand: vi.fn(),
+      dropBand: proto.dropBand,
+      finishBand: vi.fn(),
+      followDrag: proto.followDrag,
+      drags: new Set<() => void>(),
+    }
+    ;(proto.beginBand as Band['beginBand']).call(scene, pointer('pointerdown', 10, 10))
+    expect(scene.drags.size).toBe(1)
+    for (const off of [...scene.drags]) off()
+    doc.dispatchEvent(pointer('pointermove', 40, 40))
+    doc.dispatchEvent(pointer('pointerup', 80, 80))
+    expect(scene.layoutBand).toHaveBeenCalledTimes(1)
+    expect(scene.finishBand).not.toHaveBeenCalled()
+    expect(scene.drags.size).toBe(0)
   })
 })

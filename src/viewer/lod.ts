@@ -118,7 +118,9 @@ function turnedOver(pos: Float32Array, a: number, b: number, c: number, p: numbe
 /** Whether the camera is on the move: true from the frame its matrix changes
  *  until it has held still for `settleMs`. */
 export class MotionLatch {
-  private last: number[] | null = null
+  /** The matrix last seen, copied into in place: this runs every frame. */
+  private last: number[] = []
+  private seen = false
   private movedAt = -Infinity
   /** Whether the matrix changed on the last update itself. */
   changed = false
@@ -126,10 +128,15 @@ export class MotionLatch {
   constructor(private settleMs = LOD_SETTLE_MS) {}
 
   update(matrix: ArrayLike<number>, now: number): boolean {
-    const m = Array.from(matrix)
-    this.changed = this.last !== null && m.some((v, i) => v !== this.last![i])
-    if (this.changed) this.movedAt = now
-    this.last = m
+    let changed = this.seen && matrix.length !== this.last.length
+    for (let i = 0; i < matrix.length; i++) {
+      if (this.last[i] !== matrix[i]) changed ||= this.seen
+      this.last[i] = matrix[i]
+    }
+    this.last.length = matrix.length
+    this.seen = true
+    this.changed = changed
+    if (changed) this.movedAt = now
     return now - this.movedAt < this.settleMs
   }
 }

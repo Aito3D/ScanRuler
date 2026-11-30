@@ -14,6 +14,7 @@ import type { ArchiveMember } from '../core/project/archive'
 import type { ProjectManifest } from '../core/project/manifest'
 import type { SourceFiles } from './project'
 import { onScan } from './scanEvents'
+import { noteUndo } from '../plugins/installUndo'
 
 export interface CollectContext {
   sources: SourceFiles
@@ -85,10 +86,10 @@ export function registerProjectSection<J>(section: ProjectSection<J>): () => voi
   if (CORE_KEYS.has(section.key)) throw new Error(`The project key "${section.key}" is the app's own.`)
   if (sections.some((s) => s.key === section.key)) throw new Error(`Two project sections share the key "${section.key}".`)
   sections.push(section as ProjectSection)
-  return () => {
+  return noteUndo(() => {
     const i = sections.indexOf(section as ProjectSection)
     if (i >= 0) sections.splice(i, 1)
-  }
+  })
 }
 
 export const projectSections = (): readonly ProjectSection[] => sections
