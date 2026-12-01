@@ -11,6 +11,13 @@ saves carry the same number as `appVersion`. How a release is cut is in
   engineer). The same OCCT 8.0.2 underneath; the package now refuses a
   fillet or a chamfer whose result is broken, in place of handing it on,
   and an empty offset.
+- **An edge of a fillet takes a radius of its own as one number**
+  (2026-12-01, Reverse engineer). `edges: [{ edge, radius: 2.2 }]` rounds
+  that edge at 2.2 from end to end, beside `[start, end]` and `"fit"`;
+  before, one number there was refused as an unknown field. `skipFailing`
+  now also leaves out the chains the kernel cannot round when edges carry
+  radii of their own.
+
 - **A fitted round that is not one size says how to fit each edge**
   (2026-12-01). A fillet with `radius: "fit"` refused because its edges
   read different radii now names `edges: [{ edge, radius: "fit" }]`,

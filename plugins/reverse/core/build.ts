@@ -2319,6 +2319,11 @@ export class Builder {
         const edges = hashes.flatMap(brief)
         this.edgesInPlay = edgesAsked(step.kind === 'fillet' ? 'round' : 'bevel', [...hashes, ...at], all, body.origins, [...found.hashes, ...at])
         if (step.skipFailing && varying.length === 0) return this.roundWhatHolds(step, body, hashes, all, splitEdges(topology), brief)
+        if (step.skipFailing) {
+          // With edges at radii of their own too: a chain the kernel refuses is left out all the same.
+          radiusJump(varying, at, all, (h) => tangentChain(all, [h], splitEdges(topology)))
+          return this.roundWhatHolds(step, body, [...hashes, ...at], all, splitEdges(topology), brief, new Map(at.map((h, i) => [h, varying[i].radius])))
+        }
         if (step.kind === 'chamfer' && step.mode) return { ...this.chamferSided(step, body, hashes), edges }
         if (varying.length === 0) {
           const made = step.kind === 'fillet' ? k.filletTracked(body.shape, hashes, step.radius) : k.chamferTracked(body.shape, hashes, step.distance)
@@ -2604,9 +2609,11 @@ export class Builder {
     all: readonly EdgeInfo[],
     splits: ReturnType<typeof splitEdges>,
     brief: (h: number) => EdgeBrief[],
+    own?: ReadonlyMap<number, VariableEdge['radius']>,
   ): Tracked & { edges: EdgeBrief[]; note?: string } {
     const k = this.kernel
     const op = (hs: readonly number[]): Tracked =>
+      own && step.kind === 'fillet' && hs.some((h) => own.has(h)) ? k.filletRadii(body.shape, hs.map((hash) => ({ hash, radius: own.get(hash) ?? step.radius }))) :
       step.kind === 'chamfer' && step.mode ? this.chamferSided(step, body, hs) : step.kind === 'fillet' ? k.filletTracked(body.shape, hs, step.radius) : k.chamferTracked(body.shape, hs, step.distance)
     const holds = (hs: readonly number[]): Tracked | null => {
       try {
@@ -2643,7 +2650,7 @@ export class Builder {
     }
     const verb = step.kind === 'fillet' ? 'round' : 'bevel'
     // units-ok: build message, also the agent's answer
-    if (!made) throw new Error(`None of the ${chains.length} chains ${verb}s at ${step.kind === 'fillet' ? step.radius : step.distance} mm.`)
+    if (!made) throw new Error(`None of the ${chains.length} chains ${verb}s at ${own?.size ? 'the radii given' : `${step.kind === 'fillet' ? step.radius : step.distance} mm`}.`)
     const at = skipped.slice(0, 12).map((c) => {
       const e = all.find((x) => x.hash === c[0])
       return e ? `(${e.fingerprint.mid.map((v) => v.toFixed(3)).join(', ')})` : '(?)'

@@ -687,6 +687,10 @@ describe('sketch shapes and several features at once', () => {
     const listed = await run<{ edges: unknown[]; radius: number; variable: { radius: number[] }[] }>('reverse.feature.list', { feature: 'Swell' })
     expect(listed.edges).toHaveLength(1)
     expect(listed.variable.map((v) => v.radius)).toEqual([[2, 1]])
+    // One number for an edge of its own: that radius at both its ends.
+    const own = await run<Brief>('reverse.feature.update', { feature: 'Swell', set: { edges: [{ edge: front, radius: 2.5 }] } })
+    expect(own.result?.status, own.result?.message).toBe('ok')
+    expect((await run<{ variable: { radius: number[] }[] }>('reverse.feature.list', { feature: 'Swell' })).variable.map((v) => v.radius)).toEqual([[2.5, 2.5]])
     expect((await refused('reverse.feature.add', { feature: { kind: 'fillet', body: box.name, edges: [{ kind: 'line', between: [[-1, 0, 0], [0, 1, 0]] }] } })).message).toMatch(/radius: the edges given plainly need one/)
   })
 

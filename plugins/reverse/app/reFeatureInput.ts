@@ -156,7 +156,11 @@ function boxFields(s: ReverseSession, kind: FeatureDraftKind, input: Json, box: 
     case 'chamfer':
       if (has('edges')) {
         // An edge at a varying radius is { edge, radius: [start, end] }.
-        const all = input.edges as (EdgePickIn | { edge: EdgePickIn; radius: [number, number] })[]
+        // One number for an edge of its own is that radius at both its ends (an agent asking R2 on two corners and
+        // R2.2 on two others was refused, and gave every corner R2).
+        const all = (input.edges as (EdgePickIn | { edge: EdgePickIn; radius: [number, number] | number })[]).map((p) =>
+          typeof p === 'object' && p !== null && 'edge' in p && typeof p.radius === 'number' ? { ...p, radius: [p.radius, p.radius] as [number, number] } : p,
+        ) as (EdgePickIn | { edge: EdgePickIn; radius: [number, number] })[]
         const varying = all.filter((p): p is { edge: EdgePickIn; radius: [number, number] } => typeof p === 'object' && p !== null && 'edge' in p && Array.isArray((p as { radius?: unknown }).radius))
         const plain = all.filter((p) => !varying.includes(p as never)) as EdgePickIn[]
         out.edges = plain.length > 0 ? edgesPicked(s, bodyOf(), plain, kind === 'fillet' ? 'round' : 'bevel') : []

@@ -89,4 +89,17 @@ describe('picks read off a mesh', () => {
     expect(lenient.result?.note).toMatch(/1 of the 2 chains left out/)
     expect(lenient.result?.edges).toHaveLength(1)
   })
+
+  it('rounds what it can with skipFailing when the edges carry radii of their own', async () => {
+    await blockOnPlate()
+    // The block's top edge takes 3 mm; the plate's 1 mm thick rim does not.
+    const edges = [{ edge: { through: { at: [0, -10, 11] } }, radius: 3 }, { edge: { through: { at: [0, -20, 1] } }, radius: [3, 2] }]
+    const strict = await run<Brief>('reverse.feature.add', { feature: { kind: 'fillet', name: 'Strict', body: 'Plate', chain: false, edges } })
+    expect(strict.result?.status).toBe('failed')
+    await run('reverse.feature.remove', { feature: 'Strict' })
+    const lenient = await run<Brief>('reverse.feature.add', { feature: { kind: 'fillet', name: 'Lenient', body: 'Plate', chain: false, skipFailing: true, edges } })
+    expect(lenient.result?.status, lenient.result?.message).toBe('ok')
+    expect(lenient.result?.note).toMatch(/1 of the 2 chains left out/)
+    expect(lenient.result?.edges).toHaveLength(1)
+  })
 })
