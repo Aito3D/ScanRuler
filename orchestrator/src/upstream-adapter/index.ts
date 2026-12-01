@@ -652,6 +652,13 @@ ${extra.plan ? JSON.stringify(extra.plan) : ''}`
 }
 
 /** The places deep enough to fail the place criterion (deeper than the profile's maxDeviation): upstream already ranks them by mm³. */
+/** The faces of the model the mesher fails on, in the app's own words: a hole wherever the part is drawn, printed or
+ *  read by another program, though the solid is closed and valid (a real hand-over passed with one at a round's run-out). */
+export async function meshFaults(up: Upstream): Promise<string[]> {
+  const r = await up.call('reverse_body_check', { audit: false }).catch(() => null)
+  return ((r?.bodies ?? []) as { meshFaults?: { words?: unknown }[] }[]).flatMap((b) => (b.meshFaults ?? []).map((f) => String(f.words ?? 'a face the mesher fails on')))
+}
+
 export const majorPlaces = (review: ModelReview, maxDeviation: number) => review.places.filter((p) => (p.maxDepth === undefined || p.maxDepth > maxDeviation) && placeCounts(p, maxDeviation)).slice(0, 8)
 
 /** An agent pass on what the build left short: the criteria still unmet and where. */

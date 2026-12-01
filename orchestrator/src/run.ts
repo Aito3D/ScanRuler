@@ -32,6 +32,7 @@ import {
   bodyCount,
   groupTask,
   exportStep,
+  meshFaults,
   loadProjectForModelling,
   openScanForModelling,
   recoveryTask,
@@ -476,8 +477,10 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         if ((await bodyCount(up)) === 0) return []
         const dir = join(jobDir, 'export')
         const verify = (await exportStep(up, join(dir, 'handover.step'), dir)).verify as { ok?: unknown; problems?: unknown; parts?: unknown } | null
-        if (!verify || typeof verify !== 'object') return []
+        const holes = (await meshFaults(up)).map((w) => `${w} That face is a hole in the part as drawn and printed: build that round or edge another way.`)
+        if (!verify || typeof verify !== 'object') return holes
         return [
+          ...holes,
           ...(verify.ok === true ? [] : Array.isArray(verify.problems) && verify.problems.length ? verify.problems.map(String) : ['the STEP does not read back as a valid closed solid']),
           ...(typeof verify.parts === 'number' && verify.parts !== 1 ? [`${verify.parts} separate solids: the part is one body`] : []),
         ]
@@ -763,7 +766,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     const verify = step.verify as { ok?: unknown; parts?: unknown; bodies?: unknown } | null
     if (verify && typeof verify === 'object') {
       const parts = typeof verify.parts === 'number' ? verify.parts : Array.isArray(verify.bodies) ? verify.bodies.length : undefined
-      const metrics = { ...v.metrics, stepOk: verify.ok === true, ...(parts === undefined ? {} : { stepParts: parts }) }
+      // A face the mesher fails on is a hole in the deliverable, whatever the read-back says.
+      const metrics = { ...v.metrics, stepOk: verify.ok === true && (await meshFaults(up)).length === 0, ...(parts === undefined ? {} : { stepParts: parts }) }
       v = { ...v, metrics, ...evaluate(metrics, criteria()) }
       journal.append('validation.result', { metrics, met: v.met, failed: v.failed, profile: profileName(), criteria: criteria(), phase: 'final', iteration, byFeature: v.review.byFeature })
     }

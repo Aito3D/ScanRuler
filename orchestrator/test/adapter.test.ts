@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -221,4 +221,11 @@ test('a lost connection to the app is told from a failure of the part', () => {
   for (const e of ['MCP error -32000: Connection closed', 'Not connected', 'MCP error -32001: Request timed out', 'reverse_body_review: unavailable: The ScanRuler page closed the connection before it answered.'])
     assert.match(e, CONNECTION_LOST)
   for (const e of ['The agent built no solid body.', 'project_save: invalid_input: … is already there']) assert.doesNotMatch(e, CONNECTION_LOST)
+})
+
+test('faces the mesher fails on are read off the body check, in the app\'s words; none when it answers nothing', async () => {
+  const up = (answer: unknown) => ({ call: async (tool: string) => (tool === 'reverse_body_check' ? answer : null) }) as unknown as Upstream
+  assert.deepEqual(await meshFaults(up({ bodies: [{ meshFaults: [{ words: 'The mesher failed on face 203' }] }, { meshFaults: [] }] })), ['The mesher failed on face 203'])
+  assert.deepEqual(await meshFaults(up({ bodies: [{}] })), [])
+  assert.deepEqual(await meshFaults(up(null)), [])
 })
