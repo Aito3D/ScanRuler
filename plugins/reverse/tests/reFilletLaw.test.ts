@@ -139,6 +139,25 @@ describe('a round read along its edge', () => {
     expect(Math.abs(tl.linear!.radius[0] - tl.linear!.radius[1])).toBeLessThan(0.1)
   })
 
+  it('hands the rounds back as a fillet’s edges, each at what it reads, and that fillet builds', async () => {
+    const body = await sharpBox()
+    const y0 = await firstY(body, TOP_RIGHT)
+    type Built = { edges: { edge: number; varies?: [number, number] }[]; build: { edges: { edge: number; radius: number | [number, number] }[]; note: string } }
+    const read = await run<Built>('reverse.body.fillet_read', { body, edges: [TOP_RIGHT, TOP_LEFT], stations: 7, reach: 5 })
+    const [rising, even] = read.build.edges
+    const ends = y0 < 0 ? [1.2, 2.8] : [2.8, 1.2]
+    expect(rising.edge).toBe(read.edges[0].edge)
+    expect(Array.isArray(rising.radius)).toBe(true)
+    expect(Math.abs((rising.radius as number[])[0] - ends[0])).toBeLessThan(0.1)
+    expect(Math.abs((rising.radius as number[])[1] - ends[1])).toBeLessThan(0.1)
+    expect(read.edges[0].varies).toBeDefined()
+    expect(read.edges[1].varies).toBeUndefined()
+    expect(Math.abs((even.radius as number) - 2)).toBeLessThan(0.05)
+    expect(read.build.note).toMatch(/1 of them running from one size to another/)
+    const added = await run<{ result?: { status: string; message?: string } }>('reverse.feature.add', { feature: { kind: 'fillet', name: 'As read', body, edges: read.build.edges } })
+    expect(added.result?.status, added.result?.message).toBe('ok')
+  })
+
   it('a radius fitted along an edge: a line taken as a variable fillet, one number where the places agree, the V refused', async () => {
     const body = await sharpBox()
     const y0 = await firstY(body, TOP_RIGHT)

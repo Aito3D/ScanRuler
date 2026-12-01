@@ -34,7 +34,7 @@ import { matchEdge, matchFace, matchTolerance } from '../core/topo'
 import { isWhere } from '../core/where'
 import { bodyAt, bodyNamed, type EdgePickIn, edgePicked, edgesPicked, type FacePickIn, facesPicked, type Json, meshOf, mirrorPlaneOf, type Ref, regionKeys, sketchNamed, topologyOf, unwrapped, type Where, whereIndices } from './reCommandCore'
 import { cornerUnreadable } from '../core/filletEstimate'
-import { type EdgeStation, type LinearLaw, type ReadEdge, readEdgeOf, readEdgeRound, roundReach, scanSection } from './reFilletRead'
+import { lawOf, type ReadEdge, readEdgeOf, readEdgeRound, roundReach, scanSection } from './reFilletRead'
 import type { ReverseSession } from './reSession'
 import { type FitMark, fittedOf, markFitted, unmarkFitted } from './reFitMarks'
 import { asksRegion, boxByExprs, regionOf } from './reSurfaceRegion'
@@ -221,22 +221,6 @@ async function fitEdges(s: ReverseSession, input: Json, stored: Feature | null, 
 
 /** How many places along an edge a radius fitted along it is read at. */
 const LAW_STATIONS = 7
-
-/** What the places along one edge make of its radius: one number, where
- *  each lies within two sigmas of their median (as the edges of a fit
- *  must); a line from the first end to the other, where they spread past
- *  that about the median but each lies within two sigmas of the line;
- *  neither. Sigma is each place's own with the places' pooled. */
-function lawOf(stations: readonly EdgeStation[], value: number, linear: LinearLaw | null): { kind: 'one' | 'line' | 'neither'; radius: [number, number] } {
-  const read = stations.filter((x): x is EdgeStation & { radius: number; sigma: number } => x.radius !== null && x.sigma !== null)
-  const pooled = 1 / Math.sqrt(read.reduce((a, x) => a + 1 / Math.max(x.sigma, 1e-9) ** 2, 0))
-  const sigma = read.length > 1 ? 1.2533 * pooled : pooled
-  const near = (at: (t: number) => number) => read.every((x) => Math.abs(x.radius - at(x.t)) <= 2 * Math.hypot(x.sigma, sigma))
-  if (near(() => value)) return { kind: 'one', radius: [value, value] }
-  const [a, b] = linear?.radius ?? [0, 0]
-  if (linear && a > 0 && b > 0 && near((t) => a + (b - a) * t)) return { kind: 'line', radius: [a, b] }
-  return { kind: 'neither', radius: [value, value] }
-}
 
 /** The edges given as { edge, radius: "fit" }, each read along it at
  *  LAW_STATIONS places on the body: its radius [start, end] — one number

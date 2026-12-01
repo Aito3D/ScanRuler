@@ -7,6 +7,11 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **The rounds read off the scan come back ready to build** (2026-12-01,
+  Reverse engineer). `reverse.body.fillet_read` answers `build.edges`:
+  the edges as a fillet takes them, each at the radius it reads and at
+  `[first end, other end]` where the radius runs along the edge (the row
+  says `varies`), the radii evened where two edges meet on tangent.
 - **Reverse engineer: a round the kernel refuses can be built as a swept
   tool** (2026-12-01). A fillet takes `swept: true`: where the kernel does
   not make the round, each edge's corner section is swept along it and cut

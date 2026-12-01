@@ -297,6 +297,22 @@ export interface LinearLaw {
   medianRms: number
 }
 
+/** What the places along one edge make of its radius: one number, where
+ *  each lies within two sigmas of their median (as the edges of a fit
+ *  must); a line from the first end to the other, where they spread past
+ *  that about the median but each lies within two sigmas of the line;
+ *  neither. Sigma is each place's own with the places' pooled. */
+export function lawOf(stations: readonly EdgeStation[], value: number, linear: LinearLaw | null): { kind: 'one' | 'line' | 'neither'; radius: [number, number] } {
+  const read = stations.filter((x): x is EdgeStation & { radius: number; sigma: number } => x.radius !== null && x.sigma !== null)
+  const pooled = 1 / Math.sqrt(read.reduce((a, x) => a + 1 / Math.max(x.sigma, 1e-9) ** 2, 0))
+  const sigma = read.length > 1 ? 1.2533 * pooled : pooled
+  const near = (at: (t: number) => number) => read.every((x) => Math.abs(x.radius - at(x.t)) <= 2 * Math.hypot(x.sigma, sigma))
+  if (near(() => value)) return { kind: 'one', radius: [value, value] }
+  const [a, b] = linear?.radius ?? [0, 0]
+  if (linear && a > 0 && b > 0 && near((t) => a + (b - a) * t)) return { kind: 'line', radius: [a, b] }
+  return { kind: 'neither', radius: [value, value] }
+}
+
 /** The line through the radii read along an edge, from three places that
  *  read at least; null with fewer. */
 function linearLaw(stations: readonly EdgeStation[]): LinearLaw | null {
@@ -366,6 +382,8 @@ export const filletRead: Command<{ body: Ref; edges: EdgePickIn[]; shape?: 'roun
     // one call (the reach given, or widened to its top alike); one that
     // differs keeps its own row.
     let sharp: { edges: number[]; why: string } | null = null
+    const laws: { edge: EdgeInfo; index: number; radius: [number, number]; line: boolean }[] = []
+    const round2 = (v: number) => Math.round(v * 100) / 100
     for (const edge of edges) {
       const index = t.edges.indexOf(edge)
       // Where the edge is, so a row is told by its place as well as its index.
@@ -379,12 +397,29 @@ export const filletRead: Command<{ body: Ref; edges: EdgePickIn[]; shape?: 'roun
       if (read.round) {
         radii.push(read.round.radius)
         const { radius, ...rest } = read.round
-        out.push({ edge: index, mid, ...(chamfer ? { chamfer: true, distance: radius } : { round: true, radius }), ...rest, radii: read.radii, ...placed, ...(read.linear ? { linear: read.linear } : {}), ...(read.places ? { places: read.places } : {}), ...wider })
+        const law = !chamfer && read.stations ? lawOf(read.stations, radius, read.linear ?? null) : null
+        if (!chamfer) laws.push({ edge, index, radius: law ? [...law.radius] : [radius, radius], line: law?.kind === 'line' })
+        out.push({ edge: index, mid, ...(chamfer ? { chamfer: true, distance: radius } : { round: true, radius }), ...rest, radii: read.radii, ...placed, ...(read.linear ? { linear: read.linear } : {}), ...(law?.kind === 'line' ? { varies: law.radius } : {}), ...(read.places ? { places: read.places } : {}), ...wider })
       } else if (read.why && !read.places && read.radii.length > 0 && read.radii.every((r) => r === null) && (sharp === null || sharp.why === read.why)) {
         sharp ??= { edges: [], why: read.why }
         sharp.edges.push(index)
       } else out.push({ edge: index, mid, [chamfer ? 'chamfer' : 'round']: found, why: read.why, ...(read.radii.length > 0 ? { radii: read.radii, ...placed } : {}), ...(read.places ? { places: read.places } : {}), ...wider })
     }
+    // The rounds as a fillet takes them, each edge at what it reads: where two meet on tangent a round's radius
+    // cannot jump, so both take the mean there. An agent given the readings alone rounded most at one middling number.
+    for (let i = 0; i < laws.length; i++)
+      for (let j = i + 1; j < laws.length; j++)
+        for (const p of [0, 1] as const)
+          for (const q of [0, 1] as const) {
+            const a = laws[i], b = laws[j]
+            const meet = Math.hypot(a.edge.ends[p][0] - b.edge.ends[q][0], a.edge.ends[p][1] - b.edge.ends[q][1], a.edge.ends[p][2] - b.edge.ends[q][2]) <= 1e-3
+            const ta = a.edge.endTangents[p], tb = b.edge.endTangents[q]
+            if (!meet || Math.abs(ta[0] * tb[0] + ta[1] * tb[1] + ta[2] * tb[2]) < Math.cos((3 * Math.PI) / 180)) continue
+            a.radius[p] = b.radius[q] = (a.radius[p] + b.radius[q]) / 2
+          }
+    const asEdges = laws.map((l) => ({ edge: l.index, radius: Math.abs(l.radius[0] - l.radius[1]) < 5e-3 ? round2(l.radius[0]) : [round2(l.radius[0]), round2(l.radius[1])] }))
+    const varying = laws.filter((l) => l.line).length
+    const build = !chamfer && asEdges.length > 0 ? { build: { edges: asEdges, note: `A fillet's edges as read, to pass as they are: each edge at its own radius${varying > 0 ? `, ${varying} of them running from one size to another along the edge ([first end, other end])` : ''}; where two meet on tangent they share the mean. Round them to nominals edge by edge, not to one number for all.` } } : {}
     const sorted = [...radii].sort((a, b) => a - b)
     const median = sorted.length === 0 ? null : sorted.length % 2 ? sorted[sorted.length >> 1] : (sorted[(sorted.length >> 1) - 1] + sorted[sorted.length >> 1]) / 2
     return {
@@ -393,6 +428,7 @@ export const filletRead: Command<{ body: Ref; edges: EdgePickIn[]; shape?: 'roun
       ...(sharp ? { sharp } : {}),
       [chamfer ? 'chamfers' : 'rounds']: radii.length,
       ...(median !== null ? { median: round4(median), spread: round4(sorted[sorted.length - 1] - sorted[0]) } : {}),
+      ...build,
     }
   },
 }
