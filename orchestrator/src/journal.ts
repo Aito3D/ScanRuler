@@ -93,6 +93,8 @@ export function cachedDerived<T>(path: string, name: string, make: (events: Jour
 export class Journal {
   readonly path: string
   private seq: number
+  /** The file's size after our last write: any other size means another writer appended (the queue, a recovery). */
+  private size: number
   private listeners = new Set<(e: JournalEvent) => void>()
 
   constructor(path: string) {
@@ -100,13 +102,19 @@ export class Journal {
     mkdirSync(dirname(path), { recursive: true })
     endTornLine(path)
     const events = readJournal(path)
-    this.seq = events.length ? events[events.length - 1].seq : 0
+    this.seq = events.reduce((m, e) => Math.max(m, e.seq), 0)
+    this.size = statSync(path, { throwIfNoEntry: false })?.size ?? 0
   }
 
   append<T extends EventType>(type: T, data: EventMap[T]): JournalEvent<T> {
+    // Another writer's events since ours: seq goes on from the file's, or two events would share one and a window
+    // reconnecting "after seq" would miss the later (25 doubles in one real journal).
+    if ((statSync(this.path, { throwIfNoEntry: false })?.size ?? 0) !== this.size) this.seq = readJournal(this.path).reduce((m, e) => Math.max(m, e.seq), this.seq)
     const event = { seq: ++this.seq, ts: new Date().toISOString(), type, data } as JournalEvent<T>
+    const line = `${JSON.stringify(event)}\n`
     // Synchronous so the line is on disk before the next tool call goes through.
-    appendFileSync(this.path, `${JSON.stringify(event)}\n`)
+    appendFileSync(this.path, line)
+    this.size = statSync(this.path).size
     for (const listen of this.listeners) listen(event as JournalEvent)
     return event
   }

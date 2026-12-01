@@ -89,7 +89,7 @@ test('with a model mesh, the deviation at the 99th percentile is measured scan t
     session_state: () => ({ scan: {} }),
   })
   const v = await validate(up, { jobDir, scanPath, criteria, label: 'final-1' })
-  assert.ok(existsSync(join(jobDir, 'validations', 'final-1', 'deviation.bin')))
+  assert.equal(existsSync(join(jobDir, 'validations', 'final-1')), false, 'read once for the p99, then given back')
   assert.ok(existsSync(join(jobDir, 'scan-mesh.bin')))
   assert.ok(Math.abs((v.metrics.p99 ?? NaN) - 0.2) < 1e-4, `p99 ${v.metrics.p99}`)
   assert.equal(v.met, true, 'p99 0.2 is within the 0.3 limit')

@@ -36,6 +36,10 @@ The job itself lives in `jobs/<jobId>/`:
   the feature list and metrics are in the journal event;
 - `agent-*.jsonl`: the agent's raw stream-json transcript.
 
+Once a job is `done` (criteria met, accepted or approved), its `validations/` files and its snapshot projects
+are deleted, but each run's first project, the last and the result's: any snapshot can still be taken as the
+result, its project replayed from the run's first. `eitri prune` does the same for jobs that ended before this.
+
 If the process dies, `eitri recover <jobId>` reloads the last saved project
 in a fresh headless app and starts a new agent that carries on from there.
 
@@ -82,6 +86,13 @@ person accepts is `done` too, but keeps its verdict: `job.finished` records
 - `auth`: `mode` (`subscription` | `api_key`), `queueMode` (the queue's own, or
   null), `onCreditExhausted` (`pause_queue` | `fallback_subscription`).
 - `agent.model`, `agent.planModel`: models, or null for the CLI's default.
+- `agent.effort`: the claude CLI's `--effort` for the modelling agent (`low` … `max`), or null for its default.
+  Compare levels with `regress -- --agent claude --compare` before keeping one.
+
+What ends the work early, from what real jobs showed: a model more than 5 points under the profile's share within
+gets no correction pass (it is built once more from the scan, or left for review); after 6 checkpoints without gain
+in one session the agent may only hand over; a place deeper than the maximum deviation fails the part only from
+(2 × maximum deviation)³ mm³ of material, smaller ones are listed in the report to check.
 
 The report lists every feature as measured, partly supported or inferred (the
 agent's hand-over; a feature it did not label is flagged), the roundings to

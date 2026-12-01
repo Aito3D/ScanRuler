@@ -18,7 +18,9 @@ export interface Config {
   auth: { mode: AuthMode; queueMode: AuthMode | null; onCreditExhausted: 'pause_queue' | 'fallback_subscription' }
   /** models: what the pilot window offers to choose from, by the id the claude CLI takes. */
   /** sessionPerGroup: a fresh agent session per plan group (false: one session for the whole build, to compare). */
-  agent: { model: string | null; planModel: string | null; models: { id: string; label: string }[]; sessionPerGroup?: boolean }
+  /** effort: the claude CLI's --effort for the modelling agent (null: its default). Output is ~45 % of a job's cost on
+   *  the largest model: compare levels with regress --compare before keeping one. */
+  agent: { model: string | null; planModel: string | null; models: { id: string; label: string }[]; sessionPerGroup?: boolean; effort?: string | null }
   defaultProfile: string
   profiles: Record<string, Profile>
   budgets: Budgets
@@ -73,6 +75,7 @@ export function checkConfig(c: Config): Config {
   if (!['subscription', 'api_key'].includes(c.auth.mode)) throw new Error('config: auth.mode is subscription or api_key')
   if (c.auth.queueMode !== null && !['subscription', 'api_key'].includes(c.auth.queueMode)) throw new Error('config: auth.queueMode is subscription, api_key or null')
   if (!['pause_queue', 'fallback_subscription'].includes(c.auth.onCreditExhausted)) throw new Error('config: auth.onCreditExhausted is pause_queue or fallback_subscription')
+  if (c.agent.effort != null && !['low', 'medium', 'high', 'xhigh', 'max'].includes(c.agent.effort)) throw new Error('config: agent.effort is low, medium, high, xhigh, max or null')
   c.agent.models ??= []
   for (const m of c.agent.models) if (typeof m?.id !== 'string' || !MODEL_ID.test(m.id) || typeof m.label !== 'string') throw new Error('config: agent.models are { id, label }, id as the claude CLI takes it')
   c.pricing ??= { currency: 'USD', models: {} }

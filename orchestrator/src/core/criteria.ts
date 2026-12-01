@@ -28,6 +28,14 @@ export function evaluate(m: Metrics, c: Criteria): { met: boolean; failed: Faile
   return { met: failed.length === 0, failed }
 }
 
+/** The least material a place must hold to fail a part, mm³: a cube two maximum deviations wide (8 mm³ on a cast
+ *  part, 1.7 on a printed one). 14 real runs failed on the place criterion alone, at up to 97 % within, on spots of
+ *  1 to 3 mm³ (scan defects); a small through hole not made is still well above.
+ *  shortcut: one formula for every profile, retune it with regress --compare if real holes slip under it. */
+export const minPlaceMm3 = (maxDeviation: number) => (2 * maxDeviation) ** 3
+/** Whether a place is large enough to be held against the model (no volume read: held). */
+export const placeCounts = (p: { mm3?: number }, maxDeviation: number) => p.mm3 === undefined || p.mm3 >= minPlaceMm3(maxDeviation)
+
 /** Whether an agent pass moved the model enough to be worth another: on 29 real jobs the passes after the first
  *  gained under a point of the share within 9 times in 10, each ~4 min and ~3 M tokens of context. */
 export function passGained(before: Metrics, after: Metrics): boolean {
@@ -38,6 +46,14 @@ export function passGained(before: Metrics, after: Metrics): boolean {
 /** Checkpoints in a row without gain on the best before the agent is told to hand over: on real sessions the best
  *  model was reached at the median 82 % of the time, a third of them then flat for their last half. */
 export const STALL_CHECKPOINTS = 3
+
+/** Flat checkpoints after which the agent may only hand over: told at STALL_CHECKPOINTS, it could go on (27 % of the
+ *  turns of 32 real jobs came after the model had stopped gaining; one reached its best at turn 23 of 141). */
+export const STALL_HAND_OVER = 2 * STALL_CHECKPOINTS
+
+/** Points of the share within under its limit past which correction passes are not tried. */
+export const FAR_FROM_LIMIT_PCT = 5
+export const farFromLimit = (m: Metrics, c: Criteria) => m.withinPct !== undefined && c.minWithinPct - m.withinPct > FAR_FROM_LIMIT_PCT
 
 /** Counts the checkpoints since the model last gained on the best one so far (passGained); returns that count. */
 export function trackStall(s: { best?: Metrics; since: number }, m: Metrics): number {

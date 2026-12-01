@@ -126,6 +126,8 @@ export interface EventMap {
   'correction.tried': { feature: string; how: string; before: Metrics; after: Metrics; kept: boolean }
   /** Back in the queue: re-queued by the person, or for a correction pass after notes on the result. */
   'job.queued': { reason: string; mode: RunMode }
+  /** A job with a result, queued again (a correction pass) then cancelled before it ran: it is what it was before. */
+  'job.unqueued': { reason: string }
   /** The person asked a running or paused job to start again from the scan: its run is stopped, then the job is
    *  queued afresh with these settings (left out: kept as they are; agentSet: model and auth were chosen). */
   'job.restart_requested': { profile?: string; model?: string | null; auth?: AuthMode | null; agentSet?: boolean; brief?: string }

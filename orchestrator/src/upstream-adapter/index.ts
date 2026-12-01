@@ -2,7 +2,7 @@
 // The one place that knows the upstream app: where its build and MCP server
 // are, how a headless tab is paired, the tool names and the shape of their
 // answers. Everything else in Eitri talks to upstream through this module.
-import type { ReviewPlace } from '../core/criteria.ts'
+import { placeCounts, type ReviewPlace } from '../core/criteria.ts'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -370,14 +370,23 @@ export async function loadProjectForModelling(up: Upstream, path: string): Promi
   return (await up.call('session_state')).scan as ScanInfo
 }
 
-async function waitIdle(up: Upstream) {
+/** How long the app may stay busy on one same step before it is given up on. */
+export const IDLE_STALL_MS = 120_000
+
+export async function waitIdle(up: Pick<Upstream, 'call'>, stallMs = IDLE_STALL_MS, pollMs = 500) {
   // The CAD kernel loads on first entry; modelling calls before it is up are refused busy.
-  const deadline = Date.now() + 120_000
+  // A reloaded project rebuilds step by step: a recovery of a 20-feature model failed at 2 min while still advancing.
+  // So the 2 min count from the last step that changed ("17 s so far" is the same step), within CALL_DEADLINE_MS.
+  const end = Date.now() + CALL_DEADLINE_MS
+  let step = ''
+  let since = Date.now()
   for (;;) {
     const state = await up.call('session_state')
     if (!state?.busy) return
-    if (Date.now() > deadline) throw new Error(`Upstream still busy after 2 min: ${state.busy}`)
-    await new Promise((r) => setTimeout(r, 500))
+    const now = String(state.busy).replace(/\d+(\.\d+)? s so far/, '')
+    if (now !== step) [step, since] = [now, Date.now()]
+    if (Date.now() - since > stallMs || Date.now() > end) throw new Error(`Upstream still busy after ${Math.round((Date.now() - since) / 1000)} s on the same step: ${state.busy}`)
+    await new Promise((r) => setTimeout(r, pollMs))
   }
 }
 
@@ -625,7 +634,7 @@ ${extra.plan ? JSON.stringify(extra.plan) : ''}`
 }
 
 /** The places deep enough to fail the place criterion (deeper than the profile's maxDeviation): upstream already ranks them by mm³. */
-export const majorPlaces = (review: ModelReview, maxDeviation: number) => review.places.filter((p) => p.maxDepth === undefined || p.maxDepth > maxDeviation).slice(0, 8)
+export const majorPlaces = (review: ModelReview, maxDeviation: number) => review.places.filter((p) => (p.maxDepth === undefined || p.maxDepth > maxDeviation) && placeCounts(p, maxDeviation)).slice(0, 8)
 
 /** An agent pass on what the build left short: the criteria still unmet and where. */
 export function structuralTask(base: string, failed: { criterion: string; value: number | null; limit: number }[], review: ModelReview, criteria: { tolerance: number; maxDeviation: number }): string {

@@ -6,6 +6,7 @@
 // eitri pilot [--pilot-port n]    the pilot window alone, over the jobs on disk
 // eitri fixtures [--dir path]     synthetic scans
 // eitri regress [--agent mock|claude] [--auth m] [--only name] the end-to-end regression set
+// eitri prune                     done jobs' validation files and spare snapshot projects deleted
 // eitri sync-pin                  pin the upstream the checkout holds (after a green sync:check)
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -13,14 +14,15 @@ import { parseArgs } from 'node:util'
 import { writeSyntheticFixtures } from './fixtures.ts'
 import { startPilotServer, type PilotServer } from './pilot-server.ts'
 import { recoverJob, runJob, type RunOptions } from './run.ts'
-import { Queue } from './queue.ts'
+import { Queue, readJobs } from './queue.ts'
 import { loadConfig, saveSettings, settingsOf } from './config.ts'
 import { apiKeyConfigured } from './agent.ts'
 import { benchFromJob, compareRegress, regress, regressTable, saveRegress } from './regress.ts'
 import { pinUpstream } from './sync-check.ts'
 import { draftBrief } from './intake.ts'
 import { draftNote, type AssistRequest } from './assist.ts'
-import { jobState, type JournalEvent } from './journal.ts'
+import { Journal, jobState, journalOf, type JournalEvent } from './journal.ts'
+import { pruneJob } from './prune.ts'
 import { REPO } from './upstream-adapter/index.ts'
 
 const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [--auth subscription|api_key] [--model m] [--max-turns n] [--timeout-min n] [--root dir] [--pilot-port n] [--no-pilot]
@@ -30,6 +32,7 @@ const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [-
        eitri fixtures [--dir path]
        eitri regress [--agent mock|claude] [--auth subscription|api_key] [--only name] [--model m] [--root dir] [--compare saved.json]
        eitri bench-add <jobId> [--root dir]     a real job's scan, brief, notes and result into fixtures/
+       eitri prune [--root dir]                 room given back on every done job
        eitri sync-pin`
 
 const { positionals, values } = parseArgs({
@@ -92,11 +95,13 @@ async function pilot(queue?: Queue): Promise<PilotServer> {
     ...(queue
       ? {
           settings: { get: () => settingsOf(config), set: (raw: unknown) => saveSettings(config, raw) },
-          intake: (scan: string, line: string, profile: string | null) => draftBrief(scan, line, { root: values.root, config, auth: config.auth.queueMode ?? config.auth.mode, profile }),
+          // Paid as a job added now would be: the credit fallback, else the window's billing, else the config's.
+          // shortcut: a draft's cost (one planner call) is journalled nowhere, so the credit left does not count it; give drafts a journal if they come to matter.
+          intake: (scan: string, line: string, profile: string | null) => draftBrief(scan, line, { root: values.root, config, auth: queue.authOverride ?? queue.defaultAuth(), profile }),
           // Paid as the job is: its chosen (or last used) model and billing.
           assist: (events: JournalEvent[], request: AssistRequest) => {
             const job = jobState(events)
-            return draftNote(events, request, { auth: job.agentAuth ?? job.runAuth ?? config.auth.queueMode ?? config.auth.mode, model: job.agentModel ?? job.runModel ?? config.agent.model ?? undefined })
+            return draftNote(events, request, { auth: queue.authOverride ?? job.agentAuth ?? job.runAuth ?? queue.defaultAuth(), model: job.agentModel ?? job.runModel ?? config.agent.model ?? undefined })
           },
         }
       : {}),
@@ -131,6 +136,9 @@ if (command === 'regress') {
 } else if (command === 'bench-add') {
   if (!target) throw new Error('bench-add needs a job id')
   console.log(`fixture: ${benchFromJob(target, values.root)} (expectations in fixtures/expectations.json)`)
+} else if (command === 'prune') {
+  // Jobs that ended before pruning existed: the same room given back, for every job that is done.
+  for (const { jobId, state } of readJobs(values.root)) if (state.status === 'done') console.log(`${jobId}: ${pruneJob(new Journal(journalOf(values.root, jobId)), join(values.root, 'jobs', jobId))} snapshot projects dropped`)
 } else if (command === 'sync-pin') {
   console.log(`pinned upstream ${pinUpstream()} in orchestrator/upstream.lock.json`)
 } else if (command === 'fixtures') {

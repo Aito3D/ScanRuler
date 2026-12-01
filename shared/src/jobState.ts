@@ -44,6 +44,8 @@ export interface JobState {
   created: string | null
   /** The latest end: why a run failed, was cancelled or needs review. */
   endReason: string | null
+  /** What the job was before it was last queued: a cancelled correction pass puts it back (job.unqueued). */
+  beforeQueued: { status: JobStatus; endReason: string | null } | null
   /** The tolerance profile the job is judged by; null: the default one. */
   profile: string | null
   lastValidation: EventMap['validation.result'] | null
@@ -85,6 +87,7 @@ export const emptyJobState = (): JobState => ({
   chosenSnapshot: null,
   created: null,
   endReason: null,
+  beforeQueued: null,
   profile: null,
   lastValidation: null,
   criteriaMet: null,
@@ -130,12 +133,16 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.runModel = e.data.model
       break
     case 'job.queued':
+      s.beforeQueued = { status: s.status, endReason: s.endReason }
       s.status = 'queued'
       s.mode = e.data.mode
       s.stopRequested = false
       s.restartRequested = null
       s.accepted = false
       s.resumeWaiting = false
+      break
+    case 'job.unqueued':
+      if (s.beforeQueued) Object.assign(s, s.beforeQueued)
       break
     case 'job.restart_requested':
       s.restartRequested = e.data

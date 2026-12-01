@@ -23,6 +23,8 @@ export interface AgentOptions {
   transcriptPath: string
   auth: AuthMode
   model?: string
+  /** The CLI's --effort level; its default when absent. */
+  effort?: string
   maxTurns: number
   timeoutMs: number
   /** Added to the agent's environment. */
@@ -102,7 +104,8 @@ export function agentEnv(auth: AuthMode, base: NodeJS.ProcessEnv = process.env):
 export function claudeArgs(o: AgentOptions): string[] {
   return [
     '-p', o.task,
-    '--output-format', 'stream-json', '--verbose',
+    // Partial messages: only a message's end (message_delta) says how many tokens it put out.
+    '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--system-prompt', o.systemPrompt,
     '--mcp-config', o.mcpConfigPath, '--strict-mcp-config',
     // ToolSearch alone: with ENABLE_TOOL_SEARCH the MCP tools are listed by name and their schemas loaded when the
@@ -115,6 +118,7 @@ export function claudeArgs(o: AgentOptions): string[] {
     // so subscription mode limits settings to the (empty) job folder instead.
     ...(o.auth === 'api_key' ? ['--bare'] : ['--setting-sources', 'local']),
     ...(o.model ? ['--model', o.model] : []),
+    ...(o.effort ? ['--effort', o.effort] : []),
   ]
 }
 
@@ -193,13 +197,20 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
   let pending = ''
   const onLine = (line: string) => {
     if (!line.trim()) return
-    transcript.write(`${line}\n`)
+    let event: any
     try {
-      const event = JSON.parse(line)
-      if (event.type === 'result') last = event
-      o.onEvent?.(event)
+      event = JSON.parse(line)
     } catch {
       /* not JSON: kept in the transcript only */
+      return void transcript.write(`${line}\n`)
+    }
+    // Every text delta is a line: kept out of the transcript, which holds the whole messages anyway.
+    if (event.type !== 'stream_event') transcript.write(`${line}\n`)
+    if (event.type === 'result') last = event
+    try {
+      o.onEvent?.(event)
+    } catch {
+      /* a listener that threw must not end the read */
     }
   }
   child.stdout.on('data', (chunk: Buffer) => {

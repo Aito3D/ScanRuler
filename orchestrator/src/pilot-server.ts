@@ -10,7 +10,7 @@ import { pipeline } from 'node:stream/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { made, runningMeshTasks } from './mesh-worker.ts'
+import { limiter, made, runningMeshTasks } from './mesh-worker.ts'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { cachedDerived, cachedEvents, JOB_ID, jobState, type JournalEvent } from './journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
@@ -19,7 +19,7 @@ import { SCAN_EXTENSIONS } from './queue.ts'
 import type { Pricing, Settings } from './config.ts'
 import type { BriefDraft } from './intake.ts'
 import { parseAssistRequest, type AssistDraft, type AssistRequest } from './assist.ts'
-import { creditsLeft, readBilling, writeBilling } from './billing.ts'
+import { creditsLeft, journalSpend, readBilling, writeBilling } from './billing.ts'
 
 const PILOT_DIST = fileURLToPath(new URL('../../pilot/dist/', import.meta.url))
 const TAIL_MS = 300
@@ -223,7 +223,8 @@ export async function startPilotServer({
       runEnded: s.runEnded,
       model: s.runModel ?? s.agentModel,
       auth: s.runAuth ?? s.agentAuth,
-      costUsd: usage.some((e) => e.data.costUsd !== undefined) ? usage.reduce((n, e) => n + (e.data.costUsd ?? 0), 0) : null,
+      // Sessions that wrote no total (killed, still running) included, at the configured price.
+      costUsd: journalSpend(events, pricing).costUsd ?? null,
       control: s.status !== 'running' && s.status !== 'paused' ? null : s.accepted ? 'accepted' : s.stopRequested ? 'stopping' : s.status === 'paused' && s.resumeWaiting ? 'waiting' : null,
       tokens: usage.reduce((n, e) => n + e.data.usage.input_tokens + e.data.usage.output_tokens + (e.data.usage.cache_read_input_tokens ?? 0) + (e.data.usage.cache_creation_input_tokens ?? 0), 0),
     }
@@ -248,6 +249,12 @@ export async function startPilotServer({
     return made(join(dir, 'snapshots', String(n), 'deviation.bin'), { kind: 'deviation', scanMeshPath, modelPath: event.data.model, pose: event.data.scanPose ?? null })
   }
 
+  /** Drafts (a brief, a note) one at a time, each a headless app or an LLM call: one whose window gave up (its socket closed) while it
+   *  waited its turn is not made. shortcut: one already started runs to its end; aborting it needs a signal into runPlanner. */
+  const draftTurn = limiter(1)
+  const oneDraft = <T>(req: IncomingMessage, make: () => Promise<T>) =>
+    draftTurn(() => (req.socket.destroyed ? Promise.reject(new Error('given up by the window')) : make()))
+
   const send = (res: ServerResponse, status: number, body: string | Buffer, type = 'application/json') => {
     res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' })
     res.end(body)
@@ -266,12 +273,13 @@ export async function startPilotServer({
     }
     res.writeHead(200, { 'content-type': type, 'content-length': st.size, ...head })
     if (req.method === 'HEAD') return res.end()
-    createReadStream(path).pipe(res)
+    // A file gone between the stat and the open, or a download given up: neither may throw past here or leave the file open.
+    pipeline(createReadStream(path), res).catch(() => {})
   }
 
   const billingInfo = () => {
     const b = readBilling(root)
-    return { defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b), override: queue?.authOverride ?? null }
+    return { defaultAuth: b.defaultAuth ?? agent.defaultAuth, chosen: b.defaultAuth, apiKey: agent.apiKey, credits: creditsLeft(root, b, pricing), override: queue?.authOverride ?? null }
   }
   const queueInfo = () => ({ serving: Boolean(queue), paused: queue?.paused ?? null })
 
@@ -399,7 +407,7 @@ export async function startPilotServer({
           const scan = dir && existsSync(dir) ? jobState(eventsOf(dir)).scan : null
           if (!scan || !existsSync(scan)) return send(res, 404, JSON.stringify({ error: `no scan for job ${jobId}` }))
           try {
-            return send(res, 200, JSON.stringify(await intake(scan, line, profile)))
+            return send(res, 200, JSON.stringify(await oneDraft(req, () => intake(scan, line, profile))))
           } catch (e) {
             return send(res, 502, JSON.stringify({ error: `intake: ${e instanceof Error ? e.message : String(e)}` }))
           }
@@ -412,7 +420,7 @@ export async function startPilotServer({
         try {
           const refused = await receiveScan(req, join(dir, name))
           if (refused) return send(res, 400, JSON.stringify({ error: refused }))
-          return send(res, 200, JSON.stringify(await intake(join(dir, name), line, profile)))
+          return send(res, 200, JSON.stringify(await oneDraft(req, () => intake(join(dir, name), line, profile))))
         } catch (e) {
           return send(res, 502, JSON.stringify({ error: `intake: ${e instanceof Error ? e.message : String(e)}` }))
         } finally {
@@ -459,7 +467,7 @@ export async function startPilotServer({
           return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
         }
         try {
-          return send(res, 200, JSON.stringify(await assist(eventsOf(dir), request)))
+          return send(res, 200, JSON.stringify(await oneDraft(req, () => assist(eventsOf(dir), request))))
         } catch (e) {
           return send(res, 502, JSON.stringify({ error: `assistant: ${e instanceof Error ? e.message : String(e)}` }))
         }
@@ -525,6 +533,8 @@ export async function startPilotServer({
         if (request.type !== 'note' && ignoredByInbox(request.type, jobState(eventsOf(dir)))) return send(res, 409, JSON.stringify({ error: `${request.type}: the job is ${status}` }))
         // A note on a queued job waits in its inbox for the run; one on a finished job re-queues it for a correction pass.
         const ended = !live && status !== 'queued'
+        // Nothing to correct (cancelled before it ran, failed at the start): a note would start a whole run from the scan, on tokens.
+        if (request.type === 'note' && ended && !jobState(eventsOf(dir)).lastResult) return send(res, 409, JSON.stringify({ error: `the job is ${status} and has no result to correct: start it again instead` }))
         if (request.type === 'note' && ended && !queue) return send(res, 409, JSON.stringify({ error: `the job is ${status}; notes on a result need eitri serve` }))
         appendRequest(join(dir, 'inbox.jsonl'), request)
         if (request.type === 'note' && ended) queue!.requeue(parts[2], 'correction', 'notes on the result')

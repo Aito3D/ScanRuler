@@ -15,8 +15,9 @@ import { costOf, loadConfig, profileOf, type Config, type Pricing } from './conf
 import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
-import { validate } from './validate.ts'
-import { betterModel, evaluate, excusePlaces, passGained, STALL_CHECKPOINTS, trackStall, type Excuses } from './core/criteria.ts'
+import { validate, type Validation } from './validate.ts'
+import { pruneJob } from './prune.ts'
+import { betterModel, evaluate, excusePlaces, FAR_FROM_LIMIT_PCT, farFromLimit, passGained, STALL_CHECKPOINTS, STALL_HAND_OVER, trackStall, type Excuses } from './core/criteria.ts'
 import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
 import { Journal, JOB_ID, applyEvent, jobState, readJournal, type JournalEvent } from './journal.ts'
@@ -390,7 +391,10 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       const { readings, cached } = await cachedReadings(o.root ?? REPO, scan, appVersion && `${appVersion}-${upstreamBuildId()}`, () => readScan(up, info))
       const graph = buildFeatureGraph(readings)
       journal.append('analysis.created', { graph, ms: Date.now() - t0 })
-      journal.append('stage.finished', { stage: 'analyze', ok: true, info: { planes: graph.planes.length, cylinders: graph.cylinders.length, ...(cached ? { cached } : {}) } })
+      // No region at all is a reading that failed, not a part without faces: 28 real jobs planned blind on an answer upstream had spilled to a file.
+      const read = readings.regions.length > 0
+      if (!read) journal.append('progress.reported', { stage: 'analyze', message: 'the scan read as no region at all: the plan is made without the feature graph (check scan_segment, then npm --prefix orchestrator run sync:check)' })
+      journal.append('stage.finished', { stage: 'analyze', ok: read, info: { planes: graph.planes.length, cylinders: graph.cylinders.length, ...(cached ? { cached } : {}) } })
 
       // Plan: one LLM call, from the graph, the tolerances and the notes left before the start.
       journal.append('stage.started', { stage: 'plan' })
@@ -431,6 +435,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     }
     if (mode !== 'fresh') journal.append('stage.finished', { stage: 'ingest', ok: true })
 
+    /** The best checkpoint of this run, said at the end when the model handed over measures worse than it. */
+    let bestCheckpoint: { n: number; met: boolean; metrics: Validation['metrics'] } | null = null
     /** The best model of the current conversation and the checkpoints since it (trackStall). */
     const stall: Parameters<typeof trackStall>[0] = { since: 0 }
     const stop = new AbortController()
@@ -446,6 +452,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       onStop: () => setTimeout(() => stop.abort(), 3000),
       tolerance: () => criteria().tolerance,
       overBudget,
+      // Reset at each session (stall.since): a correction pass gets its own checkpoints.
+      mustHandOver: () => stall.since >= STALL_HAND_OVER,
       onBudget: (hit) => journal.append('budget.exceeded', hit),
       onPageLost: async () => {
         if (!up.restartPage) throw new Error('this app cannot restart its tab')
@@ -462,10 +470,23 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         finishReview = { review, tolerance: criteria().tolerance }
         return majorPlaces({ ...review, places: excusePlaces(review.places, await excusesNow(deliberate)).held }, criteria().maxDeviation)
       },
+      // The STEP as it would be delivered, read back while the agent can still mend it: 6 of 31 real jobs ended on a
+      // STEP that was not one closed solid, found only after the agent had gone.
+      onFinishStep: async () => {
+        if ((await bodyCount(up)) === 0) return []
+        const dir = join(jobDir, 'export')
+        const verify = (await exportStep(up, join(dir, 'handover.step'), dir)).verify as { ok?: unknown; problems?: unknown; parts?: unknown } | null
+        if (!verify || typeof verify !== 'object') return []
+        return [
+          ...(verify.ok === true ? [] : Array.isArray(verify.problems) && verify.problems.length ? verify.problems.map(String) : ['the STEP does not read back as a valid closed solid']),
+          ...(typeof verify.parts === 'number' && verify.parts !== 1 ? [`${verify.parts} separate solids: the part is one body`] : []),
+        ]
+      },
       // The mock agent's few calls take a second: spaced snapshots would leave its run with none to check.
       ...(o.agent === 'mock' ? { snapshotEveryMs: 0 } : {}),
       onCheckpoint: async (n) => {
         const v = await check('checkpoint', 0, `checkpoint-${n}`)
+        if (!bestCheckpoint || betterModel(v, bestCheckpoint)) bestCheckpoint = { n, met: v.met, metrics: v.metrics }
         const flat = trackStall(stall, v.metrics)
         return {
           met: v.met, metrics: v.metrics, failed: v.failed,
@@ -536,6 +557,17 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           let firstContext: number | null = null
           /** This process's turns summed: a process ended early (renewed, switched, stopped) reports no total of its own. */
           const own = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, turns: 0, model: undefined as string | undefined }
+          /** The turn not journalled yet: the stream gives a message's output tokens only at its end (message_delta);
+           *  the usage on its first block counts 2 where the CLI's total said 134 (20 times short over 162 sessions). */
+          let turn: { usage: AgentResult['usage']; model?: string; turn: number } | null = null
+          const endTurn = (output?: number) => {
+            if (!turn) return
+            const usage = { ...turn.usage, ...(output === undefined ? {} : { output_tokens: output }) }
+            used.tokens += weightedTokens(usage)
+            for (const k of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) own[k] += usage[k] ?? 0
+            journal.append('usage.recorded', { usage, model: turn.model, turn: turn.turn })
+            turn = null
+          }
           const renewTask = next === 'renew' ? continuedTask(sessionTask, await soFar()) : null
           const agent = await runAgent({
             kind: o.agent,
@@ -546,6 +578,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
             transcriptPath: join(jobDir, `agent-${Date.now()}.jsonl`),
             auth: current.auth,
             model: current.model ?? undefined,
+            effort: cfg.agent.effort ?? undefined,
             ...(id ? { session: { id, resume } } : {}),
             // The CLI's own limit backs up the proxy's budget, a few turns later so the agent can hand over.
             maxTurns: Math.max(1, budgets.maxAgentTurns - used.turns + 5),
@@ -559,23 +592,25 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
               // The safe point: a tool's result is written to the conversation before it is printed.
               const renew = long && !live.finished && !live.stopRequested
               if (id && event.type === 'user' && !stop.signal.aborted && (differs() || renew) && JSON.stringify(event.message?.content ?? '').includes('"tool_result"')) swap.abort()
+              if (event.type === 'stream_event' && event.event?.type === 'message_delta') return endTurn(event.event.usage?.output_tokens)
               if (event.type !== 'assistant' || !event.message) return
               for (const c of event.message.content ?? []) if (c.type === 'text' && c.text?.trim()) journal.append('agent.message', { text: c.text })
               // One API message arrives as several events, one per content block, with the same id and usage.
               if (event.message.usage && event.message.id && !seen.has(event.message.id)) {
+                // An agent that streams no message ends (the mock, an older CLI): the turn before is counted as it was given.
+                endTurn()
                 seen.add(event.message.id)
                 used.turns++
-                used.tokens += weightedTokens(event.message.usage)
-                for (const k of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) own[k] += event.message.usage[k] ?? 0
                 own.turns++
                 own.model ??= event.message.model
                 const context = contextTokens(event.message.usage)
                 firstContext ??= context
                 if (context - firstContext > CONTEXT_RENEW_TOKENS) long = true
-                journal.append('usage.recorded', { usage: event.message.usage, model: event.message.model, turn: used.turns })
+                turn = { usage: event.message.usage, model: event.message.model, turn: used.turns }
               }
             },
           })
+          endTurn()
           // Each process's total, billed to what it ran on.
           // Without the CLI's total, the turns it streamed, at the configured price: else the job's cost and the API
           // credit left read low (a bench job showed $0.87 for ~$4.80 spent).
@@ -599,6 +634,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       }
     }
 
+    // Queued again with its model but no note to apply (its API credit ran out mid-build): the build is carried on.
+    if (mode === 'correction' && !live.notes.some((n) => n.status === 'pending' || n.status === 'read')) task = continuedTask(partTask(), await soFar())
     journal.append('stage.started', { stage: 'build' })
     log(`agent (${o.agent}) modelling…`)
     // Stopped already (during the plan, or before a recovery): no agent is started only to be told to stop.
@@ -669,6 +706,16 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     let stopped = false
     const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted && !correctionFailed && !stopped
     while (mayGoOn() && iteration < budgets.maxCorrectionIterations && !overBudget()) {
+      // Far under the share within, a pass on what is off does not get there (23 real passes, 164 min, one part
+      // passed): the part is built again from the scan at once, or, where it cannot be, left for review.
+      if (!stalled && farFromLimit(v.metrics, criteria())) {
+        if (rebuilt) {
+          stopped = true
+          journal.append('progress.reported', { stage: 'correct', message: `the share within is more than ${FAR_FROM_LIMIT_PCT} points under the limit: a correction pass would not reach it, the model is left for review` })
+          break
+        }
+        stalled = true
+      }
       iteration++
       journal.append('stage.started', { stage: 'correct' })
       try {
@@ -717,6 +764,9 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       v = { ...v, metrics, ...evaluate(metrics, criteria()) }
       journal.append('validation.result', { metrics, met: v.met, failed: v.failed, profile: profileName(), criteria: criteria(), phase: 'final', iteration, byFeature: v.review.byFeature })
     }
+    const ahead = bestCheckpoint as { n: number; met: boolean; metrics: Validation['metrics'] } | null
+    if (ahead && betterModel(ahead, v) && passGained(v.metrics, ahead.metrics))
+      journal.append('progress.reported', { stage: 'export', message: `checkpoint ${ahead.n} measured better than the model handed over (${ahead.metrics.withinPct ?? '?'} % within, against ${v.metrics.withinPct ?? '?'} %): it can be taken as the result in the window` })
     const hit = journal.events().find((e): e is JournalEvent<'budget.exceeded'> => e.type === 'budget.exceeded' && e.seq > (before.at(-1)?.seq ?? 0))
     const reason = live.accepted
       ? undefined
@@ -736,6 +786,14 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     // Accepted during the run: approved as the person said, whatever the criteria (job.finished keeps their verdict).
     if (live.accepted) journal.append('job.approved', {})
     writeReport(journal.events(), outDir, stem, cfg)
+    // After the report: a full disk or a file held open must not cost the job its end.
+    if (result.status === 'done' || live.accepted) {
+      try {
+        pruneJob(journal, jobDir)
+      } catch (e) {
+        log(`not pruned: ${e instanceof Error ? e.message : e}`)
+      }
+    }
     log(`STEP written: ${step.path} (${step.bytes} bytes), status ${result.status}${reason ? ` (${reason})` : ''}`)
   } catch (e) {
     result.error = e instanceof Error ? e.message : String(e)

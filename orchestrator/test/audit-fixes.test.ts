@@ -126,7 +126,7 @@ test('a stale serve.lock is taken over', async () => {
   writeFileSync(join(root, 'jobs', 'serve.lock'), String(spawnSync(process.execPath, ['-e', '']).pid))
   const q = new Queue({ agent: 'mock', auth: 'subscription', root, pollMs: 50, config: loadConfig(NO_LOCAL) })
   q.start()
-  assert.equal(readFileSync(join(root, 'jobs', 'serve.lock'), 'utf8'), String(process.pid))
+  assert.equal(readFileSync(join(root, 'jobs', 'serve.lock'), 'utf8').split(' ')[0], String(process.pid))
   await q.stop()
 })
 

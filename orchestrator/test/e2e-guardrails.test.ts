@@ -70,19 +70,19 @@ test('a structural error goes to the agent once, then to review when the correct
   assert.match(readFileSync(join(r.outDir, 'report.md'), 'utf8'), /Écart au 99e centile .* ✗/)
 })
 
-test('a correction pass that gains nothing is followed by one build from the scan again, the better model kept', { skip, timeout: 600_000 }, async () => {
-  // The mock's correction pass changes nothing; its second build is the same model, so the first is kept and the
-  // corrections stop there, with budget left.
+test('a model far under the share within is built once more from the scan, with no correction pass, the better model kept', { skip, timeout: 600_000 }, async () => {
+  // The mock's model is more than 5 points under the share within: no correction pass is tried on it. Its second
+  // build is the same model, so the first is kept and the corrections stop there, with budget left.
   const { r, events } = await run({ EITRI_MOCK_HOLE: '8' }, { maxCorrectionIterations: 3 })
   assert.equal(r.status, 'needs_review')
   const said = of(events, 'progress.reported').map((e) => e.data.message)
   assert.ok(said.some((m) => /modelled again from the scan/.test(m)), 'the build from the scan again')
   assert.ok(said.some((m) => /first model measures better .*: kept/.test(m)), 'a tie keeps the first')
   assert.ok(said.some((m) => /corrections stop here/.test(m)))
-  assert.equal(of(events, 'agent.ended').length, 3, 'build, one correction pass, the build again: not a third pass')
+  assert.equal(of(events, 'agent.ended').length, 2, 'build, the build again: no correction pass')
   assert.equal(of(events, 'budget.exceeded').filter((e) => e.data.what === 'corrections').length, 0)
   const iterations = of(events, 'validation.result').filter((e) => e.data.phase === 'final').map((e) => e.data.iteration)
-  assert.deepEqual([...new Set(iterations)], [0, 1, 2], 'the build, the pass, the build again: no third iteration')
+  assert.deepEqual([...new Set(iterations)], [0, 1], 'the build, the build again: no further iteration')
 })
 
 test('a run past its wall-clock budget is told to hand over and never ends done', { skip, timeout: 300_000 }, async () => {

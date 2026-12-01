@@ -12,9 +12,10 @@ import { cachedJobState, Journal, JOB_ID, jobState, journalOf, readJournal, type
 import type { EventMap } from '../../shared/src/journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
 import { rebuildSnapshotProject } from './rebuild.ts'
-import { createJob, jobOwner, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
+import { createJob, jobOwner, recoverJob, startedAt, startQueuedJob, type RunOptions } from './run.ts'
 import type { Config } from './config.ts'
 import { readBilling } from './billing.ts'
+import { pruneJob } from './prune.ts'
 
 /** Scans Eitri can measure (mesh.ts reads them for the deviation): no 3MF, which needs a DOM parser in Node. */
 export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj']
@@ -210,7 +211,13 @@ export class Queue {
   approve(jobId: string, rid?: string) {
     const s = this.stateOf(jobId)
     if (s.status !== 'needs_review') throw new Error(`${jobId} is ${s.status}: only a result that needs review is approved`)
-    new Journal(journalOf(this.o.root, jobId)).append('job.approved', rid ? { rid } : {})
+    const journal = new Journal(journalOf(this.o.root, jobId))
+    journal.append('job.approved', rid ? { rid } : {})
+    try {
+      pruneJob(journal, dirname(journal.path))
+    } catch (e) {
+      this.o.log?.(`${jobId}: not pruned: ${e instanceof Error ? e.message : e}`)
+    }
   }
 
   /** An earlier snapshot taken as the result of an ended job (the agent went past the good part): its STEP and
@@ -240,6 +247,11 @@ export class Queue {
     journal.append('job.approved', {})
     const own = join(dirname(journalOf(this.o.root, jobId)), 'snapshots') + sep
     for (const e of later) if (resolve(e.data.dir).startsWith(own)) rmSync(e.data.dir, { recursive: true, force: true })
+    try {
+      pruneJob(journal, dirname(journal.path))
+    } catch (e) {
+      this.o.log?.(`${jobId}: not pruned: ${e instanceof Error ? e.message : e}`)
+    }
   }
 
   order(): string[] {
@@ -273,7 +285,9 @@ export class Queue {
   cancel(jobId: string) {
     const s = this.stateOf(jobId)
     if (s.status === 'queued') {
-      new Journal(journalOf(this.o.root, jobId)).append('job.failed', { error: 'cancelled by the person', durationMs: 0 })
+      // A finished job queued for a correction keeps its result: cancelling the pass must not turn it into a failure.
+      if (s.lastResult && s.beforeQueued) new Journal(journalOf(this.o.root, jobId)).append('job.unqueued', { reason: 'cancelled by the person' })
+      else new Journal(journalOf(this.o.root, jobId)).append('job.failed', { error: 'cancelled by the person', durationMs: 0 })
       if (this.held.delete(jobId)) this.save(this.order())
     } else if (s.status === 'running' || s.status === 'paused') {
       appendRequest(join(this.o.root, 'jobs', jobId, 'inbox.jsonl'), parseRequest({ type: 'stop' }))
@@ -319,7 +333,9 @@ export class Queue {
   remove(jobId: string) {
     const s = this.stateOf(jobId)
     if (s.status === 'queued' || s.status === 'running' || s.status === 'paused') throw new Error(`${jobId} is ${s.status}: cancel it first`)
-    if (s.scan && dirname(resolve(s.scan)) === resolve(this.inboxDir, 'taken')) rmSync(s.scan, { force: true })
+    // Two jobs can name one taken scan (eitri run on a file of inbox/taken): it goes with the last of them.
+    const shared = readJobs(this.o.root).some((j) => j.jobId !== jobId && j.state.scan && s.scan && resolve(j.state.scan) === resolve(s.scan))
+    if (s.scan && !shared && dirname(resolve(s.scan)) === resolve(this.inboxDir, 'taken')) rmSync(s.scan, { force: true })
     rmSync(join(this.o.root, 'outbox', jobId), { recursive: true, force: true })
     rmSync(join(this.o.root, 'jobs', jobId), { recursive: true, force: true })
     if (this.held.delete(jobId)) this.save(this.order())
@@ -360,16 +376,20 @@ export class Queue {
     mkdirSync(dirname(path), { recursive: true })
     try {
       // wx: of two serves starting together, only one creates the file.
-      return writeFileSync(path, String(process.pid), { flag: 'wx' })
+      return writeFileSync(path, `${process.pid} ${startedAt(process.pid) ?? ''}`, { flag: 'wx' })
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
     }
-    const pid = Number(readFileSync(path, 'utf8'))
+    const [id, ...start] = readFileSync(path, 'utf8').trim().split(' ')
+    const pid = Number(id)
     if (pid === process.pid) return
-    if (pid && alive(pid)) throw new Error(`another eitri serve (pid ${pid}) runs these jobs (jobs/serve.lock); stop it first`)
-    // A stale lock, left by a serve that died: removed, then taken the same way, once.
-    rmSync(path, { force: true })
+    // The start time tells a serve still running from another process given its pid after a reboot (no time: a lock written before this).
+    if (pid && alive(pid) && (!start.length || startedAt(pid) === start.join(' '))) throw new Error(`another eitri serve (pid ${pid}) runs these jobs (jobs/serve.lock); stop it first`)
+    // A stale lock, left by a serve that died: written over by a rename (removing it first could remove the lock
+    // another serve took in between), then read back: of two serves doing this together, the last rename wins.
     if (!retry) throw new Error('jobs/serve.lock: another eitri serve took it just now')
+    writeFileSync(`${path}.${process.pid}`, `${process.pid} ${startedAt(process.pid) ?? ''}`)
+    renameSync(`${path}.${process.pid}`, path)
     this.lock(false)
   }
 
@@ -417,13 +437,20 @@ export class Queue {
       .map((j) => j.jobId)
     while (!this.stopped) {
       // Read each time: the settings page changes maxParallel while the queue runs.
-      const free = this.slotFree()
-      let recover = free ? crashed.shift() : undefined
-      // Ended or queued again since this serve started (a restart asked while it waited): nothing to recover.
-      if (recover && !['running', 'paused'].includes(this.stateOf(recover).status)) recover = undefined
-      // A job just started is still queued in its journal until its run writes job.started: running keeps it from starting twice.
-      // Nor one an `eitri run` owns: it is queued in its journal only until that process writes job.started.
-      const next = recover ?? (free ? this.order().find((id) => this.billable(id) && !this.running.has(id) && !this.held.has(id) && !jobOwner(join(this.o.root, 'jobs', id))) : undefined)
+      let recover: string | undefined
+      let next: string | undefined
+      try {
+        const free = this.slotFree()
+        recover = free ? crashed.shift() : undefined
+        // Ended or queued again since this serve started (a restart asked while it waited): nothing to recover.
+        if (recover && !['running', 'paused'].includes(this.stateOf(recover).status)) recover = undefined
+        // A job just started is still queued in its journal until its run writes job.started: running keeps it from starting twice.
+        // Nor one an `eitri run` owns: it is queued in its journal only until that process writes job.started.
+        next = recover ?? (free ? this.order().find((id) => this.billable(id) && !this.running.has(id) && !this.held.has(id) && !jobOwner(join(this.o.root, 'jobs', id))) : undefined)
+      } catch (e) {
+        // A job folder removed by hand under a running job: said, not an unhandled rejection that ends serve and its runs.
+        this.o.log?.(`queue: ${e instanceof Error ? e.message : e}`)
+      }
       if (!next) {
         await new Promise<void>((done) => {
           this.wake = done
@@ -460,7 +487,8 @@ export class Queue {
     return !this.paused || (this.stateOf(id).agentAuth ?? this.defaultAuth()) === 'subscription'
   }
 
-  private defaultAuth() {
+  /** The billing a job that chose none takes now: the window's choice, else the config's. */
+  defaultAuth() {
     return readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
   }
 
@@ -475,8 +503,9 @@ export class Queue {
       const r = recover ? await recoverJob(next, { ...this.o, auth, defaultAuth, authOverride, mayResume }) : await startQueuedJob(next, { ...this.o, auth, defaultAuth, authOverride, mayResume })
       this.o.log?.(`${next}: ${r.status}${r.error ? ` (${r.error})` : ''}`)
       if (r.creditExhausted) {
-        // The job goes back to the front: it is not the part's fault the key ran dry. A correction pass stays one.
-        this.requeue(next, this.stateOf(next).mode === 'correction' ? 'correction' : 'fresh', 'API credit exhausted')
+        // The job goes back to the front: it is not the part's fault the key ran dry. A correction pass stays one,
+        // and a run that exported a model carries on from it (a real job paid 158 turns, then started over from the scan).
+        this.requeue(next, creditRequeueMode(this.stateOf(next).mode, Boolean(r.step)), 'API credit exhausted')
         this.save([next, ...this.order().filter((id) => id !== next)])
         if (this.o.config.auth.onCreditExhausted === 'fallback_subscription') {
           this.authOverride = 'subscription'
@@ -495,10 +524,10 @@ export class Queue {
       }
     } catch (e) {
       this.o.log?.(`${next}: could not run: ${e instanceof Error ? e.message : e}`)
-      this.restartIfAsked(next)
       // A job that cannot even start must not block the queue.
-      const s = this.stateOf(next)
       try {
+        this.restartIfAsked(next)
+        const s = this.stateOf(next)
         if (s.status === 'queued' || s.status === 'running' || s.status === 'paused') new Journal(journalOf(this.o.root, next)).append('job.failed', { error: e instanceof Error ? e.message : String(e), durationMs: 0 })
       } catch (e2) {
         // A disk error here must not become an unhandled rejection that ends serve.
@@ -507,3 +536,6 @@ export class Queue {
     }
   }
 }
+
+/** How a job whose API credit ran out goes back to the queue: from its model when the run left one, else from the scan. */
+export const creditRequeueMode = (mode: string | null | undefined, exported: boolean): 'fresh' | 'correction' => (mode === 'correction' || exported ? 'correction' : 'fresh')

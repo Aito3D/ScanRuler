@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import type { JournalEvent } from '../../shared/src/journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
-import { costOf, loadConfig, type Config, type Pricing } from './config.ts'
+import { loadConfig, type Config } from './config.ts'
+import { journalSpend } from './billing.ts'
 import { writeSyntheticFixtures } from './fixtures.ts'
 import { readJournal } from './journal.ts'
 import { readMetrics, type RunMetrics } from './metrics.ts'
@@ -179,29 +180,7 @@ export function saveRegress(results: RegressResult[], agent: string, model?: str
   return path
 }
 
-/** What the whole job cost, every run of it, from its journal: metrics.jsonl misses a run that ended without its
- *  record (killed, recovered), which left one bench reference at $1.66 and 15 turns for $6.02 and 88. Each session at
- *  the CLI's total, else its streamed turns at the configured price. */
-export function journalSpend(events: JournalEvent[], pricing: Pricing): { costUsd?: number; turns?: number } {
-  let cost = 0
-  let turns = 0
-  let open: JournalEvent<'usage.recorded'>[] = []
-  const priced = (e: JournalEvent<'usage.recorded'>) => (e.data.model && pricing.models[e.data.model] ? costOf(e.data.usage, pricing.models[e.data.model]) : 0)
-  for (const e of events) {
-    if (e.type !== 'usage.recorded') continue
-    if (!e.data.total) {
-      open.push(e as JournalEvent<'usage.recorded'>)
-      continue
-    }
-    const streamed = open.filter((t) => t.data.turn > 0)
-    cost += e.data.costUsd ?? streamed.reduce((c, t) => c + priced(t), 0)
-    turns += e.data.costUsd !== undefined ? e.data.turn : streamed.length
-    open = []
-  }
-  cost += open.reduce((c, t) => c + priced(t), 0)
-  turns += open.filter((t) => t.data.turn > 0).length
-  return { costUsd: cost || undefined, turns: turns || undefined }
-}
+export { journalSpend } from './billing.ts'
 
 /** A real job made a fixture: its scan copied into fixtures/, and its profile, its brief with the notes the person
  *  left on it (what the model should have been from the start) and its approved result as the reference. */

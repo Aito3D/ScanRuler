@@ -127,10 +127,14 @@ export interface ProxyOptions {
   /** A budget run out, if any: the agent is told to hand over. */
   overBudget?: () => BudgetHit | null
   onBudget?: (hit: BudgetHit) => void
+  /** The session's model stopped gaining for too long: only the hand-over tools are answered until the next session. */
+  mustHandOver?: () => boolean
   /** At each checkpoint: the model against the exit criteria, for the agent and the journal. */
   onCheckpoint?: (snapshot: number) => Promise<{ metrics?: Record<string, unknown> } | unknown>
   /** At the hand-over: the places still deeper than the profile's maxDeviation that nothing excuses (the hand-over's deliberate ones included). */
   onFinish?: (deliberate: { at: number[]; why: string }[]) => Promise<unknown[]>
+  /** At the hand-over: what is wrong with the model exported as STEP and read back (not one valid closed solid); none when it is sound. */
+  onFinishStep?: () => Promise<string[]>
   /** The tab crashed or hung: start a fresh one with the last saved model; returns what it was reloaded from. */
   onPageLost?: () => Promise<string>
   /** Least time between two snapshots after changes, ms (SNAPSHOT_EVERY_MS by default; 0: after every change). */
@@ -311,6 +315,13 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
           .filter((d: any) => Array.isArray(d?.at) && d.at.length === 3 && d.at.every(Number.isFinite) && typeof d.why === 'string' && d.why.trim())
           .slice(0, 20)
           .map((d: any) => ({ at: d.at.map(Number), why: d.why.trim().slice(0, 300) }))
+        // Once a session: a STEP that would not be one closed solid is sent back with what the reader said, which names the features.
+        if (!stepChecked && o.onFinishStep) {
+          stepChecked = true
+          const problems = await o.onFinishStep().catch(() => [])
+          if (problems.length)
+            return text(`finish_job: exported as STEP and read back, the model is not one valid closed solid: ${JSON.stringify(problems)}. Each names the features that made the faces: make that edge, round or join another way (reverse_body_check reads the body), then call finish_job again.`, true)
+        }
         // Once: a hand-over with a feature still missing is sent back, cheaper here than in a correction pass that
         // reloads everything. The second hand-over goes through, the criteria then judge it.
         if (!placesChecked && o.onFinish) {
@@ -340,6 +351,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   let stopAnswered = false
   let finishChecked = false
   let placesChecked = false
+  let stepChecked = false
   let first = true
   let budgetSaid = false
   let refusedOverBudget = 0
@@ -372,6 +384,8 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         }
         return text(`Budget reached (${hit.what}: ${hit.used} of ${hit.limit}). Stop modelling: call finish_job now with the model as it stands, every feature's support and the roundings.`, true)
       }
+      if (o.mustHandOver?.() && !WHILE_OVER_BUDGET.has(tool))
+        return text('The model has not gained on its best for too many checkpoints: more tuning does not pay back. Call finish_job now with the model as it stands, every feature\'s support and the roundings.', true)
       await catchUp()
       const id = ++toolId
       const started = Date.now()
@@ -472,6 +486,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     newSession: () => {
       first = true
       finishChecked = false
+      stepChecked = false
       // placesChecked stays: an agent shown the places once and handing over anyway has judged them; each new
       // session sent them back again (4 hand-overs refused on one real job).
       // A fresh conversation has none of the earlier answers; the model may have changed between sessions too.

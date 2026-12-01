@@ -313,6 +313,23 @@ test('a hand-over with a place still off is sent back once, with the hand-over\'
   }
 })
 
+test('a hand-over whose STEP does not read back as one solid is sent back once a session, with what the reader said', async () => {
+  let asked = 0
+  const p = await setup({ onFinishStep: async () => (asked++, ['Solid 1 has 1 edge with one face (made by Pocket cut)']) })
+  try {
+    const args = { summary: 's', features: [{ name: 'Base', support: 'measured' }], roundings: [] }
+    const r = await p.call('finish_job', args)
+    assert.ok(r.isError)
+    assert.match(r.text, /not one valid closed solid.*made by Pocket cut/)
+    assert.equal((await p.call('finish_job', args)).isError, false, 'the second hand-over goes through, the criteria judge it')
+    p.proxy.newSession()
+    assert.ok((await p.call('finish_job', args)).isError, 'a new session may have broken it again')
+    assert.equal(asked, 2)
+  } finally {
+    await p.close()
+  }
+})
+
 test('a lost tab is restarted from the last save and the agent told what is gone, a few times at most', async () => {
   let restarted = 0
   const p = await setup({ rawError: 'unavailable: The ScanRuler page closed the connection before it answered.', onPageLost: async () => `checkpoint ${++restarted}` })
@@ -544,6 +561,22 @@ test('the snapshot of a change comes after the agent has its answer, and before 
     await p.call('report_progress', { message: 'next' })
     const order = p.journal.events().map((e) => e.type).filter((t) => t === 'tool.result' || t === 'snapshot.created')
     assert.deepEqual(order, ['tool.result', 'snapshot.created', 'tool.result'])
+  } finally {
+    await p.close()
+  }
+})
+
+test('once the model has stopped gaining for too long, only the hand-over tools are answered', async () => {
+  let flat = false
+  const p = await setup({ features: ['Base'], mustHandOver: () => flat })
+  try {
+    assert.equal((await p.call('reverse_feature_list')).isError, false)
+    flat = true
+    const refused = await p.call('reverse_feature_add', { feature: {} })
+    assert.equal(refused.isError, true)
+    assert.match(refused.text, /finish_job now/)
+    assert.equal(p.raw.some(([tool]) => tool === 'reverse_feature_add'), false, 'nothing reached the app')
+    assert.equal((await p.call('report_progress', { message: 'handing over' })).isError, false)
   } finally {
     await p.close()
   }
