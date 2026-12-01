@@ -59,7 +59,10 @@ the graph, the tolerance profile and any notes become an ordered feature plan)
 → **build** (the agent, given the plan and the graph, one feature group at a
 time; every checkpoint is validated) → **validate** (exit criteria) →
 **correct** (while criteria fail, an agent pass on what is structurally wrong,
-up to `maxCorrectionIterations`) → **export** (STEP, `.scanruler`, `report.md`
+up to `maxCorrectionIterations`; a pass that gains under a point within and a
+tenth of a deviation is followed, once in a run from the scan, by a build from
+the scan again told what the first model missed, the better of the two kept, and
+then ends the corrections) → **export** (STEP, `.scanruler`, `report.md`
 and `report.json`; the STEP read back must be valid and hold exactly one solid).
 
 A job is `done` only when its exit criteria are met; otherwise, or when a budget

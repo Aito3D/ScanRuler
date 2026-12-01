@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { evaluate, quantileAbs } from '../src/core/criteria.ts'
+import { betterModel, evaluate, passGained, quantileAbs } from '../src/core/criteria.ts'
 import { parsePlan, planFromGraph } from '../src/core/plan.ts'
 import { checkConfig, loadConfig, profileOf } from '../src/config.ts'
 /** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
@@ -21,6 +21,25 @@ test('exit criteria: each one checked, a missing reading fails', () => {
   assert.deepEqual(r.failed.map((f) => f.criterion), ['within', 'deviation'])
   assert.deepEqual(evaluate({ bodies: 1, withinPct: 95, volumeErrorPct: 1 }, c).failed, [{ criterion: 'deviation', value: null, limit: 0.3 }])
   assert.equal(evaluate({ bodies: 0 }, c).failed[0].criterion, 'bodies')
+})
+
+test('a pass is worth another only if it moved a measure: a point within, or a tenth off a deviation', () => {
+  // From real jobs: 1_3118 73.8 → 73.8, 3121 83.8 → 84.2 (stop); car_vent 79.4 → 85.5 (go on).
+  assert.equal(passGained({ withinPct: 73.8, p99: 1.1 }, { withinPct: 73.8, p99: 1.1 }), false)
+  assert.equal(passGained({ withinPct: 83.8, p99: 0.6 }, { withinPct: 84.2, p99: 0.55 }), false)
+  assert.equal(passGained({ withinPct: 79.4, p99: 0.5 }, { withinPct: 85.5, p99: 0.5 }), true)
+  assert.equal(passGained({ withinPct: 50, p99: 4.7 }, { withinPct: 50, p99: 3.7 }), true, 'the deviation a tenth lower')
+  assert.equal(passGained({ withinPct: 90, worstPlace: 3 }, { withinPct: 90, worstPlace: 1.2 }), true, 'the worst place shallower')
+  assert.equal(passGained({ withinPct: 90, volumeErrorPct: 6 }, { withinPct: 90, volumeErrorPct: 3 }), true)
+  assert.equal(passGained({ withinPct: 90 }, { withinPct: 90 }), false, 'an unread measure gains nothing')
+  assert.equal(passGained({ bodies: 0 }, { withinPct: 40 }), true, 'a body where there was none')
+})
+
+test('of two models, the one that meets the criteria, else the larger share within', () => {
+  assert.equal(betterModel({ met: false, metrics: { withinPct: 80 } }, { met: false, metrics: { withinPct: 75 } }), true)
+  assert.equal(betterModel({ met: false, metrics: { withinPct: 75 } }, { met: false, metrics: { withinPct: 75 } }), false, 'a tie keeps the first')
+  assert.equal(betterModel({ met: true, metrics: { withinPct: 70 } }, { met: false, metrics: { withinPct: 90 } }), true)
+  assert.equal(betterModel({ met: false, metrics: { bodies: 0 } }, { met: false, metrics: { withinPct: 10 } }), false, 'no body never wins')
 })
 
 test('a deep place fails the exit even when the shares pass: a hole not cut', () => {

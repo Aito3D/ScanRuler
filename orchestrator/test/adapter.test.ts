@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -183,6 +183,30 @@ test('the structural pass and a renewed conversation carry the part: scan box, c
   const c = continuedTask('TASK', { features: [{ name: 'Base' }], progress: ['base done'], questions: [], metrics: { withinPct: 90 } })
   assert.match(c, /^TASK\n\nThis is a fresh conversation/)
   assert.match(c, /"name":"Base"[\s\S]*- base done/)
+})
+
+test('a picture the agent asks for is held within PICTURE_MAX_SIDE, its shape kept', () => {
+  const none = new Map<string, UpstreamTool>()
+  assert.equal(PICTURE_MAX_SIDE, 800)
+  assert.deepEqual(compactArgs('section_render', { plane: 'YZ' }, none), { plane: 'YZ', width: 800 }, 'unasked: not upstream\'s 1200')
+  assert.deepEqual(compactArgs('section_render', { plane: 'YZ', width: 1200, height: 1000 }, none), { plane: 'YZ', width: 800, height: 667 })
+  assert.deepEqual(compactArgs('view_render', { height: 1600 }, none), { height: 800 })
+  assert.deepEqual(compactArgs('view_render', { width: 600 }, none), { width: 600 }, 'a small one as asked')
+  assert.deepEqual(compactArgs('scan_query', { width: 3000 }, none), { width: 3000 }, 'only pictures')
+  const batched = compactArgs('scanruler_batch', { calls: [{ tool: 'section_render', arguments: { section: 'S1', width: 1600 } }] }, none) as any
+  assert.deepEqual(batched.calls[0].arguments, { section: 'S1', width: 800 }, 'in a batch too')
+})
+
+test('the build from the scan again says what the first model was and where it stayed off', () => {
+  const review = { bodies: 1, byFeature: [], places: [{ kind: 'excess', mm3: 40, maxDepth: 3, at: [1, 2, 3] }, { kind: 'missing', mm3: 5, maxDepth: 0.5 }], features: [] } as any
+  const t = rebuildTask('BASE', { features: [{ name: 'Base' }], questions: ['Sharp edges? → assumed: sharp'], metrics: { withinPct: 72 } }, [{ criterion: 'within', value: 72, limit: 80 }], review, { tolerance: 0.3, maxDeviation: 1 })
+  assert.match(t, /^BASE\n\nA first model/)
+  assert.match(t, /"name":"Base"/)
+  assert.match(t, /"withinPct":72/)
+  assert.match(t, /"maxDepth":3/)
+  assert.doesNotMatch(t, /"maxDepth":0\.5/, 'places no deeper than the maximum deviation left out')
+  assert.match(t, /- Sharp edges\? → assumed: sharp/)
+  assert.match(t, /keeps whichever of the two models measures better/)
 })
 
 test('a lost connection to the app is told from a failure of the part', () => {

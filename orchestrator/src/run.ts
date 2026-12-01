@@ -16,7 +16,7 @@ import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
 import { validate } from './validate.ts'
-import { evaluate, excusePlaces, type Excuses } from './core/criteria.ts'
+import { betterModel, evaluate, excusePlaces, passGained, type Excuses } from './core/criteria.ts'
 import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
 import { Journal, JOB_ID, applyEvent, jobState, readJournal, type JournalEvent } from './journal.ts'
@@ -37,6 +37,7 @@ import {
   SWITCHED_TASK,
   correctionTask,
   structuralTask,
+  rebuildTask,
   continuedTask,
   type ScanInfo,
   PLANNER_SYSTEM_PROMPT,
@@ -622,24 +623,58 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('stage.finished', { stage: 'validate', ok: v.met })
     let iteration = 0
     let correctionFailed = false
-    // A pass that leaves every measure as it was, when only a place fails, ends the corrections: an agent keeping a
-    // place on purpose keeps it (on the bench, 3 such passes changed nothing and cost half the job). Where the
-    // share within or the deviation fails too, a pass that changed nothing can still be followed by one that helps.
-    let unchanged = false
-    const measured = () => JSON.stringify([v.metrics.withinPct, v.metrics.p99, v.metrics.volumeErrorPct, v.metrics.worstPlace])
-    const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted && !correctionFailed && !unchanged
+    /** The part modelled again from the scan, in a fresh conversation told what the first model got and missed; the
+     *  better of the two stays open (the first reloaded from the project saved here). */
+    const rebuild = async (first: typeof v) => {
+      const kept = join(jobDir, 'rebuild', `first-${started}${PROJECT_EXT}`)
+      mkdirSync(dirname(kept), { recursive: true })
+      await saveProject(up, kept)
+      const firstFinished = live.finished
+      const lessons = await soFar()
+      journal.append('progress.reported', { stage: 'correct', message: 'the corrections stopped gaining: the part is modelled again from the scan, the better of the two models kept' })
+      log('corrections stalled: modelling the part again from the scan')
+      await openScanForModelling(up, scan)
+      const fix = await session(rebuildTask(partTask(), lessons, first.failed, first.review, criteria()))
+      const second = await check('final', iteration, `final-${iteration}`)
+      if (betterModel(second, first)) {
+        handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
+        return second
+      }
+      await loadProjectForModelling(up, kept)
+      // The report reads the last hand-over: the kept model's again.
+      if (firstFinished && live.finished !== firstFinished) journal.append('agent.finished', firstFinished)
+      journal.append('progress.reported', { stage: 'correct', message: `the first model measures better (${first.metrics.withinPct ?? '?'} % within, against ${second.metrics.withinPct ?? '?'} %): kept` })
+      return first
+    }
+    // A pass that gained too little to be worth another (passGained) is followed, once and only in a run from the scan,
+    // by a build from the scan again: on real jobs a fresh run gained up to 9 points of the share within where a third
+    // correction pass gained none. After that, in a correction or recovery run (the person's notes are on this model),
+    // or when only a place fails (an agent keeping a place on purpose keeps it), such a pass ends the corrections.
+    let stalled = false
+    let rebuilt = mode !== 'fresh'
+    let stopped = false
+    const mayGoOn = () => !v.met && v.review.bodies > 0 && !live.stopRequested && !creditExhausted && !correctionFailed && !stopped
     while (mayGoOn() && iteration < budgets.maxCorrectionIterations && !overBudget()) {
       iteration++
       journal.append('stage.started', { stage: 'correct' })
       try {
-        log(`criteria not met: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
-        const fix = await session(structuralTask(partTask(), v.failed, v.review, criteria()))
-        handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
-        const before = measured()
-        v = await check('final', iteration, `final-${iteration}`)
-        if (measured() === before && v.failed.every((f) => f.criterion === 'place')) {
-          unchanged = true
-          journal.append('progress.reported', { stage: 'correct', message: 'the correction pass changed nothing measured: corrections stop here' })
+        const before = v
+        if (stalled) {
+          rebuilt = true
+          stalled = false
+          v = await rebuild(v)
+        } else {
+          log(`criteria not met: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
+          const fix = await session(structuralTask(partTask(), v.failed, v.review, criteria()))
+          handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
+          v = await check('final', iteration, `final-${iteration}`)
+        }
+        // Judged only where another pass could follow: past the budget, the budget is what ends them.
+        if (!v.met && iteration < budgets.maxCorrectionIterations && !passGained(before.metrics, v.metrics)) {
+          if (rebuilt || v.failed.every((f) => f.criterion === 'place')) {
+            stopped = true
+            journal.append('progress.reported', { stage: 'correct', message: 'the last pass gained too little to be worth another: corrections stop here' })
+          } else stalled = true
         }
       } catch (e) {
         // The model built so far is still worth exporting for review: the corrections stop, the job goes on.

@@ -28,6 +28,17 @@ export function evaluate(m: Metrics, c: Criteria): { met: boolean; failed: Faile
   return { met: failed.length === 0, failed }
 }
 
+/** Whether an agent pass moved the model enough to be worth another: on 29 real jobs the passes after the first
+ *  gained under a point of the share within 9 times in 10, each ~4 min and ~3 M tokens of context. */
+export function passGained(before: Metrics, after: Metrics): boolean {
+  const tenthLess = (b?: number, a?: number) => b !== undefined && a !== undefined && a <= b * 0.9
+  return (after.withinPct ?? 0) - (before.withinPct ?? 0) >= 1 || tenthLess(before.p99, after.p99) || tenthLess(before.worstPlace, after.worstPlace) || tenthLess(before.volumeErrorPct, after.volumeErrorPct)
+}
+
+/** Of two models of the same part, whether `a` is the better: the one that meets the criteria, else the larger share within. */
+export const betterModel = (a: { met: boolean; metrics: Metrics }, b: { met: boolean; metrics: Metrics }) =>
+  a.met !== b.met ? a.met : (a.metrics.withinPct ?? -1) > (b.metrics.withinPct ?? -1)
+
 type V3 = number[]
 export interface ReviewPlace { kind: string; mm3?: number; maxDepth?: number; maker: string | null; at?: V3; box?: { min: V3; max: V3 } }
 /** Why the model may differ from the scan on purpose, in the part frame. */

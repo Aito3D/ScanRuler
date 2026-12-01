@@ -247,13 +247,29 @@ const BATCH_TOOL = 'scanruler_batch'
 /** The running app's version; null when it does not say. */
 export const upstreamVersion = async (up: Upstream): Promise<string | null> => (await up.call('session_state').catch(() => null))?.app?.version ?? null
 
+/** The longest side of a picture the agent gets, px. A picture costs ~w·h/750 tokens, reread at every later turn:
+ *  458 section pictures, mostly 1200 px sheets, were a quarter of the tool answers' context on 9 real jobs. */
+export const PICTURE_MAX_SIDE = 800
+const PICTURE_TOOLS = new Set(['section_render', 'view_render'])
+/** A picture's size asked within PICTURE_MAX_SIDE, its shape kept; unasked, that width (upstream's default is 1200). */
+function smallPicture(args: Record<string, unknown>): Record<string, unknown> {
+  const w = typeof args.width === 'number' ? args.width : undefined
+  const h = typeof args.height === 'number' ? args.height : undefined
+  if (w === undefined && h === undefined) return { ...args, width: PICTURE_MAX_SIDE }
+  const k = PICTURE_MAX_SIDE / Math.max(w ?? 0, h ?? 0)
+  if (k >= 1) return args
+  const side = (x: number | undefined) => (x === undefined ? undefined : Math.max(64, Math.round(x * k)))
+  return { ...args, ...(w !== undefined ? { width: side(w) } : {}), ...(h !== undefined ? { height: side(h) } : {}) }
+}
+
 /** The agent's call with the compact answer where it gave no detail: brief, else score (reverse_body_compare). Not
  *  for one named feature, whose whole answer is what is asked for (cut planes from exact numbers). Batched calls too. */
-export function compactArgs(tool: string, args: Record<string, unknown>, byName: Map<string, UpstreamTool>): Record<string, unknown> {
+export function compactArgs(tool: string, asked: Record<string, unknown>, byName: Map<string, UpstreamTool>): Record<string, unknown> {
   if (tool === BATCH_TOOL) {
-    const calls = readableCalls(args)
-    return calls ? { ...args, calls: calls.map((c) => ({ ...c, arguments: compactArgs(c.tool, c.arguments ?? {}, byName) })) } : args
+    const calls = readableCalls(asked)
+    return calls ? { ...asked, calls: calls.map((c) => ({ ...c, arguments: compactArgs(c.tool, c.arguments ?? {}, byName) })) } : asked
   }
+  const args = PICTURE_TOOLS.has(tool) ? smallPicture(asked) : asked
   if (args.detail !== undefined || typeof args.feature === 'string' || typeof args.feature === 'number') return args
   const e = (byName.get(tool)?.inputSchema?.properties as Record<string, { enum?: unknown[] }> | undefined)?.detail?.enum
   const d = Array.isArray(e) ? ['brief', 'score'].find((x) => e.includes(x)) : undefined
@@ -617,6 +633,19 @@ Failed: ${JSON.stringify(failed)}
 Where it is off, most material first (reverse_body_review at T = ${criteria.tolerance}; places no deeper than ${criteria.maxDeviation} mm left out): ${JSON.stringify(majorPlaces(review, criteria.maxDeviation))}
 Worst features: ${JSON.stringify(review.byFeature.slice(0, 5))}
 Look first for a feature the model lacks (an excess place is often a hole or cut not made, a missing place a boss or rib not added); do not polish blends or chase scan defects. Never undo what a note or the brief asked for: an excess place that restores a broken or unscanned part on the person's word stays, and goes under deliberate in finish_job. Fix it by editing or adding features (do not rebuild what fits), check with reverse_body_review, checkpoint, and finish_job again with the whole model's features and roundings.`
+}
+
+/** A second build from the scan once agent passes on the first model stopped gaining: told what that model was and
+ *  where it stayed off, so it keeps what fitted and builds differently where it did not. */
+export function rebuildTask(base: string, first: { features: unknown; questions: string[]; metrics: unknown }, failed: { criterion: string; value: number | null; limit: number }[], review: ModelReview, criteria: { tolerance: number; maxDeviation: number }): string {
+  return `${base}
+
+A first model of this part was built and corrected, then stopped improving short of the exit criteria. The app now holds the scan alone, as it was first opened (any alignment the first build made is gone): model the part again from the start. Eitri keeps whichever of the two models measures better, so this one has to beat it.
+The first model's features: ${JSON.stringify(first.features)}
+How it measured: ${JSON.stringify(first.metrics)}; failed: ${JSON.stringify(failed)}
+Where it stayed off, most material first (reverse_body_review at T = ${criteria.tolerance}; places no deeper than ${criteria.maxDeviation} mm left out): ${JSON.stringify(majorPlaces(review, criteria.maxDeviation))}
+Assumptions it logged (revisit them where it stayed off): ${first.questions.map((q) => `\n- ${q}`).join('') || 'none'}
+Reuse what fitted (datums, sizes, the kinds of feature away from those places), and read the part afresh where it stayed off: a place that survived the corrections is most often a feature of the wrong kind or construction (a profile drawn on the wrong plane, an extrude where a revolve or a draft was meant, a boss or pocket left out), not a size to nudge. Checkpoint after each group and finish_job with the whole model's features and roundings.`
 }
 
 /** The task for a correction pass: the finished model is open again, with its
