@@ -7,6 +7,11 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **A fitted round that is not one size says how to fit each edge**
+  (2026-12-01). A fillet with `radius: "fit"` refused because its edges
+  read different radii now names `edges: [{ edge, radius: "fit" }]`,
+  which fits each edge by itself.
+
 - **Segmentation and nominals read the scan's own uncertainty**
   (2026-11-30). `scan.segment`'s default `maxRms` is three times the
   scan's noise, 0.05 mm at least, so a noisy scan's faces are no longer

@@ -106,7 +106,7 @@ function combined(what: string, unit: string, readings: { value: number | null; 
   const pooled = 1 / Math.sqrt(ok.reduce((a, r) => a + 1 / Math.max(r.sigma, 1e-9) ** 2, 0))
   const sigma = ok.length > 1 ? 1.2533 * pooled : pooled
   for (const r of ok) {
-    if (Math.abs(r.value - value) > 2 * Math.hypot(r.sigma, sigma)) throw new CommandError('failed', `The ${what} cannot be one number: the readings spread past two sigmas — ${listed}. Split them into features of their own, or give a number.`)
+    if (Math.abs(r.value - value) > 2 * Math.hypot(r.sigma, sigma)) throw new CommandError('failed', `The ${what} cannot be one number: the readings spread past two sigmas — ${listed}. Split them into features of their own, or give a number.${kind === 'radius' ? ' A round whose radius changes from edge to edge: edges: [{ edge, radius: "fit" }, …], each edge fitted by itself.' : ''}`)
   }
   const nominal = rounding(value, kind, sigma)
   return { value: round4(value), sigma: round4(sigma), nominal: nominal.nominal, off: nominal.off, sigmas: nominal.sigmas, points: 0, readings: readings.map((r) => ({ value: r.value === null ? null : round4(r.value), sigma: r.sigma === null ? null : round4(r.sigma), ...(r.why ? { why: r.why } : {}) })) }
