@@ -14,7 +14,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Journal, JobState, NoteState } from './journal.ts'
 import type { Stage, Support } from '../../shared/src/journal.ts'
-import { agentCallLimitMs, agentTools, BODY_REVIEW_TOOL, captureSnapshot, compactArgs, PROXY_INSTRUCTIONS, REPEATABLE_READS, STATIC_READS, FEATURE_LIST_TOOL, PAGE_LOST, refusedInCall, changesModel, locateScanPoint, modelFeatureNames, type RawResult, type Snapshot, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
+import { agentCallLimitMs, agentTools, BODY_REVIEW_TOOL, captureSnapshot, compactArgs, PROXY_INSTRUCTIONS, REPEATABLE_READS, STATIC_READS, FEATURE_LIST_TOOL, PAGE_LOST, refusedInCall, changesModel, deviationMapUse, makeDeviationMap, locateScanPoint, modelFeatureNames, type RawResult, type Snapshot, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
 
 export const PROXY_SERVER_NAME = 'eitri'
 /** Claude Code names an MCP server's tools mcp__<server>__<tool>; this allows them all. */
@@ -152,6 +152,9 @@ const PAGE_RESTARTS = 3
 
 /** Own tools an agent over budget may still call, to hand over cleanly. */
 const WHILE_OVER_BUDGET = new Set(['finish_job', 'resolve_note', 'read_notes', 'log_open_question', 'report_progress'])
+/** Calls let through past a budget or a stall after a hand-over was sent back for its STEP: a refusal the agent
+ *  could neither look into nor mend told it nothing (a real job ended on 5 degenerate edges it could not find). */
+export const STEP_MEND_CALLS = 12
 /** Refused calls after a budget ran out before the agent is ended. */
 const OVER_BUDGET_GRACE = 5
 
@@ -319,8 +322,9 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         if (!stepChecked && o.onFinishStep) {
           stepChecked = true
           const problems = await o.onFinishStep().catch(() => [])
+          if (problems.length) mendCalls = STEP_MEND_CALLS
           if (problems.length)
-            return text(`finish_job: exported as STEP and read back, the model is not one valid closed solid: ${JSON.stringify(problems)}. Each names the features that made the faces: make that edge, round or join another way (reverse_body_check reads the body), then call finish_job again.`, true)
+            return text(`finish_job: exported as STEP and read back, the model is not one valid closed solid: ${JSON.stringify(problems)}. Each names the features that made the faces: make that edge, round or join another way (reverse_body_check reads the body), then call finish_job again. Past a budget, ${STEP_MEND_CALLS} more calls are let through for this alone.`, true)
         }
         // Once: a hand-over with a feature still missing is sent back, cheaper here than in a correction pass that
         // reloads everything. The second hand-over goes through, the criteria then judge it.
@@ -352,6 +356,9 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   let finishChecked = false
   let placesChecked = false
   let stepChecked = false
+  let mendCalls = 0
+  /** The deviation map is of the model as it stands. */
+  let mapFresh = false
   let first = true
   let budgetSaid = false
   let refusedOverBudget = 0
@@ -373,7 +380,8 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         return text(`${why} Do not call any more tools; end your turn now with a one-line summary.${said}`, true)
       }
       const hit = o.overBudget?.()
-      if (hit && !OWN_TOOLS.some((t) => t.name === tool && WHILE_OVER_BUDGET.has(t.name))) {
+      const mending = Boolean(hit || o.mustHandOver?.()) && !WHILE_OVER_BUDGET.has(tool) && mendCalls-- > 0
+      if (hit && !mending && !WHILE_OVER_BUDGET.has(tool)) {
         if (!budgetSaid) {
           budgetSaid = true
           o.onBudget?.(hit)
@@ -384,7 +392,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         }
         return text(`Budget reached (${hit.what}: ${hit.used} of ${hit.limit}). Stop modelling: call finish_job now with the model as it stands, every feature's support and the roundings.`, true)
       }
-      if (o.mustHandOver?.() && !WHILE_OVER_BUDGET.has(tool))
+      if (o.mustHandOver?.() && !mending && !WHILE_OVER_BUDGET.has(tool))
         return text('The model has not gained on its best for too many checkpoints: more tuning does not pay back. Call finish_job now with the model as it stands, every feature\'s support and the roundings.', true)
       await catchUp()
       const id = ++toolId
@@ -395,6 +403,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
       const refused = isOwn ? [] : refusedInCall(tool, args, o.jobDir)
       const key = REPEATABLE_READS.has(tool) || STATIC_READS.has(tool) ? `${tool} ${JSON.stringify(args)}` : null
       const seen = key ? remembered.get(key) : undefined
+      const map = isOwn || refused.length ? { reads: false, leavesFresh: false } : deviationMapUse(tool, args, byName)
       try {
         // Agents batch Eitri's own read_notes with app calls (6 to 15 times a job): say how, not why files are refused.
         const ownInBatch = refused.filter((r) => OWN_TOOLS.some((t) => t.name === r))
@@ -406,7 +415,14 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         } else if (seen) {
           seen.told = false
           result = seen.result
-        } else result = isOwn ? await own(tool, args) : await up.raw(tool, args, agentCallLimitMs(tool))
+        } else if (isOwn) result = await own(tool, args)
+        else {
+          // 19 real readings of the deviation map were refused for want of one; a stale one answers wrong numbers silently.
+          const made = !mapFresh && map.reads ? await makeDeviationMap(up, o.tolerance?.()).catch(() => null) : null
+          result = await up.raw(tool, args, agentCallLimitMs(tool))
+          if (made) result = { ...result, content: [...result.content, { type: 'text', text: `Eitri ran ${made} first: the deviation map was missing or older than the model. That is one more undo step.` }] }
+          if (made) mapFresh = true
+        }
       } catch (e) {
         result = text(`Eitri could not run ${tool}: ${e instanceof Error ? e.message : String(e)}`, true)
       }
@@ -422,6 +438,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         try {
           const from = await o.onPageLost()
           unsnapped = null
+          mapFresh = false
           forgetReads(false)
           t = `${t}\nEitri restarted the app and reloaded ${from}. Whatever you changed after that is gone: read ${FEATURE_LIST_TOOL} and redo it.`
         } catch (e) {
@@ -441,6 +458,8 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
       // A failed change may have done part of its work (a batch without rollback): the reads are read again.
       if (!isOwn && !refused.length && !seen && changesModel(tool, args, byName)) forgetReads(false)
       const changed = !isOwn && !refused.length && !result.isError && changesModel(tool, args, byName)
+      // A change that failed may have done part of its work: the map is not trusted after it either.
+      if (!isOwn && !refused.length && !seen && changesModel(tool, args, byName)) mapFresh = changed && map.leavesFresh
       if (changed) unsnapped = tool
       scheduleCatchUp()
       // Notes due now: a correction once the current change is done, information at a checkpoint.

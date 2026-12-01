@@ -488,8 +488,11 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         const v = await check('checkpoint', 0, `checkpoint-${n}`)
         if (!bestCheckpoint || betterModel(v, bestCheckpoint)) bestCheckpoint = { n, met: v.met, metrics: v.metrics }
         const flat = trackStall(stall, v.metrics)
+        const places = majorPlaces(v.review, criteria().maxDeviation)
         return {
           met: v.met, metrics: v.metrics, failed: v.failed,
+          // What finish_job would send back, said while the agent is still building (47 of 160 real hand-overs were refused).
+          ...(places.length ? { places } : {}),
           ...(!v.met && flat >= STALL_CHECKPOINTS
             ? { stalled: `${flat} checkpoints without gain on the best model of this session (a point within, or a tenth off a deviation). Unless a feature is still missing outright, call finish_job now: on past jobs more tuning past this point did not pay back.` }
             : {}),

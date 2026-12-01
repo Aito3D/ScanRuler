@@ -292,6 +292,24 @@ export function changesModel(tool: string, args: Record<string, unknown>, byName
   return byName.get(tool)?.annotations?.readOnlyHint !== true
 }
 
+/** The tool that makes the deviation map of the bodies against the scan, and the one reading of it the agent takes. */
+const DEVIATION_MAP_TOOL = 'reverse_body_compare_in_deviation'
+const readsDeviationMap = (tool: string, args: Record<string, unknown>) => tool === 'scan_heightmap' && args.of === 'deviation'
+/** What a call does with the deviation map: `reads` it before making one itself, and `leavesFresh` when the last
+ *  thing in it to change the session is the compare that makes the map. */
+export function deviationMapUse(tool: string, args: Record<string, unknown>, byName: Map<string, UpstreamTool>): { reads: boolean; leavesFresh: boolean } {
+  const steps = tool === BATCH_TOOL ? (readableCalls(args) ?? []).map((c) => ({ tool: c.tool, args: c.arguments ?? {} })) : [{ tool, args }]
+  const read = steps.findIndex((s) => readsDeviationMap(s.tool, s.args))
+  const made = steps.findIndex((s) => s.tool === DEVIATION_MAP_TOOL)
+  const lastMade = steps.map((s) => s.tool).lastIndexOf(DEVIATION_MAP_TOOL)
+  return { reads: read >= 0 && (made < 0 || made > read), leavesFresh: lastMade >= 0 && steps.slice(lastMade + 1).every((s) => !changesModel(s.tool, {}, byName)) }
+}
+/** The deviation map made as the guide asks (range 3 T); returns the tool's name, for telling the agent. */
+export async function makeDeviationMap(up: Upstream, tolerance?: number): Promise<string> {
+  await up.call(DEVIATION_MAP_TOOL, tolerance ? { tolerance, range: 3 * tolerance } : {})
+  return DEVIATION_MAP_TOOL
+}
+
 const plainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 
 /** A scanruler_batch call's calls when Eitri can read every one, else null. Upstream also takes calls as JSON

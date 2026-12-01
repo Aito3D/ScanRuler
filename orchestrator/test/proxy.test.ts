@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Journal, applyEvent, jobState, type JournalEvent } from '../src/journal.ts'
-import { AGENT_TOOL_PATTERN, MCP_OUTPUT_TOKENS, PROXY_SERVER_NAME, startProxy, type BudgetHit, type ProxyOptions } from '../src/proxy.ts'
+import { AGENT_TOOL_PATTERN, MCP_OUTPUT_TOKENS, PROXY_SERVER_NAME, STEP_MEND_CALLS, startProxy, type BudgetHit, type ProxyOptions } from '../src/proxy.ts'
 import { PROXY_INSTRUCTIONS, type RawResult, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const schema = { type: 'object' as const }
@@ -24,6 +24,7 @@ const TOOLS: UpstreamTool[] = [
   { name: 'mesh_cut', inputSchema: schema },
   { name: 'reverse_note_add', inputSchema: schema },
   { name: 'guide_read', inputSchema: schema, annotations: { readOnlyHint: true } },
+  { name: 'scan_heightmap', inputSchema: schema, annotations: { readOnlyHint: true } },
 ]
 
 /** An upstream that answers every forwarded call `ok`, has one feature named Base and no bodies. */
@@ -115,7 +116,7 @@ test('the agent is offered its upstream tools and Eitri own, never the blocked o
       }
     })()
     const names = tools.map((t) => t.name).sort()
-    assert.deepEqual(names, ['checkpoint', 'finish_job', 'guide_read', 'log_open_question', 'read_notes', 'report_progress', 'resolve_note', 'reverse_feature_add', 'reverse_feature_list', 'scanruler_batch'])
+    assert.deepEqual(names, ['checkpoint', 'finish_job', 'guide_read', 'log_open_question', 'read_notes', 'report_progress', 'resolve_note', 'reverse_feature_add', 'reverse_feature_list', 'scan_heightmap', 'scanruler_batch'])
     assert.equal(p.client.getInstructions(), PROXY_INSTRUCTIONS, "Eitri's own line, not upstream's call to read whole guides")
   } finally {
     await p.close()
@@ -577,6 +578,40 @@ test('once the model has stopped gaining for too long, only the hand-over tools 
     assert.match(refused.text, /finish_job now/)
     assert.equal(p.raw.some(([tool]) => tool === 'reverse_feature_add'), false, 'nothing reached the app')
     assert.equal((await p.call('report_progress', { message: 'handing over' })).isError, false)
+  } finally {
+    await p.close()
+  }
+})
+
+test('a hand-over sent back for its STEP lets a few calls through past the budget, to look into it and mend it', async () => {
+  let over: BudgetHit | null = null
+  const p = await setup({ overBudget: () => over, onFinishStep: async () => ['Solid 1 has a degenerate edge (made by Wall)'] })
+  try {
+    over = { what: 'turns', used: 151, limit: 150 }
+    assert.ok((await p.call('reverse_feature_list')).isError, 'over budget, nothing to mend yet')
+    assert.match((await p.call('finish_job', { summary: 's', features: [{ name: 'Base', support: 'measured' }], roundings: [] })).text, new RegExp(`${STEP_MEND_CALLS} more calls`))
+    for (let i = 0; i < STEP_MEND_CALLS; i++) assert.equal((await p.call('reverse_feature_add')).isError, false, `call ${i + 1} goes through`)
+    assert.ok((await p.call('reverse_feature_add')).isError, 'the allowance is spent')
+  } finally {
+    await p.close()
+  }
+})
+
+test('a reading of the deviation map makes the map first when there is none or the model changed since, and says so', async () => {
+  const p = await setup({ tolerance: () => 0.2 })
+  try {
+    const made = () => p.calls.filter((t) => t === 'reverse_body_compare_in_deviation').length
+    assert.match((await p.call('scan_heightmap', { of: 'deviation' })).text, /Eitri ran reverse_body_compare_in_deviation first/)
+    assert.equal(made(), 1)
+    assert.doesNotMatch((await p.call('scan_heightmap', { of: 'deviation' })).text, /Eitri ran/, 'the map still stands')
+    await p.call('scan_heightmap', { of: 'height' })
+    assert.equal(made(), 1, 'a height map needs none')
+    await p.call('reverse_feature_add')
+    await p.call('scanruler_batch', { calls: [{ tool: 'scan_heightmap', arguments: { of: 'deviation' } }] })
+    assert.equal(made(), 2, 'stale after a change, inside a batch too')
+    await p.call('reverse_feature_add')
+    await p.call('scanruler_batch', { calls: [{ tool: 'reverse_body_compare_in_deviation' }, { tool: 'scan_heightmap', arguments: { of: 'deviation' } }] })
+    assert.equal(made(), 2, 'a batch that makes its own map is left alone')
   } finally {
     await p.close()
   }
