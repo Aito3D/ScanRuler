@@ -366,7 +366,7 @@ export class ReKernel {
       OcctKernel: { init(options?: { wasm?: WasmSource }): Promise<unknown> }
     }
     const kernel = (await mod.OcctKernel.init(wasm === undefined ? undefined : { wasm })) as OcctLike
-    return new ReKernel(kernel, 'OCCT 8.0.2 via occt-wasm 5.18.6')
+    return new ReKernel(kernel, 'OCCT 8.0.2 via occt-wasm 5.22.4')
   }
 
   private wire(loop: readonly LoopPiece[]): Shape {
