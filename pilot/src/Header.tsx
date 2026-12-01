@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The header's job controls: run time and usage, the job's agent and profile, pause/stop and the review.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { AuthMode, JournalEvent } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
+import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { useBilling, useServerInfo, type AgentInfo } from './server.ts'
 import { clock, modelLabel, money, post, sendToJob, tokens, useNow, type Usage, type UsageEvent } from './util.ts'
@@ -134,39 +135,12 @@ export function AgentFields({ agent, model, setModel, auth, setAuth, disabled }:
   )
 }
 
-/** The tolerance profile the job is judged by; it can change until the job ends. */
-export function ProfilePicker({ jobId, state }: { jobId: string; state: JobState }) {
-  const { profiles, defaultProfile } = useServerInfo()
-  const [error, setError] = useState<string | null>(null)
-  const open = state.status === 'queued' || state.status === 'running' || state.status === 'paused'
-  if (!profiles.length) return null
-  return (
-    <label className="job-pick">
-      {t.profile}
-      <select
-        value={state.profile ?? defaultProfile ?? ''}
-        disabled={!open}
-        onChange={async (e) => {
-          const profile = e.target.value
-          setError(await sendToJob(jobId, 'control', { type: 'profile', profile }, 'job.profile_set', (rid) => ({ profile, rid })))
-        }}
-      >
-        {profiles.map((p) => (
-          <option key={p.name} value={p.name}>
-            {t.profileOption(p.label, p.tolerance)}
-          </option>
-        ))}
-      </select>
-      {error && <span className="warn">{t.sendFailed(error)}</span>}
-    </label>
-  )
-}
-
 type Control = 'pause' | 'resume' | 'stop' | 'accept'
 /** The event each control shows at once, before the journal confirms it. */
 const SHOWN = { pause: 'job.paused', resume: 'job.resumed', stop: 'job.stop_requested', accept: 'job.stop_requested' } as const
 
-export function Controls({ jobId, state }: { jobId: string; state: JobState }) {
+/** `children` (the restart) sits with the run buttons, before the good part, which ends the header. */
+export function Controls({ jobId, state, children }: { jobId: string; state: JobState; children?: ReactNode }) {
   const [confirming, setConfirming] = useState<'stop' | 'accept' | null>(null)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -205,26 +179,29 @@ export function Controls({ jobId, state }: { jobId: string; state: JobState }) {
         </>
       ) : (
         <>
-          <button className="good" disabled={sending} onClick={() => setConfirming('accept')} title={t.controls.acceptHint}>
-            {t.controls.accept}
-          </button>
           {!state.stopRequested &&
             (state.status === 'running' ? (
-              <button disabled={sending} onClick={() => act('pause')} title={t.controls.pauseHint}>
-                {t.controls.pause}
+              <button className="icon-btn" disabled={sending} onClick={() => act('pause')} title={t.controls.pauseHint} aria-label={t.controls.pause}>
+                <Icon name="pause" />
               </button>
             ) : (
               !state.resumeWaiting && (
-                <button disabled={sending} onClick={() => act('resume')}>
-                  {t.controls.resume}
+                <button className="icon-btn" disabled={sending} onClick={() => act('resume')} title={t.controls.resume} aria-label={t.controls.resume}>
+                  <Icon name="play" />
                 </button>
               )
             ))}
           {!state.stopRequested && (
-            <button disabled={sending} onClick={() => setConfirming('stop')}>
-              {t.controls.stop}
+            <button className="icon-btn" disabled={sending} onClick={() => setConfirming('stop')} title={t.controls.stop} aria-label={t.controls.stop}>
+              <Icon name="stop" />
             </button>
           )}
+          {children}
+          <span className="vr" />
+          <button className="good big" disabled={sending} onClick={() => setConfirming('accept')} title={t.controls.acceptHint}>
+            <Icon name="check" />
+            {t.controls.accept}
+          </button>
         </>
       )}
       {error && <span className="warn">{t.sendFailed(error)}</span>}
@@ -249,11 +226,13 @@ export function Review({ jobId, openNotes, onHold }: { jobId: string; openNotes:
         <span className="warn">{t.review.held}</span>
       ) : (
         <>
-          <button className="good" onClick={good} title={t.review.goodHint}>
-            {t.review.good}
-          </button>
-          <button className="danger" onClick={bad} title={openNotes ? t.review.badOpenHint : t.review.badHint}>
+          <button className="danger big pair" onClick={bad} title={openNotes ? t.review.badOpenHint : t.review.badHint}>
+            <Icon name="close" />
             {t.review.bad}
+          </button>
+          <button className="good big pair" onClick={good} title={t.review.goodHint}>
+            <Icon name="check" />
+            {t.review.good}
           </button>
         </>
       )}
@@ -286,11 +265,88 @@ export function Rescue({ n, usable, later, serving, onChoose }: { n: number; usa
           <button onClick={() => setConfirming(false)}>{t.controls.cancel}</button>
         </>
       ) : (
-        <button className="good" disabled={Boolean(blocked)} onClick={() => setConfirming(true)} title={blocked ?? t.rescue.hint(n)}>
+        <button className="good big" disabled={Boolean(blocked)} onClick={() => setConfirming(true)} title={blocked ?? t.rescue.hint(n)}>
+          <Icon name="check" />
           {t.controls.accept}
         </button>
       )}
       {error && <span className="warn">{t.sendFailed(error)}</span>}
     </div>
+  )
+}
+
+/** The ⋯ button: what the header needs only now and then (report, STEP while the run goes on, delete). */
+export function MoreMenu({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
+    window.addEventListener('mousedown', away)
+    return () => window.removeEventListener('mousedown', away)
+  }, [open])
+  return (
+    <div
+      className="more-menu"
+      ref={box}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !open) return
+        setOpen(false)
+        trigger.current?.focus()
+      }}
+    >
+      <button ref={trigger} className={`icon-btn ghost${open ? ' active' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open} aria-label={t.more} title={t.more}>
+        <Icon name="more" />
+      </button>
+      {open && (
+        <div className="billing-pop more-pop" role="dialog" aria-label={t.more}>
+          {children}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** The ⋯ menu's last line. Deleting cannot be undone: the button is held for a second, its fill showing how long is left. */
+export const HOLD_MS = 1000
+export function DeleteJob({ jobId, serving }: { jobId: string; serving: boolean }) {
+  const [holding, setHolding] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stop = () => {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+    setHolding(false)
+  }
+  const start = () => {
+    if (timer.current) return
+    setHolding(true)
+    timer.current = setTimeout(async () => {
+      timer.current = null
+      setHolding(false)
+      setError(await post(null, 'queue', { action: 'delete', jobId }))
+    }, HOLD_MS)
+  }
+  useEffect(() => stop, [])
+  return (
+    <>
+      <button
+        className={`menu-item hold-delete${holding ? ' holding' : ''}`}
+        style={{ '--hold': `${HOLD_MS}ms` } as CSSProperties}
+        disabled={!serving}
+        title={serving ? t.queue.deleteHint : t.queue.deleteNeedsServe}
+        onPointerDown={(e) => e.button === 0 && start()}
+        onPointerUp={stop}
+        onPointerLeave={stop}
+        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && !e.repeat && (e.preventDefault(), start())}
+        onKeyUp={stop}
+        onBlur={stop}
+      >
+        <Icon name="trash" />
+        {holding ? t.queue.holdingDelete : t.queue.holdDelete}
+      </button>
+      {error && <span className="warn small">{t.sendFailed(error)}</span>}
+    </>
   )
 }

@@ -17,7 +17,7 @@ test('an icon is a decorative 24-unit svg at the asked size, 16 by default', () 
 })
 
 test('every icon name draws a non-empty path', () => {
-  for (const name of ['frame', 'ortho', 'persp', 'ruler', 'probe', 'section', 'grid', 'camera', 'keyboard', 'close', 'bell', 'bellOff', 'flip', 'target', 'pin', 'chevron', 'chevronLeft', 'plus', 'origin', 'upload', 'angle', 'feature', 'profile'] as const) {
+  for (const name of ['frame', 'ortho', 'persp', 'ruler', 'probe', 'section', 'grid', 'camera', 'keyboard', 'close', 'bell', 'bellOff', 'flip', 'target', 'pin', 'chevron', 'chevronLeft', 'plus', 'origin', 'upload', 'angle', 'feature', 'profile', 'restart', 'play', 'pause', 'stop', 'check', 'download', 'list', 'gear', 'more', 'trash'] as const) {
     assert.match(render(h(Icon, { name })), /<path d="M[^"]+"><\/path>/, name)
   }
 })

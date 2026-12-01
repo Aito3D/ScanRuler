@@ -347,7 +347,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
                 <span>{f.name}</span>
                 <small>{size(f.size)}</small>
                 {sending && sending.i === i && <progress value={sending.p} max={1} />}
-                {sent.has(i) && <span className="ok">✓</span>}
+                {sent.has(i) && <span className="ok sent">✓</span>}
                 <CheckNote check={checks.get(i)} />
               </li>
             ))}

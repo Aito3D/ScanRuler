@@ -60,7 +60,7 @@ test('the verdict: the share, its change, the target and the best so far', () =>
 test('the criteria: pending, then each row against its limit', () => {
   assert.match(render(h(CriteriaCard, { state: state() })), /<p class="muted">Not judged yet\.<\/p>/)
   const html = render(h(CriteriaCard, { state: state({ lastValidation: validation() }) }))
-  assert.match(html, /<span class="chip chip-needs_review">not met<\/span>/)
+  assert.match(html, /<span class="chip chip-warn">not met<\/span>/)
   assert.match(html, /Full body review · final validation · pass 2/)
   const rows = [...html.matchAll(/<tr class="(\w+)">([\s\S]*?)<\/tr>/g)].map((m) => `${m[1]}: ${[...m[2].matchAll(/<td>(.*?)<\/td>/g)].map((c) => c[1]).join(' | ')}`)
   assert.deepEqual(rows, [

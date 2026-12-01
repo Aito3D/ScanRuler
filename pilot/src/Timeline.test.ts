@@ -14,8 +14,8 @@ const snap = (seq: number, n: number, withinPct: number | undefined, afterTool =
   ({ seq, ts: new Date(Date.UTC(2026, 0, 1, 10, 0, n)).toISOString(), type: 'snapshot.created', data: { n, afterTool, dir: '', model: null, project: null, features: features.map((name) => ({ name })), metrics: withinPct === undefined ? null : { withinPct, tolerance: 0.1 }, scanPose: null, ...o } }) as Snap
 const ev = (seq: number, type: string, data: unknown) => ({ seq, ts: '2026-01-01T10:00:00Z', type, data }) as JournalEvent
 const timeline = (o: Partial<Parameters<typeof Timeline>[0]> & { snaps: Snap[] }) =>
-  render(h(Timeline, { events: [], live: true, onPick: () => {}, compare: 'none', setCompare: () => {}, compareTo: null, target: null, ...o }))
-const label = (html: string) => text(html.match(/<span class="tl-label">([\s\S]*?)<\/span><label/)![1])
+  render(h(Timeline, { events: [], live: true, onPick: () => {}, target: null, ...o }))
+const label = (html: string) => text(html.match(/<span class="tl-label">([\s\S]*?<\/small>)<\/span>/)![1])
 
 const snaps = [
   snap(2, 1, 60, 'checkpoint 1', ['base']),
@@ -38,8 +38,6 @@ test('following live: the newest snapshot, its gain, what it added and lost, and
   assert.match(html, /<button disabled="" title="Next snapshot \(→\)" aria-label="Next snapshot \(→\)">/)
   assert.match(html, /<span class="chip chip-running live-chip"><span class="pulse" aria-hidden="true"><\/span>Live<\/span>/)
   assert.doesNotMatch(html, /Follow live/)
-  // Compare: the fixed choices, then each checkpoint.
-  assert.match(html, /<option value="none" selected="">—<\/option><option value="prev">the previous snapshot<\/option><option value="first">the first model<\/option><option value="1">checkpoint 1<\/option><option value="3">checkpoint 3<\/option><\/select>/)
   // Checkpoints are dots on the curve.
   assert.equal(html.match(/class="tl-check"/g)?.length, 2)
 })
@@ -68,13 +66,11 @@ test('snapshots without readings draw no curve and show no share', () => {
   assert.match(timeline({ snaps: [snap(1, 1, 50)] }), /<line class="tl-cur" x1="50" x2="50"/)
 })
 
-test('the target line, stage bands, refused calls, the compared and the chosen snapshot', () => {
+test('the target line, stage bands, refused calls, and the chosen snapshot', () => {
   const html = timeline({
     snaps,
     target: 95,
     chosen: 3,
-    compareTo: 1,
-    compare: 1,
     onChoose: async () => null,
     events: [ev(1, 'stage.started', { stage: 'build' }), ev(6, 'tool.result', { tool: 'x', ok: false }), ev(7, 'tool.result', { tool: 'y', ok: false }), ev(8, 'stage.started', { stage: 'validate' })],
   })
@@ -83,11 +79,9 @@ test('the target line, stage bands, refused calls, the compared and the chosen s
   assert.match(html, /<rect x="100" width="0.3" y="31" height="3" fill="#2fb36b" opacity="0.85"><title>Validate<\/title>/)
   // Two refused calls before the same snapshot are one tick.
   assert.equal(html.match(/class="tl-err"/g)?.length, 1)
-  assert.match(html, /<line class="tl-cmp" x1="0"/)
   assert.match(html, /<line class="tl-chosen" x1="100" x2="100" y1="0" y2="31" vector-effect="non-scaling-stroke"><title>Snapshot 3: the final part, chosen by hand<\/title>/)
   assert.match(html, /<span class="chip chip-done tl-final">final part<\/span>/)
   assert.match(html, /<div class="tl-track" title="Right-click a snapshot to set it as the final part">/)
-  assert.match(html, /<option value="1" selected="">checkpoint 1<\/option>/)
   // Without a way to choose, no hint on the track.
   assert.match(timeline({ snaps }), /<div class="tl-track">/)
 })

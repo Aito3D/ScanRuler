@@ -91,7 +91,6 @@ function RangeInput({ range, setRange }: { range: number; setRange: (r: number) 
 
 export function Legend({
   hist,
-  comparing,
   outOnly,
   setOutOnly,
   tol,
@@ -100,7 +99,6 @@ export function Legend({
   setRange,
 }: {
   hist: Histogram | null
-  comparing: boolean
   outOnly: boolean
   setOutOnly: (on: boolean) => void
   tol: number
@@ -117,18 +115,14 @@ export function Legend({
           {hist.bins.map((b, i) => (
             <rect key={i} x={i + 0.1} width={0.8} y={20 - (20 * b) / hb} height={(20 * b) / hb} />
           ))}
-          {!comparing && (
-            <>
-              <line x1={(hist.bins.length * (1 - tol / range)) / 2} x2={(hist.bins.length * (1 - tol / range)) / 2} y1={0} y2={20} className="tol" />
-              <line x1={(hist.bins.length * (1 + tol / range)) / 2} x2={(hist.bins.length * (1 + tol / range)) / 2} y1={0} y2={20} className="tol" />
-            </>
-          )}
+          <line x1={(hist.bins.length * (1 - tol / range)) / 2} x2={(hist.bins.length * (1 - tol / range)) / 2} y1={0} y2={20} className="tol" />
+          <line x1={(hist.bins.length * (1 + tol / range)) / 2} x2={(hist.bins.length * (1 + tol / range)) / 2} y1={0} y2={20} className="tol" />
         </svg>
       )}
-      <div className={`legend-bar${comparing ? ' change' : ''}${outOnly && !comparing ? ' out-only' : ''}`} style={{ ['--tol' as string]: `${(tol / range) * 50}%` }} />
+      <div className={`legend-bar${outOnly ? ' out-only' : ''}`} style={{ ['--tol' as string]: `${(tol / range) * 50}%` }} />
       <div className="legend-ends">
         <span>−{range.toFixed(2)}</span>
-        <small>{comparing ? t.legendChange(range.toFixed(2)) : hist ? t.legendWithin(((100 * hist.within) / Math.max(1, hist.total)).toFixed(1), tol.toFixed(2)) : t.legend(range.toFixed(2))}</small>
+        <small>{hist ? t.legendWithin(((100 * hist.within) / Math.max(1, hist.total)).toFixed(1), tol.toFixed(2)) : t.legend(range.toFixed(2))}</small>
         <span>+{range.toFixed(2)}</span>
       </div>
       <div className="legend-controls">
@@ -142,11 +136,9 @@ export function Legend({
             {t.display.auto}
           </button>
         )}
-        {!comparing && (
-          <label className="out-toggle" title={`${t.display.outOnlyHint} (H)`}>
-            <input type="checkbox" checked={outOnly} onChange={(e) => setOutOnly(e.target.checked)} /> {t.display.outOnly}
-          </label>
-        )}
+        <label className="out-toggle" title={`${t.display.outOnlyHint} (H)`}>
+          <input type="checkbox" checked={outOnly} onChange={(e) => setOutOnly(e.target.checked)} /> {t.display.outOnly}
+        </label>
       </div>
     </div>
   )

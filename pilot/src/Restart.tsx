@@ -7,6 +7,7 @@ import type { JobState } from '../../shared/src/jobState.ts'
 import { briefOf, IntakeFields, useIntake } from './AddScan.tsx'
 import { AgentFields } from './Header.tsx'
 import { t } from './locale.ts'
+import { Icon } from './icons.tsx'
 import { Modal } from './Modal.tsx'
 import { ScanPreview } from './ScanPreview.tsx'
 import { useServerInfo } from './server.ts'
@@ -51,8 +52,8 @@ export function Restart({ jobId, state, serving }: { jobId: string; state: JobSt
   const live = state.status === 'running' || state.status === 'paused'
   return (
     <>
-      <button onClick={show} disabled={!serving || Boolean(state.restartRequested)} title={state.restartRequested ? t.restart.pending : serving ? t.restart.hint : t.restart.needsServe}>
-        {t.restart.button}
+      <button className="icon-btn" onClick={show} disabled={!serving || Boolean(state.restartRequested)} title={state.restartRequested ? t.restart.pending : serving ? t.restart.hint : t.restart.needsServe} aria-label={t.restart.button}>
+        <Icon name="restart" />
       </button>
       {open && (
         <Modal labelledBy="restart-title" onClose={sending ? null : close} wide>

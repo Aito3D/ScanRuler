@@ -9,12 +9,12 @@ import * as THREE from 'three'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh'
-import { change, histogram, type Histogram, type Hotspot } from './deviation.ts'
+import { histogram, type Histogram, type Hotspot } from './deviation.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { applyLighting, applyLook, DEFAULT_LOOK, STYLES, type Look } from './look.ts'
 import { angleAt, readOne, relate, type Geo, type Measured, type Reading, type Vec } from './measure.ts'
-import { changeColor, deviationColor, disposeTree, findHotspots, findThickness, GREY, loadScan, meshStep, niceStep, QUIET, thicknessColor } from './scene.ts'
+import { deviationColor, disposeTree, findHotspots, findThickness, GREY, loadScan, meshStep, niceStep, QUIET, thicknessColor } from './scene.ts'
 import { thicknessStats } from './thickness.ts'
 import { litFace, modelGroup, originGroup, pinsGroup, thickEdge } from './layers.ts'
 import { sectionSegments } from './section.ts'
@@ -175,7 +175,6 @@ const geoName = (g: Geo) => t.tools.geo[g.kind === 'circle' && !g.full ? 'arc' :
 export const Viewer = memo(function Viewer({
   jobId,
   snapshot,
-  compareTo,
   onPick,
   markers,
   focus,
@@ -184,11 +183,10 @@ export const Viewer = memo(function Viewer({
   onNote,
   onContextNote,
   selectedNote = null,
+  captureRef,
 }: {
   jobId: string
   snapshot: ViewSnapshot | null
-  /** A snapshot to compare against: the scan shows where the model came closer or went away since. */
-  compareTo: number | null
   /** While set, a click (not a drag) on the scan picks a point, in scan coordinates. */
   onPick?: ((point: [number, number, number], normal: [number, number, number]) => void) | null
   markers: Marker[]
@@ -202,6 +200,8 @@ export const Viewer = memo(function Viewer({
   selectedNote?: string | null
   /** Written on a saved picture. */
   caption: string
+  /** Set to a function giving the view as the person sees it, as a JPEG data URL (null: nothing shown yet). */
+  captureRef?: { current: (() => string | null) | null }
 }) {
   const host = useRef<HTMLDivElement>(null)
   const cubeHost = useRef<HTMLDivElement>(null)
@@ -691,17 +691,16 @@ export const Viewer = memo(function Viewer({
     }
   }, [clip, snapshot?.scanPose, shown.scan, shown.model, scanReady, modelReady, profileOpen])
 
-  // Colours: the deviation map, or its change since the compared snapshot.
+  // Colours: the deviation map.
   const tol = snapshot?.tolerance ?? 0.1
   const autoRange = Math.max(0.01, tol)
   const range = rangeSet ?? autoRange
-  const comparing = compareTo !== null && compareTo !== snapshot?.n
   useEffect(() => {
     const w = world.current!
     const mesh = scan.current
     if (!mesh) return
     const colors = mesh.geometry.getAttribute('color') as THREE.BufferAttribute
-    const paint = (d: Float32Array | null, ref: Float32Array | null, h: Histogram | null) => {
+    const paint = (d: Float32Array | null, h: Histogram | null) => {
       const c = new THREE.Color()
       if (shown.thickness) {
         const tk = thick?.of === scanReady ? thick.t : null
@@ -710,10 +709,6 @@ export const Viewer = memo(function Viewer({
       } else if (!d) {
         for (let i = 0; i < colors.count; i++) GREY.toArray(colors.array, i * 3)
         setHist(null)
-      } else if (ref) {
-        const ch = change(d, ref)
-        for (let i = 0; i < colors.count; i++) changeColor(ch[i], range, tol / 10, c).toArray(colors.array, i * 3)
-        setHist(histogram(ch, range, tol / 10))
       } else {
         for (let i = 0; i < colors.count; i++) (outOnly && Math.abs(d[i]) <= tol ? c.copy(QUIET) : deviationColor(d[i], range, c)).toArray(colors.array, i * 3)
         setHist(h ?? histogram(d, range, tol))
@@ -734,7 +729,7 @@ export const Viewer = memo(function Viewer({
     if (!snapshot?.hasModel) {
       statsOut.current(null)
       setPaintOf(snapshot?.n ?? null)
-      return paint(null, null, null)
+      return paint(null, null)
     }
     const cache = deviations.current
     const get = (n: number) => {
@@ -746,16 +741,16 @@ export const Viewer = memo(function Viewer({
           const d = new Float32Array(buf)
           if (d.length !== colors.count) throw new Error('deviation does not match the scan')
           cache.set(n, d)
-          for (const k of cache.keys()) if (cache.size > DEVIATIONS_KEPT && k !== snapshot.n && k !== compareTo) cache.delete(k)
+          for (const k of cache.keys()) if (cache.size > DEVIATIONS_KEPT && k !== snapshot.n) cache.delete(k)
           return d
         })
     }
     let stopped = false
-    const load = () => Promise.all([get(snapshot.n), comparing ? get(compareTo!).catch(() => null) : null])
-      .then(([d, ref]) => {
+    const load = () => get(snapshot.n)
+      .then((d) => {
         if (stopped) return
         const h = histogram(d, range, tol)
-        paint(shown.deviation ? d : null, shown.deviation ? ref : null, h)
+        paint(shown.deviation ? d : null, h)
         setPaintOf(snapshot.n)
         hot(d)
           .catch((): Hotspot[] => [])
@@ -764,16 +759,16 @@ export const Viewer = memo(function Viewer({
       .catch(() => {
         if (stopped) return
         statsOut.current(null)
-        paint(null, null, null)
+        paint(null, null)
         setPaintOf(snapshot.n)
       })
     // A map still to download waits for the timeline to rest (see the model); one held repaints at once.
-    const timer = cache.has(snapshot.n) && (!comparing || cache.has(compareTo!)) ? (load(), undefined) : setTimeout(load, LOAD_DELAY_MS)
+    const timer = cache.has(snapshot.n) ? (load(), undefined) : setTimeout(load, LOAD_DELAY_MS)
     return () => {
       stopped = true
       clearTimeout(timer)
     }
-  }, [jobId, snapshot?.n, snapshot?.hasModel, compareTo, comparing, shown.deviation, shown.thickness, thick, thickStats, minWall, outOnly, range, tol, scanReady])
+  }, [jobId, snapshot?.n, snapshot?.hasModel, shown.deviation, shown.thickness, thick, thickStats, minWall, outOnly, range, tol, scanReady])
 
   // The wall thickness, worked out once per scan, the first time it is asked for.
   useEffect(() => {
@@ -941,10 +936,10 @@ export const Viewer = memo(function Viewer({
   // The two-picture modes, the curtain and the note labels are placed by the render loop: redraw on change.
   useEffect(() => world.current?.render(), [mode, split, shown, markers])
 
-  /** The view as a PNG, with its legend and a caption. */
-  const savePicture = () => {
+  /** The view with its legend and a caption, as a canvas. */
+  const picture = (): HTMLCanvasElement | null => {
     const w = world.current
-    if (!w) return
+    if (!w) return null
     w.drawNow()
     const src = w.canvas
     const out = document.createElement('canvas')
@@ -961,19 +956,37 @@ export const Viewer = memo(function Viewer({
     if (shown.deviation && snapshot?.hasModel) {
       const [bw, bh, x, y] = [220 * k, 12 * k, out.width - 240 * k, out.height - 36 * k]
       const grad = g.createLinearGradient(x, 0, x + bw, 0)
-      for (const [s, c] of comparing ? [[0, '#2fb36b'], [0.5, '#b3b8bd'], [1, '#e0473a']] : [[0, '#2f6fdb'], [0.5, '#2fb36b'], [1, '#e0473a']]) grad.addColorStop(s as number, c as string)
+      for (const [s, c] of [[0, '#2f6fdb'], [0.5, '#2fb36b'], [1, '#e0473a']]) grad.addColorStop(s as number, c as string)
       g.fillStyle = 'rgba(10,12,14,0.75)'
       g.fillRect(x - 10 * k, y - 22 * k, bw + 20 * k, 46 * k)
       g.fillStyle = grad
       g.fillRect(x, y, bw, bh)
       g.fillStyle = '#e4e6e8'
-      g.fillText(comparing ? t.legendChange(range.toFixed(2)) : t.legend(range.toFixed(2)), x, y - 8 * k)
+      g.fillText(t.legend(range.toFixed(2)), x, y - 8 * k)
     }
+    return out
+  }
+  const savePicture = () => {
+    const out = picture()
+    if (!out) return
     const a = document.createElement('a')
     a.href = out.toDataURL('image/png')
     a.download = `${jobId}-snapshot-${snapshot?.n ?? 0}.png`
     a.click()
   }
+
+  if (captureRef)
+    captureRef.current = () => {
+      const src = picture()
+      if (!src) return null
+      // Held to 1600 px and JPEG: the agent reads no finer, and the request stays well under the server's limit.
+      const k = Math.min(1, 1600 / Math.max(src.width, src.height))
+      const out = document.createElement('canvas')
+      out.width = Math.round(src.width * k)
+      out.height = Math.round(src.height * k)
+      out.getContext('2d')!.drawImage(src, 0, 0, out.width, out.height)
+      return out.toDataURL('image/jpeg', 0.85)
+    }
 
   const clearMeasures = () => {
     setPoints([])
@@ -1104,7 +1117,7 @@ export const Viewer = memo(function Viewer({
                   data-z={m.point[2]}
                   {...(m.normal ? { 'data-nx': m.normal[0], 'data-ny': m.normal[1], 'data-nz': m.normal[2] } : {})}
                   onClick={() => onNote?.(m.id)}
-                  title={m.text}
+                  title={m.status === 'draft' ? t.removePlace : m.text}
                 >
                   {m.n !== undefined && <b>#{m.n}</b>}
                   {m.priority && <em>{m.priority}</em>}
@@ -1241,7 +1254,7 @@ export const Viewer = memo(function Viewer({
       )}
       {shown.thickness && <ThicknessLegend stats={thickStats} failed={thick?.of === scanReady && !thick.t} minWall={minWall} setMinWall={setMinWall} />}
       {shown.deviation && snapshot?.hasModel && (
-        <Legend hist={hist} comparing={comparing} outOnly={outOnly} setOutOnly={setOutOnly} tol={tol} range={range} rangeSet={rangeSet !== null} setRange={setRangeSet} />
+        <Legend hist={hist} outOnly={outOnly} setOutOnly={setOutOnly} tol={tol} range={range} rangeSet={rangeSet !== null} setRange={setRangeSet} />
       )}
     </div>
   )

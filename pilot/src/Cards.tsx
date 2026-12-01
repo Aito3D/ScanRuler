@@ -134,7 +134,7 @@ export function CriteriaCard({ state }: { state: JobState }) {
     <div className="card">
       <div className="card-head">
         <h2>{t.criteria}</h2>
-        {v && <span className={`chip ${v.met ? 'chip-done' : 'chip-needs_review'}`}>{v.met ? t.met : t.notMet}</span>}
+        {v && <span className={`chip ${v.met ? 'chip-done' : 'chip-warn'}`}>{v.met ? t.met : t.notMet}</span>}
       </div>
       {!v ? (
         <p className="muted">{t.criteriaPending}</p>

@@ -23,6 +23,16 @@ const PATHS = {
   upload: 'M12 16V4M7 9l5-5 5 5M4 16v4h16v-4',
   angle: 'M4 20h16M4 20L15 5M10 20a6 6 0 0 0-2.5-4.8',
   feature: 'M12 12m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M5 12h14M12 9v6',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  check: 'M5 12.5l4.5 4.5L19 7',
+  download: 'M12 4v12M7 11l5 5 5-5M4 20h16',
+  list: 'M8 6h12M8 12h12M8 18h12M4 6h1M4 12h1M4 18h1',
+  gear: 'M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1',
+  more: 'M5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0M19 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0',
+  play: 'M7 4.5v15l12-7.5z',
+  pause: 'M8 5v14M16 5v14',
+  stop: 'M6 6h12v12H6z',
+  restart: 'M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4',
   profile: 'M3 17c3 0 3-8 6-8s3 6 6 6 3-4 6-4M3 21h18',
 } as const
 

@@ -45,6 +45,15 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
       const top = r.getBoundingClientRect().top - top0
       next.set(id, top)
       const before = tops.current.get(id)
+      // A job new since the last render fades in; not on the tab's first render, nor a sent scan taking over its placeholder row.
+      if (before === undefined && tops.current.size && ![...tops.current.keys()].some((k) => k.startsWith('sending:'))) {
+        r.style.transition = 'none'
+        r.style.opacity = '0'
+        requestAnimationFrame(() => {
+          r.style.transition = 'opacity 200ms var(--ease-out)'
+          r.style.opacity = ''
+        })
+      }
       if (still || before === undefined || Math.abs(before - top) < 1) continue
       r.style.transition = 'none'
       r.style.transform = `translateY(${before - top}px)`

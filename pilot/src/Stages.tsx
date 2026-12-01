@@ -47,6 +47,10 @@ export function stageRows(events: JournalEvent[], live: boolean, now: number): S
   })
 }
 
+/** How far the run is along its stages, 0 to 1: the stages done or skipped, and half of the one under way. */
+export const stageProgress = (rows: StageRow[]): number =>
+  rows.reduce((a, r) => a + (r.status === 'done' || r.status === 'skipped' ? 1 : r.status === 'active' ? 0.5 : 0), 0) / rows.length
+
 /** `now` is for tests; left out, the bar keeps its own clock, so the tick redraws it alone. */
 export function StageBar({ events, state, now, clock }: { events: JournalEvent[]; state: JobState; now?: number; clock: (ms: number) => string }) {
   const live = state.status === 'running' || state.status === 'paused'

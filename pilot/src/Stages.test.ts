@@ -8,7 +8,7 @@ import { emptyJobState, type JobState } from '../../shared/src/jobState.ts'
 import { render, text } from './testRender.ts'
 import { clock } from './util.ts'
 
-const { StageBar, stageRows } = await import('./Stages.tsx')
+const { StageBar, stageProgress, stageRows } = await import('./Stages.tsx')
 
 const T0 = Date.UTC(2026, 0, 1, 10)
 let seq = 0
@@ -79,4 +79,10 @@ test('a stage finished not ok is failed; one entered twice adds up', () => {
 test('only the last run counts: a restart forgets the stages before it', () => {
   const html = bar([...run, ev(100, 'job.recovered', { fromSnapshot: 1, project: 'p' }), ev(100, 'stage.started', { stage: 'ingest' })], 'running', 102)
   assert.deepEqual(items(html).slice(0, 2), ['stg stg-active | Running | Ingest0:02', 'stg stg-todo | To come | Analyze'])
+})
+
+test('progress counts the stages done or skipped, and half of the one under way', () => {
+  const row = (status: 'todo' | 'active' | 'done' | 'skipped') => ({ stage: 'ingest' as const, status, ms: 0 })
+  assert.equal(stageProgress([row('done'), row('skipped'), row('active'), row('todo')]), 2.5 / 4)
+  assert.equal(stageProgress([row('todo'), row('todo')]), 0)
 })

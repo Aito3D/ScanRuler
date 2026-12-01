@@ -13,22 +13,12 @@ export const NO_READING = new THREE.Color(0.32, 0.33, 0.36)
 export const LOW = new THREE.Color('#2f6fdb')
 export const ZERO = new THREE.Color('#2fb36b')
 export const HIGH = new THREE.Color('#e0473a')
-export const BETTER = new THREE.Color('#2fb36b')
-export const WORSE = new THREE.Color('#e0473a')
 
 /** Blue (into the model) through green to red (out of it), over ±range mm. */
 export function deviationColor(d: number, range: number, out: THREE.Color): THREE.Color {
   if (!Number.isFinite(d)) return out.copy(NO_READING)
   const s = Math.max(-1, Math.min(1, d / range))
   return s < 0 ? out.copy(ZERO).lerp(LOW, -s) : out.copy(ZERO).lerp(HIGH, s)
-}
-
-/** Green where the model came closer to the scan, red where it went away, grey where nothing moved. */
-export function changeColor(c: number, range: number, quiet: number, out: THREE.Color): THREE.Color {
-  if (!Number.isFinite(c)) return out.copy(NO_READING)
-  if (Math.abs(c) < quiet) return out.copy(QUIET)
-  const s = Math.min(1, Math.abs(c) / range)
-  return out.copy(QUIET).lerp(c < 0 ? BETTER : WORSE, 0.35 + 0.65 * s)
 }
 
 /** The STEP reader, one worker for the page, started on first use. */

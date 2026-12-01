@@ -9,7 +9,6 @@ import { t } from './locale.ts'
 import { featureChange, snapAtOrAfter, time } from './util.ts'
 
 type Snap = JournalEvent<'snapshot.created'>
-export type CompareSpec = 'none' | 'prev' | 'first' | number
 
 const STAGE_TINT: Record<Stage, string> = {
   ingest: '#6b7380',
@@ -27,9 +26,6 @@ export function Timeline({
   current,
   live,
   onPick,
-  compare,
-  setCompare,
-  compareTo,
   target,
   chosen = null,
   onChoose,
@@ -40,9 +36,6 @@ export function Timeline({
   current?: Snap
   live: boolean
   onPick: (n: number | null) => void
-  compare: CompareSpec
-  setCompare: (c: CompareSpec) => void
-  compareTo: number | null
   /** The share within tolerance the exit criteria ask for, %. */
   target: number | null
   /** The snapshot the person took as the final part, if any. */
@@ -114,7 +107,6 @@ export function Timeline({
   const delta = pct !== undefined && prev !== undefined ? pct - prev : null
   const changed = shown > 0 ? featureChange(snaps[shown - 1].data.features, s.data.features) : { added: [], removed: [] }
   const list = (names: string[]) => (names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', '))
-  const cmpIdx = compareTo === null ? -1 : snaps.findIndex((x) => x.data.n === compareTo)
   const chosenIdx = chosen === null ? -1 : snaps.findIndex((x) => x.data.n === chosen)
   const openMenu = (e: ReactMouseEvent) => {
     if (!onChoose) return
@@ -160,7 +152,6 @@ export function Timeline({
           {marks.errors.map((i) => (
             <line key={`e${i}`} className="tl-err" x1={x(i)} x2={x(i)} y1={27} y2={31} vectorEffect="non-scaling-stroke" />
           ))}
-          {cmpIdx >= 0 && <line className="tl-cmp" x1={x(cmpIdx)} x2={x(cmpIdx)} y1={0} y2={31} vectorEffect="non-scaling-stroke" />}
           {chosenIdx >= 0 && (
             <line className="tl-chosen" x1={x(chosenIdx)} x2={x(chosenIdx)} y1={0} y2={31} vectorEffect="non-scaling-stroke">
               <title>{t.chooseResult.mark(chosen!)}</title>
@@ -212,24 +203,6 @@ export function Timeline({
             {changed.removed.length > 0 && <span className="down" title={changed.removed.join(', ')}> · − {list(changed.removed)}</span>}
           </small>
         </span>
-        <label className="tl-compare" title={t.compareHint}>
-          {t.compareWith}
-          <select
-            value={typeof compare === 'number' ? String(compare) : compare}
-            onChange={(e) => setCompare(e.target.value === 'none' || e.target.value === 'prev' || e.target.value === 'first' ? e.target.value : Number(e.target.value))}
-          >
-            <option value="none">—</option>
-            <option value="prev">{t.compareOpt.prev}</option>
-            <option value="first">{t.compareOpt.first}</option>
-            {snaps
-              .filter((x) => x.data.afterTool.startsWith('checkpoint'))
-              .map((x) => (
-                <option key={x.data.n} value={x.data.n}>
-                  {t.compareOpt.checkpoint(x.data.n)}
-                </option>
-              ))}
-          </select>
-        </label>
         {live ? (
           <span className="chip chip-running live-chip">
             <span className="pulse" aria-hidden="true" />

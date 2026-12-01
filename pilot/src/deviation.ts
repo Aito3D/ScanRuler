@@ -64,10 +64,3 @@ export function hotspots(d: Float32Array, positions: ArrayLike<number>, toleranc
   return found
 }
 
-/** Per vertex, how much closer the model came to the scan from `ref` to `d`:
- *  negative is better, positive worse, NaN where either has no reading. */
-export function change(d: Float32Array, ref: Float32Array): Float32Array {
-  const c = new Float32Array(d.length)
-  for (let i = 0; i < d.length; i++) c[i] = Math.abs(d[i]) - Math.abs(ref[i])
-  return c
-}

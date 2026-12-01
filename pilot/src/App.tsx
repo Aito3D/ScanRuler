@@ -8,14 +8,14 @@ import { SettingsView } from './Settings.tsx'
 import { JobPicker } from './JobPicker.tsx'
 import { BriefCard, CriteriaCard, FeaturesCard, HotspotsCard, Questions, UsageCard, VerdictCard } from './Cards.tsx'
 import { Feed } from './Feed.tsx'
-import { AgentPicker, Controls, Elapsed, ProfilePicker, Rescue, Review, RunUsage } from './Header.tsx'
+import { AgentPicker, Controls, DeleteJob, Elapsed, MoreMenu, Rescue, Review, RunUsage } from './Header.tsx'
 import { Restart } from './Restart.tsx'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
-import { EMPTY_DRAFT, isDone, NotesPanel, PLACES_MAX, QuickNote, type Draft } from './Notes.tsx'
+import { EMPTY_DRAFT, isDone, NotesPanel, PLACES_MAX, QuickNote, withoutPlace, type Draft } from './Notes.tsx'
 import { QueueView } from './Queue.tsx'
-import { StageBar } from './Stages.tsx'
-import { Timeline, type CompareSpec } from './Timeline.tsx'
+import { StageBar, stageProgress, stageRows } from './Stages.tsx'
+import { Timeline } from './Timeline.tsx'
 import { useQueueInfo, useServerInfo } from './server.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
 import { clock, fmt, sendToJob, store, typing, usageOf } from './util.ts'
@@ -106,7 +106,6 @@ export function App() {
 
   // The timeline follows the head until the person scrubs back.
   const [chosen, setChosen] = useJobState<number | null>(jobId, null)
-  const [compare, setCompare] = useJobState<CompareSpec>(jobId, 'none')
   const [stats, setStats] = useJobState<ViewStats | null>(jobId, null)
   const [focus, setFocus] = useState<{ point: [number, number, number]; seq: number } | null>(null)
   const [selectedNote, setSelectedNote] = useState<string | null>(null)
@@ -141,9 +140,19 @@ export function App() {
     const s = snaps.find((x) => x.data.n === n)!
     return sendToJob(jobId!, 'control', { type: 'choose', n }, 'job.result_chosen', (rid) => ({ rid, n, step: s.data.step!, project: s.data.project! }))
   }
-  const compareTo = compare === 'none' || !snap ? null : compare === 'prev' ? (snaps[snapIdx - 1]?.data.n ?? null) : compare === 'first' ? (snaps.find((s) => s.data.model)?.data.n ?? null) : compare
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
-  const [picking, setPicking] = useState(false)
+  // The right panel's width, dragged from its left edge and kept for next time.
+  const [sideW, setSideW] = useState(() => Number(store.get('eitri.sideW')) || 390)
+  const dragSide = (e: React.PointerEvent) => {
+    e.preventDefault()
+    const move = (m: PointerEvent) => setSideW(Math.round(Math.min(Math.max(window.innerWidth - m.clientX, 300), window.innerWidth * 0.7)))
+    const up = () => {
+      removeEventListener('pointermove', move)
+      setSideW((w) => (store.set('eitri.sideW', String(w)), w))
+    }
+    addEventListener('pointermove', move)
+    addEventListener('pointerup', up, { once: true })
+  }
   // Done notes hidden by default: the open ones read as the agent's queue.
   const [hideDone, setHideDoneState] = useState(() => store.get('eitri.hideDone') !== '0')
   const setHideDone = (on: boolean) => {
@@ -152,12 +161,13 @@ export function App() {
   }
   /** Where a right click opened a note on the page, while it is open. */
   const [quick, setQuick] = useState<{ x: number; y: number; failed?: string } | null>(null)
+  const quickOpen = useRef(false)
+  quickOpen.current = quick !== null
   // The job on show now, for answers that arrive after the person moved on.
   const shownJob = useRef(jobId)
   shownJob.current = jobId
   useEffect(() => {
     setDraft(EMPTY_DRAFT)
-    setPicking(false)
     setQuick(null)
   }, [jobId])
   const pins = useMemo<Marker[]>(() => {
@@ -171,18 +181,20 @@ export function App() {
             radius: p.radius,
             status: n.status,
             n: i + 1,
-            ...(k ? { text: '' } : { priority: t.priorityShort[n.priority], text: n.text }),
+            ...(k ? { text: '' } : { ...(n.priority !== 'correction' ? { priority: t.priorityShort[n.priority] } : {}), text: n.text }),
           }))
         : [],
     )
     if (draft.anchorKind !== 'region') return pins
-    // The right-click box already sits at the place: a label there too would only cover the notes nearby.
+    // While the right-click box is open each place is numbered, the box itself holding the text; a click on the label removes the place.
     const labelled = quick === null
-    return [...pins, ...draft.places.map((p, k): Marker => ({ id: k ? `draft~${k}` : 'draft', point: p.point, normal: p.normal, radius: draft.radius, status: 'draft', ...(labelled ? { text: k ? '' : draft.text.trim() } : {}) }))]
+    return [...pins, ...draft.places.map((p, k): Marker => ({ id: `draft~${k}`, point: p.point, normal: p.normal, radius: draft.radius, status: 'draft', ...(labelled ? { text: k ? '' : draft.text.trim() } : { text: '', n: k + 1 }) }))]
   }, [state.notes, draft, hideDone, quick])
   // Rebuilt on every journal event (the notes are read again): the memoised viewer gets a new list only when a pin changed.
   const pinsKey = JSON.stringify(pins)
   const markers = useMemo(() => pins, [pinsKey])
+  /** Set by the viewer: the view as the person sees it, for the note's assistant. */
+  const captureView = useRef<(() => string | null) | null>(null)
   const latestFeatures = useMemo(() => {
     const f = snaps.at(-1)?.data.features
     return Array.isArray(f) ? (f as { name?: string }[]).map((x) => x.name).filter((x): x is string => Boolean(x)) : []
@@ -192,7 +204,8 @@ export function App() {
   const { profiles, defaultProfile, pricing } = useServerInfo()
   // Worked out once per event for the header and the usage card.
   const usage = useMemo(() => usageOf(events, pricing), [events, pricing])
-  const profileTol = profiles.find((p) => p.name === (state.profile ?? defaultProfile))?.tolerance
+  const profile = profiles.find((p) => p.name === (state.profile ?? defaultProfile))
+  const profileTol = profile?.tolerance
   const view: ViewSnapshot | null = useMemo(
     () => (snap ? { n: snap.data.n, hasModel: Boolean(snap.data.model), hasStep: Boolean(snap.data.step), scanPose: snap.data.scanPose ?? null, tolerance: profileTol ?? snap.data.metrics?.tolerance ?? 0.1 } : null),
     [snap, profileTol],
@@ -217,26 +230,17 @@ export function App() {
 
   // Stable, so the memoised viewer does not redraw for a render of the page that changed nothing it shows.
   const onNote = useCallback((id: string) => {
-    if (id.startsWith('draft')) return
+    if (id.startsWith('draft~')) return setDraft((d) => withoutPlace(d, Number(id.slice(6))))
     setSelectedNote(id.split('~')[0])
     setPanelState('notes')
     store.set('eitri.panel', 'notes')
   }, [])
   const onContextNote = useCallback((point: [number, number, number], normal: [number, number, number], at: { x: number; y: number }) => {
-    // What was typed is kept; the note now points at the place clicked.
+    // The box open: one more place for the same note. Otherwise a note on this place, what was typed kept.
+    if (quickOpen.current) return setDraft((d) => ({ ...d, anchorKind: 'region', places: [...d.places, { point, normal }].slice(0, PLACES_MAX) }))
     setDraft((d) => ({ ...d, anchorKind: 'region', places: [{ point, normal }] }))
-    setPicking(false)
     setQuick(at)
   }, [])
-  const onPick = useMemo(
-    () =>
-      picking
-        ? (point: [number, number, number], normal: [number, number, number]) =>
-            // Each click adds a place; picking goes on until the person says done.
-            setDraft((d) => ({ ...d, anchorKind: 'region', places: [...d.places, { point, normal }].slice(0, PLACES_MAX) }))
-        : null,
-    [picking],
-  )
 
   const noteHere = (point: [number, number, number]) => {
     setPanel('notes')
@@ -245,39 +249,63 @@ export function App() {
     document.getElementById('note-text')?.focus()
   }
 
+  const queued = jobs?.filter((j) => j.status === 'queued').length ?? 0
+  const progress = useMemo(() => (state.status === 'done' ? 1 : stageProgress(stageRows(events, running, Date.now()))), [events, running, state.status])
+  const restart = jobId && state.status !== 'queued' ? <Restart key={`restart:${jobId}`} jobId={jobId} state={state} serving={queueInfo.serving} /> : null
+  // A finished job's STEP is the thing to take away: the header's main button; otherwise it waits in the ⋯ menu.
+  const stepFirst = state.status === 'done' && Boolean(jobId) && (snapStep || Boolean(state.lastResult))
+  const stepLink = !jobId ? null : snapStep ? (
+    <a className={`button${stepFirst ? ' primary big' : ''}`} href={`/api/jobs/${encodeURIComponent(jobId)}/snapshots/${snap.data.n}/model.step`} download={`${jobId}-snapshot-${snap.data.n}.step`} title={t.stepSnapshotHint(snap.data.n)}>
+      <Icon name="download" />
+      {stepFirst ? t.downloadStep : t.stepButton}
+    </a>
+  ) : state.lastResult ? (
+    <a className={`button${stepFirst ? ' primary big' : ''}`} href={`/api/jobs/${encodeURIComponent(jobId)}/model.step`} download title={t.stepHint}>
+      <Icon name="download" />
+      {stepFirst ? t.downloadStep : t.stepButton}
+    </a>
+  ) : null
+
   return (
     <div className="app">
-      <header className="top">
-        <div className="brand">
-          <span className="logo" aria-hidden="true" />
-          <strong>{t.appName}</strong> <span>{t.subtitle}</span>
-        </div>
-        <nav className="tabs seg">
-          <button className={tab === 'job' ? 'on' : ''} onClick={() => setTab('job')}>
-            {t.tabs.job}
-          </button>
-          <button className={tab === 'queue' ? 'on' : ''} onClick={() => setTab('queue')}>
-            {t.tabs.queue(jobs?.filter((j) => j.status === 'queued').length ?? 0)}
-          </button>
-          <button className={tab === 'settings' ? 'on' : ''} onClick={() => setTab('settings')}>
-            {t.tabs.settings}
-          </button>
+      <header className={`top st-${state.status}`}>
+        <span className="logo" aria-hidden="true" title={`${t.appName} ${t.subtitle}`} />
+        <nav className="nav-icons">
+          {(['job', 'queue', 'settings'] as const).map((k) => {
+            const label = k === 'queue' ? t.tabs.queue(queued) : t.tabs[k]
+            return (
+              <button key={k} className={`icon-btn ghost${tab === k ? ' on' : ''}`} onClick={() => setTab(k)} title={label} aria-label={label} aria-current={tab === k ? 'page' : undefined}>
+                <Icon name={k === 'job' ? 'ortho' : k === 'queue' ? 'list' : 'gear'} />
+                {k === 'queue' && queued > 0 && <span className="nav-badge">{queued}</span>}
+              </button>
+            )
+          })}
         </nav>
-        <JobPicker
-          jobs={made ?? []}
-          value={jobId}
-          onPick={(id) => {
-            setPicked(id)
-            setTab('job')
-          }}
-        />
-        <span key={landed} className={`chip chip-${state.status}${landed ? ' landed' : ''}`}>
-          {state.endReason === 'approved' ? (state.criteriaMet === false ? t.review.approvedNotMet : t.review.approved) : t.status[state.status]}
-        </span>
-        <Elapsed state={state} />
-        <RunUsage usage={usage} />
-        {jobId && <AgentPicker key={`agent:${jobId}`} jobId={jobId} state={state} events={events} />}
-        {!connected && jobId && running && <span className="warn">{t.disconnected}</span>}
+        <span className="vr" />
+        <div className="title">
+          <JobPicker
+            jobs={made ?? []}
+            value={jobId}
+            onPick={(id) => {
+              setPicked(id)
+              setTab('job')
+            }}
+          />
+          {jobId && (
+            <div className="status-line">
+              <span key={landed} className={`st-name${landed ? ' landed' : ''}`}>
+                <span className={`jp-dot dot-${state.status}`} aria-hidden="true" />
+                {state.endReason === 'approved' ? (state.criteriaMet === false ? t.review.approvedNotMet : t.review.approved) : t.status[state.status]}
+              </span>
+              {running && state.stage && <span>{t.stage[state.stage]}</span>}
+              <Elapsed state={state} />
+              <RunUsage usage={usage} />
+              <AgentPicker key={`agent:${jobId}`} jobId={jobId} state={state} events={events} />
+              {profile && <span title={t.profile}>{t.profileOption(profile.label, profile.tolerance)}</span>}
+              {!connected && running && <span className="warn">{t.disconnected}</span>}
+            </div>
+          )}
+        </div>
         <span className="spacer" />
         <AddScan
           serving={queueInfo.serving}
@@ -286,30 +314,23 @@ export function App() {
             setTab('job')
           }}
         />
-        {jobId && <ProfilePicker key={`profile:${jobId}`} jobId={jobId} state={state} />}
-        {jobId && state.lastResult && (
-          <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/report.md`} target="_blank" rel="noreferrer">
-            {t.report}
-          </a>
-        )}
-        {jobId && (snapStep ? (
-          <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/snapshots/${snap.data.n}/model.step`} download={`${jobId}-snapshot-${snap.data.n}.step`} title={t.stepSnapshotHint(snap.data.n)}>
-            {t.stepButton}
-          </a>
-        ) : state.lastResult && (
-          <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/model.step`} download title={t.stepHint}>
-            {t.stepButton}
-          </a>
-        ))}
         {notify.supported && (
-          <button className={`icon-btn${notify.on ? ' active' : ''}`} onClick={notify.toggle} title={notify.on ? t.notifyOn : t.notifyOff} aria-label={notify.on ? t.notifyOn : t.notifyOff} aria-pressed={notify.on}>
+          <button className={`icon-btn ghost${notify.on ? ' active' : ''}`} onClick={notify.toggle} title={notify.on ? t.notifyOn : t.notifyOff} aria-label={notify.on ? t.notifyOn : t.notifyOff} aria-pressed={notify.on}>
             <Icon name={notify.on ? 'bell' : 'bellOff'} />
           </button>
         )}
-        {jobId && connected && <Controls key={`controls:${jobId}`} jobId={jobId} state={state} />}
-        {jobId && connected && state.status !== 'queued' && (
-          <Restart key={`restart:${jobId}`} jobId={jobId} state={state} serving={queueInfo.serving} />
+        {jobId && (
+          <MoreMenu>
+            {state.lastResult && (
+              <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/report.md`} target="_blank" rel="noreferrer">
+                {t.report}
+              </a>
+            )}
+            {!stepFirst && stepLink}
+            {!running && state.status !== 'queued' && <DeleteJob key={`delete:${jobId}`} jobId={jobId} serving={queueInfo.serving} />}
+          </MoreMenu>
         )}
+        {jobId && connected && (running ? <Controls key={`controls:${jobId}`} jobId={jobId} state={state}>{restart}</Controls> : restart)}
         {jobId && connected && state.status === 'failed' && snap && (
           <Rescue
             key={`rescue:${jobId}`}
@@ -321,16 +342,26 @@ export function App() {
           />
         )}
         {jobId && connected && state.status === 'needs_review' && (
-          <Review
-            key={`review:${jobId}`}
-            jobId={jobId}
-            openNotes={openNotes}
-            onHold={() => {
-              setPanel('notes')
-              setTimeout(() => document.getElementById('note-text')?.focus())
-            }}
-          />
+          <>
+            <span className="vr" />
+            <Review
+              key={`review:${jobId}`}
+              jobId={jobId}
+              openNotes={openNotes}
+              onHold={() => {
+                setPanel('notes')
+                setTimeout(() => document.getElementById('note-text')?.focus())
+              }}
+            />
+          </>
         )}
+        {stepFirst && (
+          <>
+            <span className="vr" />
+            {stepLink}
+          </>
+        )}
+        {jobId && <div className="progress" aria-hidden="true"><i style={{ width: `${progress * 100}%` }} /></div>}
       </header>
       {tab === 'job' && <StageBar events={events} state={state} clock={clock} />}
 
@@ -347,13 +378,12 @@ export function App() {
       )}
       {/* No job yet: the header stays, so a scan can be added from it. */}
       {tab === 'job' && jobs && !jobs.length && <div className="empty">{t.noJobs}</div>}
-      <main className="main" hidden={tab !== 'job' || !jobId}>
+      <main className="main" hidden={tab !== 'job' || !jobId} style={{ '--side-w': `${sideW}px` } as React.CSSProperties}>
         <section className="stage-area">
           {jobId && (
             <Viewer
               jobId={jobId}
               snapshot={view}
-              compareTo={compareTo}
               markers={markers}
               focus={focus}
               selectedNote={selectedNote}
@@ -361,7 +391,7 @@ export function App() {
               onStats={setStats}
               onContextNote={onContextNote}
               caption={`${jobId} · ${snap ? t.snapshot(snap.data.n, snaps.at(-1)!.data.n) : ''}${snap?.data.metrics?.withinPct !== undefined ? ` · ${snap.data.metrics.withinPct.toFixed(1)}% ${t.within(fmt(snap.data.metrics.tolerance, 2))}` : ''}`}
-              onPick={onPick}
+              captureRef={captureView}
             />
           )}
           {quick && jobId && <QuickNote jobId={jobId} at={quick} draft={draft} setDraft={setDraft} onClose={(failed) => (!failed || shownJob.current === jobId) && setQuick(failed ? { ...quick, failed } : null)} />}
@@ -371,9 +401,6 @@ export function App() {
             current={snap}
             live={live}
             onPick={setChosen}
-            compare={compare}
-            setCompare={setCompare}
-            compareTo={compareTo}
             target={state.lastValidation?.criteria.minWithinPct ?? null}
             chosen={state.chosenSnapshot}
             onChoose={chooseResult}
@@ -383,6 +410,7 @@ export function App() {
           />
         </section>
         <aside className="side">
+          <div className="side-grip" role="separator" aria-orientation="vertical" title={t.resizeSide} onPointerDown={dragSide} />
           <div className="side-top">
             <VerdictCard snaps={snaps} index={snapIdx} state={state} />
             <CriteriaCard state={state} />
@@ -411,12 +439,12 @@ export function App() {
                   state={state}
                   draft={draft}
                   setDraft={setDraft}
-                  picking={picking}
-                  setPicking={setPicking}
                   features={latestFeatures}
                   selected={selectedNote}
                   hideDone={hideDone}
                   setHideDone={setHideDone}
+                  capture={() => captureView.current?.() ?? null}
+                  hotspots={stats?.hotspots ?? []}
                   onShow={(id, point) => {
                     setSelectedNote(id)
                     setFocus({ point, seq: Date.now() })
