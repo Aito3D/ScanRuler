@@ -7,6 +7,11 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **A round that cannot run on says so** (2026-12-01, Reverse engineer).
+  A join that cuts a round made before it warns, naming the round: it
+  stops dead at the join, where joining first and rounding after lets it
+  run on. A fillet whose chain ends on an edge turning 3° to 45° from it
+  warns too, with the place: the two outlines do not meet on tangent.
 - **Kernel updated: occt-wasm 5.18.6 → 5.22.4** (2026-12-01, Reverse
   engineer). The same OCCT 8.0.2 underneath; the package now refuses a
   fillet or a chamfer whose result is broken, in place of handing it on,

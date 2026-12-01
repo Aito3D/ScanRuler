@@ -34,7 +34,7 @@ import { carriedHeight, fitSurfaceReported, GRID_AREA_SLACK, GRID_RETRIES, gridA
 import { fieldAt, type NearScan, offPastRegion, PAST_REGION_MM, pastRegion, regionOutline } from './surfaceRegion'
 import { constrainCylinder, constrainPlane, cylinderPatch, planePatch, type ConstrainRef } from './autoConstrain'
 import { surfaceOfMeshes } from './liveMap'
-import { describeEdge, describeFace, edgeDistance, faceDistance, matchEdge, matchFace, matchTolerance, type MatchTolerance, splitEdges, tangentChain, type EdgeFingerprint, type FaceFingerprint } from './topo'
+import { describeEdge, describeFace, edgeDistance, faceDistance, matchEdge, matchFace, matchTolerance, type MatchTolerance, splitEdges, tangentChain, nearTangentStops, type EdgeFingerprint, type FaceFingerprint } from './topo'
 import { livePicks, runStoredWhere, sharpBySurfaces, type StoredPick, whereWords } from './where'
 import { type Body, bodyBrief, type BodyCheck, type BodyStep, boxesMeet, type BuildResult, type BuildSteps, type BuiltBody, type Diagnosis, diagonalOf, type DrawnBody, type DrawnBuild, type EdgeBrief, type EdgeInfo, type FaceInfo, type FeatureResult, type FilletTries, type FilletTry, halton, type KeptBuild, type Look, meshBox, meshDeflection, type Overlap, pickEach, type PlacedSketch, type PrefixNode, type PreviewResult, type PreviewStep, type RoundTrip, type RoundTripFind, type SketchStep, type Snapshot, type SolidStep, SPLIT_SAMPLES, stepKeys, surfaceMeshDeflection, SURFACE_TRIANGLES, type OffScanReport, type SurfaceReport, type TrimReport } from './buildTypes'
 import { cylinderSolid, primitiveSolid } from './primitives'
@@ -2318,6 +2318,11 @@ export class Builder {
         }
         const edges = hashes.flatMap(brief)
         this.edgesInPlay = edgesAsked(step.kind === 'fillet' ? 'round' : 'bevel', [...hashes, ...at], all, body.origins, [...found.hashes, ...at])
+        if (step.kind === 'fillet') {
+          const stops = nearTangentStops(all, [...hashes, ...theirs])
+          const places = stops.slice(0, 4).map((s) => `(${s.at.map((v) => v.toFixed(2)).join(', ')}) turning ${s.deg.toFixed(0)}°`)
+          if (stops.length > 0) this.stepWarnings.push(`The round stops dead at ${stops.length === 1 ? 'an end' : `${stops.length} ends`} where the edge it meets all but runs on from it: ${places.join('; ')}${stops.length > places.length ? ' …' : ''} — not on tangent, so the round ends there. Where the part's round runs on, make the two outlines meet on tangent (sketch tangent, add.rounds) or blend that junction first, then round the whole chain.`)
+        }
         if (step.skipFailing && varying.length === 0) return this.roundWhatHolds(step, body, hashes, all, splitEdges(topology), brief)
         if (step.skipFailing) {
           // With edges at radii of their own too: a chain the kernel refuses is left out all the same.
@@ -4033,6 +4038,24 @@ export class Builder {
       // patterned apart.
       this.stageBody(step.id, bodyId, body)
       const origins = this.propagate(result.shape, before, result.history, step.id)
+      if (step.kind === 'boolean' && step.op === 'join') {
+        // A round made on a member before its join is cut by the join and cannot run on across it.
+        const rounds = new Set(this.stepsInPlay.flatMap((s) => (s.kind === 'fillet' ? [s.id] : [])))
+        const cut = new Set<number>()
+        // A join renames faces it leaves whole: only a round that lost area was cut.
+        const changed = [...result.history].filter(([old, made]) => rounds.has(before.get(old) ?? -1) && (made.length !== 1 || made[0] !== old))
+        if (changed.length > 0) {
+          const area = (shape: Shape) => new Map(this.kernel.faces(shape).map((f) => [f.hash, f.area]))
+          const was = new Map([body, ...[...this.toolFamily(step), ...intoPieces].flatMap((id) => this.bodies.get(id) ?? [])].flatMap((b) => [...area(b.shape)]))
+          const now = area(result.shape)
+          for (const [old, made] of changed) {
+            const a = was.get(old)
+            if (a !== undefined && made.reduce((sum, h) => sum + (now.get(h) ?? 0), 0) < a * (1 - 1e-6)) cut.add(before.get(old)!)
+          }
+        }
+        const named = [...cut].map((id) => this.names.get(id) ?? `feature ${id}`)
+        if (named.length > 0) this.stepWarnings.push(`This join cuts ${named.length === 1 ? 'the round' : 'the rounds'} ${named.join(', ')}, made before it: ${named.length === 1 ? 'it stops' : 'they stop'} dead at the join. Where the part's round runs on from one member onto the other, join first and round the whole tangent chain after — move ${named.length === 1 ? 'that round' : 'those rounds'} after this join (reverse.feature.move).`)
+      }
       for (const [h, instance] of result.copies ?? []) markCopy(origins, h, { pattern: step.id, instance })
       for (const id of result.consumed ?? []) {
         const gone = this.bodies.get(id)

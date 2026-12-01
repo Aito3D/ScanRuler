@@ -8,6 +8,7 @@ import { Builder } from '../core/build'
 import type { Feature, ResolveContext, SketchFeature } from '../core/features'
 import { ReKernel } from '../core/kernel'
 import { findRegions } from '../core/regions'
+import { nearTangentStops } from '../core/topo'
 import { resolveFeatures } from '../core/resolve'
 import { addEntity, emptySketch, type Sketch } from '../core/sketch'
 import type { SphereFit } from '../../../src/core/types'
@@ -137,6 +138,43 @@ describe('a feature that failed', () => {
     expect(stage).not.toBeNull()
     expect([stage!.topology.faces.length, stage!.topology.edges.length]).toEqual([6, 12])
     expect(out.bodies[0].volume).toBeCloseTo(20 * 10 * 5, 3)
+    builder.dispose()
+  })
+})
+
+describe('a round that cannot run on', () => {
+  it('a chain ending on an edge that all but runs on is named; a true corner and a chain running on are not', () => {
+    const t = (deg: number): [number, number, number] => [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180), 0]
+    const edge = (hash: number, a: [number, number, number], b: [number, number, number], dir: [number, number, number]) => ({ hash, ends: [a, b] as [[number, number, number], [number, number, number]], endTangents: [dir, dir] as [[number, number, number], [number, number, number]] })
+    const along = edge(1, [0, 0, 0], [10, 0, 0], [1, 0, 0])
+    const kinked = edge(2, [10, 0, 0], [20, 4, 0], t(20))
+    const square = edge(3, [0, 0, 0], [0, 5, 0], [0, 1, 0])
+    const stops = nearTangentStops([along, kinked, square], [1])
+    expect(stops).toHaveLength(1)
+    expect(stops[0].at).toEqual([10, 0, 0])
+    expect(stops[0].deg).toBeCloseTo(20, 6)
+    expect(nearTangentStops([along, kinked, square], [1, 2])).toHaveLength(0)
+  })
+
+  it('a join that cuts a round made before it says so', async () => {
+    const builder = new Builder(await kernelPromise)
+    const a = rectangleSketch(1, 40, 20)
+    const b = rectangleSketch(4, 20, 20, [30, 0])
+    const out0 = await build(builder, [a, extrudeAll(2, a, 0, 10)])
+    const top = out0.bodies[0].topology.edges.find((e) => e.fingerprint.kind === 'line' && e.fingerprint.mid[2] > 9.9 && Math.abs(e.fingerprint.mid[1]) < 1e-6)!.fingerprint
+    const round: Feature = { id: 3, kind: 'fillet', name: 'Arm round', body: 2, edges: [top], radius: 3, chain: false, visible: true }
+    const join: Feature = { id: 6, kind: 'boolean', name: 'Join 1', op: 'join', body: 2, tool: 5, visible: true }
+    const out = await build(builder, [a, extrudeAll(2, a, 0, 10), round, b, extrudeAll(5, b, 0, 10), join])
+    expect(out.results.map((r) => r.status)).toEqual(['ok', 'ok', 'ok', 'ok'])
+    expect(out.results[3].warning).toMatch(/This join cuts the round Arm round, made before it/)
+    // A join away from the round leaves it whole, and says nothing.
+    const side = rectangleSketch(4, 40, 10, [0, 15])
+    const away = await build(builder, [a, extrudeAll(2, a, 0, 10), round, side, extrudeAll(5, side, 0, 10), join])
+    expect(away.results.map((r) => r.status)).toEqual(['ok', 'ok', 'ok', 'ok'])
+    expect(away.results[3].warning ?? '').not.toMatch(/cuts the round/)
+    // Joined first, nothing is cut.
+    const clean = await build(builder, [a, extrudeAll(2, a, 0, 10), b, extrudeAll(5, b, 0, 10), join])
+    expect(clean.results[2].warning ?? '').not.toMatch(/cuts the round/)
     builder.dispose()
   })
 })

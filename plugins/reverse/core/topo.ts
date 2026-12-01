@@ -288,6 +288,34 @@ export interface ChainEdge {
 
 const NO_EDGES: ReadonlySet<number> = new Set()
 
+/** Where a chain of edges ends on an edge that all but runs on from it:
+ *  an end no other edge of the chain shares, met by an edge not of the
+ *  chain turning more than `from` (past that the chain would have taken
+ *  it) and no more than `to` — a tangency the outline lacks, where a round
+ *  along the chain stops dead. A true corner turns more and is not one.
+ *  Each with the least turn found there, degrees. */
+export function nearTangentStops(edges: readonly ChainEdge[], chain: readonly number[], from = (3 * Math.PI) / 180, to = (45 * Math.PI) / 180, joinTolerance = 1e-3): { at: Vec3; deg: number; edge: number }[] {
+  const mine = new Set(chain)
+  const out: { at: Vec3; deg: number; edge: number }[] = []
+  for (const e of edges) {
+    if (!mine.has(e.hash)) continue
+    for (let k = 0; k < 2; k++) {
+      const end = e.ends[k]
+      const meets = edges.filter((o) => o.hash !== e.hash && o.ends.some((p) => len(sub(p, end)) <= joinTolerance))
+      // A closed edge meets itself, and a chain runs on: neither is an end.
+      if (len(sub(e.ends[0], e.ends[1])) <= joinTolerance || meets.some((o) => mine.has(o.hash))) continue
+      let best: { deg: number; edge: number } | null = null
+      for (const o of meets) {
+        const j = len(sub(o.ends[0], end)) <= joinTolerance ? 0 : 1
+        const turn = Math.acos(Math.min(1, Math.abs(dot(e.endTangents[k], o.endTangents[j]))))
+        if (!best || turn < best.deg) best = { deg: turn, edge: o.hash }
+      }
+      if (best && best.deg > from && best.deg <= to) out.push({ at: end, deg: (best.deg * 180) / Math.PI, edge: best.edge })
+    }
+  }
+  return out
+}
+
 /** The edges tangent-continuous with the seeds: from each seed, every
  *  edge meeting it end to end whose tangent there agrees within `angle`,
  *  and so on along the chain — a fillet picked on one side of a rounded
