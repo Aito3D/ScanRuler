@@ -182,7 +182,7 @@ export const featureSlice = (set: StoreSet, get: StoreGet): Pick<ReState, 'featu
           break
         case 'fillet':
           // Opened on the varying edges when it has nothing else.
-          draft = { kind: 'fillet', ...head, body: f.body, edges: f.edges.map((fp) => unplacedEdge(fp)), radius: f.radius, chain: f.chain, ...(f.skipFailing ? { skipFailing: true } : {}), radiusTyped: true, estimate: { status: 'idle' }, ...(f.variable ? { variable: f.variable.map((v) => ({ edge: unplacedEdge(v.edge), radius: [v.radius[0], v.radius[1]] as [number, number] })) } : {}), mode: f.edges.length === 0 && (f.variable?.length ?? 0) > 0 ? 'variable' : 'constant' }
+          draft = { kind: 'fillet', ...head, body: f.body, edges: f.edges.map((fp) => unplacedEdge(fp)), radius: f.radius, chain: f.chain, ...(f.skipFailing ? { skipFailing: true } : {}), ...(f.swept ? { swept: true } : {}), radiusTyped: true, estimate: { status: 'idle' }, ...(f.variable ? { variable: f.variable.map((v) => ({ edge: unplacedEdge(v.edge), radius: [v.radius[0], v.radius[1]] as [number, number] })) } : {}), mode: f.edges.length === 0 && (f.variable?.length ?? 0) > 0 ? 'variable' : 'constant' }
           break
         case 'chamfer':
           draft = { kind: 'chamfer', ...head, body: f.body, edges: f.edges.map((fp) => unplacedEdge(fp)), distance: f.distance, chain: f.chain, ...(f.skipFailing ? { skipFailing: true } : {}), mode: f.mode ?? 'equal', distance2: f.distance2 ?? f.distance, angleDeg: f.angleDeg ?? 45, flip: f.flip ?? false }

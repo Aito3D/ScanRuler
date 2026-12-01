@@ -102,7 +102,7 @@ export type BuildStep =
   /** `edgesWhere` and `facesWhere`: the queries the picks were given by,
    *  run again on the body as it stands before the step (where.ts). */
   | { kind: 'shell'; id: number; name: string; body: number; faces: FaceRef[]; facesWhere?: StoredPick<FaceRef>[]; thickness: number }
-  | { kind: 'fillet'; id: number; name: string; body: number; edges: EdgeRef[]; edgesWhere?: StoredPick<EdgeRef>[]; radius: number; chain: boolean; skipFailing?: boolean; variable?: VariableEdge[] }
+  | { kind: 'fillet'; id: number; name: string; body: number; edges: EdgeRef[]; edgesWhere?: StoredPick<EdgeRef>[]; radius: number; chain: boolean; skipFailing?: boolean; swept?: boolean; variable?: VariableEdge[] }
   /** `mode` absent: one distance on both faces; else `distance2` or
    *  `angleDeg` with it, and `flip` for the other reference face — see
    *  ChamferFeature. */

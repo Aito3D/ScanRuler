@@ -7,6 +7,14 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **Reverse engineer: a round the kernel refuses can be built as a swept
+  tool** (2026-12-01). A fillet takes `swept: true`: where the kernel does
+  not make the round, each edge's corner section is swept along it and cut
+  from the body (a convex edge) or joined to it (a concave one), and the
+  feature's note says so. For a straight edge between two flat faces and a
+  circular edge between a flat face square to an axis and a cylinder on that
+  axis, such as a boss's foot; any other edge, and a varying radius, is
+  refused with a message. Where the kernel makes the round, nothing changes.
 - **A round that cannot run on says so** (2026-12-01, Reverse engineer).
   A join that cuts a round made before it warns, naming the round: it
   stops dead at the join, where joining first and rounding after lets it

@@ -178,6 +178,7 @@ function boxFields(s: ReverseSession, kind: FeatureDraftKind, input: Json, box: 
       if (kind === 'chamfer' && input.mode === 'twoDistances' && !has('distance2') && !editing) out.distance2 = (input.distance as number | undefined) ?? (box.kind === 'chamfer' ? box.distance : 1)
       if (has('chain')) out.chain = input.chain
       if (has('skipFailing')) out.skipFailing = input.skipFailing
+      if (kind === 'fillet' && has('swept')) out.swept = input.swept
       break
     case 'hole': {
       if (has('axis')) {

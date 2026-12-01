@@ -3,7 +3,8 @@
 // each chamfer's and round's edge off the mesh as a point on it: an edge
 // by a point anywhere along it (through), picks that may name nothing
 // (optional), a round or chamfer that does what it can and says where it
-// could not (skipFailing), and a failed one's places in its answer.
+// could not (skipFailing), a failed one's places in its answer, and a
+// round the kernel refuses built as a swept tool (swept).
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { boxMesh } from '../../../tests/helpers'
 import { run, startHeadless, stlBytes, type Headless } from '../../../tests/commandKit'
@@ -101,5 +102,22 @@ describe('picks read off a mesh', () => {
     expect(lenient.result?.status, lenient.result?.message).toBe('ok')
     expect(lenient.result?.note).toMatch(/1 of the 2 chains left out/)
     expect(lenient.result?.edges).toHaveLength(1)
+  })
+
+  it('builds a round the kernel refuses as a swept tool with swept; without, fails', async () => {
+    await blockOnPlate()
+    // A pocket in the block's top 2 mm from its front edge: inside the 3 mm
+    // a round of R3 takes of the top, which the kernel does not round.
+    await run('reverse.feature.add', { feature: rect('Pocket plan', 11, [0, -5], [10, 6]) })
+    const pocket = await run<Brief>('reverse.feature.add', { feature: extrude('Pocket', 'Pocket plan', -5, 0, 'cut') })
+    expect(pocket.result?.status, pocket.result?.message).toBe('ok')
+    const edges = [{ through: { at: [8, -10, 11] } }]
+    const plain = await run<Brief>('reverse.feature.add', { feature: { kind: 'fillet', name: 'Plain', body: 'Plate', radius: 3, chain: false, edges } })
+    expect(plain.result?.status).toBe('failed')
+    await run('reverse.feature.remove', { feature: 'Plain' })
+    const swept = await run<Brief>('reverse.feature.add', { feature: { kind: 'fillet', name: 'Swept', body: 'Plate', radius: 3, chain: false, swept: true, edges } })
+    expect(swept.result?.status, swept.result?.message).toBe('ok')
+    expect(swept.result?.note).toMatch(/kernel refused this round: it was built as a swept tool on its edge/)
+    expect(swept.result?.edges).toHaveLength(1)
   })
 })

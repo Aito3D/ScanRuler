@@ -364,7 +364,7 @@ export type FeatureDraft = { exprs?: ExprMap } & (
    *  along each (FilletFeature.variable), from its start — the end the
    *  part marks. `mode` says which of the two an edge clicked goes into:
    *  `edges` at the one radius, or `variable` at a start and an end radius. */
-  | { kind: 'fillet'; featureId?: number; name?: string; body: number | null; edges: DraftEdge[]; radius: number; chain: boolean; skipFailing?: boolean; radiusTyped: boolean; estimate: FilletEstimate; variable?: { edge: DraftEdge; radius: [number, number] }[]; mode: 'constant' | 'variable' }
+  | { kind: 'fillet'; featureId?: number; name?: string; body: number | null; edges: DraftEdge[]; radius: number; chain: boolean; skipFailing?: boolean; swept?: boolean; radiusTyped: boolean; estimate: FilletEstimate; variable?: { edge: DraftEdge; radius: [number, number] }[]; mode: 'constant' | 'variable' }
   /** `distance2` and `angleDeg` stand while their mode is not chosen, for
    *  the box to come back to — ChamferFeature keeps the one in use. */
   | { kind: 'chamfer'; featureId?: number; name?: string; body: number | null; edges: DraftEdge[]; distance: number; chain: boolean; skipFailing?: boolean; mode: ChamferMode; distance2: number; angleDeg: number; flip: boolean }

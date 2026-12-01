@@ -398,6 +398,9 @@ export interface FilletFeature extends FeatureFlags {
   /** Round what the kernel can: a chain it cannot round is left out, and
    *  the result's note says where, instead of the whole round failing. */
   skipFailing?: boolean
+  /** Where the kernel refuses the round, build it as a swept tool cut from
+   *  the body or joined to it (build.ts roundSwept). */
+  swept?: boolean
   /** Edges rounded at a radius running evenly from the first to the second
    *  along each — the first at the edge's first end as body.describe lists
    *  it — beside `edges` at `radius`; each its own, after those, no chain. */

@@ -261,7 +261,7 @@ export function resolveFeatures(
       if (f.edges.length === 0 && variable.length === 0) failed(f, 'Pick the edges to round.')
       else if (f.edges.length > 0 && !(f.radius > 0)) failed(f, 'The fillet needs a radius.')
       else if (variable.some((v) => !(v.radius[0] > 0 && v.radius[1] > 0))) failed(f, 'An edge rounded at a varying radius needs both its radii.')
-      else steps.push({ kind: 'fillet', id: f.id, name: f.name, body: f.body, edges: f.edges, ...queriesOf(f), radius: f.radius, chain: f.chain, ...(f.skipFailing ? { skipFailing: true } : {}), ...(variable.length > 0 ? { variable } : {}) })
+      else steps.push({ kind: 'fillet', id: f.id, name: f.name, body: f.body, edges: f.edges, ...queriesOf(f), radius: f.radius, chain: f.chain, ...(f.skipFailing ? { skipFailing: true } : {}), ...(f.swept ? { swept: true } : {}), ...(variable.length > 0 ? { variable } : {}) })
       continue
     }
     if (f.kind === 'chamfer') {

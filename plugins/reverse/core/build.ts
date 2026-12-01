@@ -19,6 +19,7 @@ import type { NominalSurface } from '../../../src/core/deviation/surface'
 import { emptyHit } from '../../../src/core/deviation/surface'
 import type { Vec3 } from '../../../src/core/types'
 import { addScaled, cross, dot, len, normalize, scale, sub } from '../../../src/core/vec'
+import { cornerSection } from './sweptRound'
 import { frameKey, sketchFrameOn } from '../../../src/core/section/frame'
 import { bodyMaker, farReach, frameMap, ISLAND_IDS, islandId, liftPoint, liftRegions, loftProfile, moveProfiles, profileMiddle, profilesMeetAxis, profileSpan, routeSweepGeometry, sketchPieces, sweepPath, toolsOf, type BuildStep, type VariableEdge, type FaceProfile, type PlaneGeometry, type TrimPrimitive } from './features'
 import { grazingJoinsWords, lostPickWords, mendNearTangent, mendPoles, mendWords, type NearTangentJoin, openEndsWords, poleWords, profileAcrossAxis } from './profiles'
@@ -2294,6 +2295,7 @@ export class Builder {
       }
       case 'fillet':
       case 'chamfer': {
+        if (step.kind === 'fillet' && step.swept) return this.roundSwept(step, body)
         const varying = step.kind === 'fillet' ? (step.variable ?? []) : []
         const found = step.edges.length > 0 || varying.length === 0 ? this.findEdges(step.body, step.edges, step.id, { asked: step.edgesWhere }) : { hashes: [] }
         if ('lost' in found) throw new Error(`The edge this ${step.kind} was on is gone (was: ${found.lost}).`)
@@ -2601,6 +2603,116 @@ export class Builder {
     const found = this.findEdges(bodyId, varying.map((v) => v.edge), stepId, {})
     if ('lost' in found) throw new Error(`The edge this fillet rounds at a varying radius was on is gone (was: ${found.lost}).`)
     return found.hashes
+  }
+
+  /**
+   * A fillet asked `swept`: the kernel's own round first, as without it,
+   * and where the kernel refuses, each edge rounded by a tool of its own —
+   * the corner's cross-section (sweptRound.ts) swept along the edge, cut
+   * from the body on a convex edge and joined to it on a concave one. Two
+   * kinds of edge have a sweep that is exact: a straight one between two
+   * flat faces (the section extruded from end to end) and a circular one
+   * between a flat face square to an axis and a cylinder on it (the section
+   * revolved over the edge's own angle). The booleans are tracked, so the
+   * body's faces keep their makers and the arcs are the fillet's own.
+   */
+  private roundSwept(step: Extract<BodyStep, { kind: 'fillet' }>, body: Body): Tracked & { edges?: EdgeBrief[] } {
+    const k = this.kernel
+    try {
+      // skipFailing would leave the refused chains out before this is reached.
+      const made = this.applyToBody({ ...step, swept: false, skipFailing: false })
+      if (k.isClosedSolid(made.shape)) return made
+      k.release(made.shape)
+    } catch (e) {
+      // A trap goes on at once: the kernel is broken from it on.
+      if (isTrap(e)) throw e
+    }
+    if ((step.variable?.length ?? 0) > 0) throw new Error('The kernel refused this round, and the swept way rounds at one radius only: give the edges at a varying radius a fillet of their own.')
+    const found = this.findEdges(step.body, step.edges, step.id, { asked: step.edgesWhere })
+    if ('lost' in found) throw new Error(`The edge this fillet was on is gone (was: ${found.lost}).`)
+    const topology = this.topology(body, 1)
+    const hashes = step.chain ? tangentChain(topology.edges, found.hashes, splitEdges(topology)) : found.hashes
+    const faceOf = new Map(topology.faces.map((f) => [f.hash, f.fingerprint]))
+    const sides = k.edgeSides(body.shape, hashes)
+    const R = step.radius
+    const edges: EdgeBrief[] = []
+    const tools: { shape: Shape; join: boolean }[] = []
+    const toolOf = (loop: LoopPiece[], sweep: (face: Shape) => Shape): Shape => {
+      const face = k.face({ outer: loop, holes: [] })
+      try {
+        return sweep(face)
+      } finally {
+        k.release(face)
+      }
+    }
+    let shape = body.shape
+    let history: FaceHistory = new Map()
+    try {
+      hashes.forEach((h, i) => {
+        const e = topology.edges.find((x) => x.hash === h)
+        const side = sides[i]
+        const f1 = side && faceOf.get(side.faces[0])
+        const f2 = side && faceOf.get(side.faces[1])
+        const where = e ? `(${e.fingerprint.mid.map((v) => v.toFixed(3)).join(', ')})` : '(?)'
+        const neither = new Error(`The kernel refused this round, and the swept way covers two cases: a straight edge between two flat faces, and a circular edge between a flat face square to an axis and a cylinder on that axis. The edge at ${where} is neither.`)
+        if (!e || !side || !f1 || !f2) throw neither
+        const fp = e.fingerprint
+        edges.push({ kind: fp.kind, mid: fp.mid, length: fp.length, ...(fp.radius !== undefined ? { radius: fp.radius } : {}) })
+        const tangent = new Error(`The faces at the edge at ${where} meet too near tangent for a round between them.`)
+        // A point a hair off the edge, in front of one face and behind the
+        // other: outside a convex corner, inside a concave one.
+        const concave = k.containsPoint(body.shape, addScaled(fp.mid, sub(side.normals[0], side.normals[1]), R / 100), 1e-6)
+        const along = sub(e.ends[1], e.ends[0])
+        const dir = normalize(along)
+        if (fp.kind === 'line' && f1.kind === 'plane' && f2.kind === 'plane' && dir) {
+          const loop = cornerSection(e.ends[0], side.normals[0], side.normals[1], R, concave)
+          if (!loop) throw tangent
+          tools.push({ shape: toolOf(loop, (face) => k.extrude(face, dir, 0, len(along))), join: concave })
+          return
+        }
+        const flat = f1.kind === 'plane' ? 0 : 1
+        const round = flat === 0 ? f2 : f1
+        const centre = round.center
+        if (fp.kind !== 'circle' || (flat === 0 ? f1 : f2).kind !== 'plane' || round.kind !== 'cylinder' || !centre || Math.abs(dot(side.normals[flat], round.dir)) < 1 - 1e-9) throw neither
+        const axis = round.dir
+        const radial = (p: Vec3): Vec3 | null => {
+          const d = sub(p, centre)
+          return normalize(addScaled(d, axis, -dot(d, axis)))
+        }
+        const from = radial(e.ends[0])
+        const mid = radial(fp.mid)
+        if (!from || !mid) throw neither
+        // The cylinder's outward normal at the edge's first end: along the
+        // radius there, the way it is at the middle (out of a boss, into a hole).
+        const out = scale(from, dot(side.normals[1 - flat], mid) > 0 ? 1 : -1)
+        const loop = cornerSection(e.ends[0], side.normals[flat], out, R, concave)
+        if (!loop) throw tangent
+        if (loop.some((p) => (p.kind === 'line' || p.kind === 'arc') && Math.min(dot(sub(p.a, centre), from), dot(sub(p.b, centre), from)) < 1e-6)) {
+          throw new Error(`A round of ${R} reaches the axis of the cylinder at the edge at ${where}: the swept way needs a radius under the cylinder's.`)
+        }
+        // A closed edge the whole way round; an arc from its first end
+        // through its middle, twice the angle to the middle.
+        const angle = len(along) < 1e-7 ? 2 * Math.PI : 2 * Math.atan2(dot(cross(from, mid), axis), dot(from, mid))
+        tools.push({ shape: toolOf(loop, (face) => k.revolve(face, centre, axis, angle)), join: concave })
+      })
+      for (const t of tools) {
+        const was = k.volume(shape)
+        const made = t.join ? k.fuseTracked(shape, t.shape) : k.cutTracked(shape, t.shape)
+        if (shape !== body.shape) k.release(shape)
+        shape = made.shape
+        history = composeHistory(history, made.history)
+        // A tool on the wrong side, or one that met nothing, would pass as a round.
+        const stands = k.solidCount(shape) === 1 && k.isClosedSolid(shape) && (t.join ? k.volume(shape) - was : was - k.volume(shape)) > 1e-9 * Math.max(1, was)
+        if (!stands) throw new Error('The kernel refused this round, and built as a swept tool it left no closed solid either.')
+      }
+    } catch (e) {
+      if (shape !== body.shape) k.release(shape)
+      throw e
+    } finally {
+      for (const t of tools) k.release(t.shape)
+    }
+    const n = tools.length
+    return { shape, history, edges, note: `The kernel refused this round: it was built as a swept tool on ${n === 1 ? 'its edge' : `each of its ${n} edges`}, cut from the body where the edge is convex and joined to it where it is concave.` }
   }
 
   /** A round or a chamfer of many edges that leaves out what the kernel
