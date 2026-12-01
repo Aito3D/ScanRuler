@@ -6,7 +6,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 /** `onClose` is null while the dialog must stay (a request on its way). */
-export function Modal({ labelledBy, onClose, children }: { labelledBy: string; onClose: (() => void) | null; children: ReactNode }) {
+export function Modal({ labelledBy, onClose, children, wide = false }: { labelledBy: string; onClose: (() => void) | null; children: ReactNode; wide?: boolean }) {
   const box = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
@@ -40,7 +40,7 @@ export function Modal({ labelledBy, onClose, children }: { labelledBy: string; o
   }, [])
   return (
     <div className="modal-veil" onClick={() => close.current?.()}>
-      <div ref={box} className="modal" role="dialog" aria-modal="true" aria-labelledby={labelledBy} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
+      <div ref={box} className={wide ? 'modal wide' : 'modal'} role="dialog" aria-modal="true" aria-labelledby={labelledBy} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
         {children}
       </div>
     </div>

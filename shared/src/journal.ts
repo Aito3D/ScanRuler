@@ -178,6 +178,8 @@ export interface EventMap {
     model: string | null
     /** The bodies as STEP, for the pilot window's CAD view (absent in older journals). */
     step?: string | null
+    /** How long the STEP took to export, ms: the agent's next call waits behind it (absent in older journals). */
+    stepMs?: number | null
     project: string | null
     features: unknown
     metrics: Metrics | null

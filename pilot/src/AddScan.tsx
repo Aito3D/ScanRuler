@@ -7,6 +7,7 @@ import { Icon } from './icons.tsx'
 import { AgentFields } from './Header.tsx'
 import { t } from './locale.ts'
 import { Modal } from './Modal.tsx'
+import { ScanPreview } from './ScanPreview.tsx'
 import { useServerInfo } from './server.ts'
 import type { ScanCheck } from './scanCheck.ts'
 import type { CheckReply } from './scanCheckWorker.ts'
@@ -295,8 +296,14 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
         </span>
       )}
       {open && (
-        <Modal labelledBy="add-scan-title" onClose={sending ? null : close}>
+        <Modal labelledBy="add-scan-title" onClose={sending ? null : close} wide>
           <h2 id="add-scan-title">{t.addScan.title}</h2>
+          <div className="add-scan-body">
+          <div className="add-scan-look">
+            {files[0] && <ScanPreview file={files[0]} />}
+            {views && <img className="intake-views" src={views} alt={t.brief.intakeViews} />}
+          </div>
+          <div className="add-scan-form">
           <ul className="upload-files">
             {files.map((f, i) => (
               <li key={f.name + i}>
@@ -320,7 +327,6 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
               <small className="muted">{drafting ? t.brief.intakeBusy : t.brief.intakeHint}</small>
             </div>
           )}
-          {views && <img className="intake-views" src={views} alt={t.brief.intakeViews} />}
           {questions.map((q, i) => (
             <label className="field" key={q.question}>
               <span>{q.question}</span>
@@ -353,6 +359,8 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
               {error}
             </p>
           )}
+          </div>
+          </div>
           <div className="modal-actions">
             <button onClick={() => (sending ? xhr.current?.abort() : close())}>{sending ? t.addScan.stop : t.controls.cancel}</button>
             <button className="primary" onClick={send} disabled={Boolean(sending || drafting) || !files.length}>

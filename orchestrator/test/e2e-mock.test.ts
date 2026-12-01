@@ -57,6 +57,7 @@ test('a scan becomes a STEP through the proxy, every call journaled, snapshots t
   assert.ok(last.model && existsSync(last.model), 'the last snapshot has the model mesh')
   assert.ok(last.project && existsSync(last.project), 'a checkpoint saves the project')
   assert.equal(last.metrics?.bodies, 1)
+  for (const s of snaps.filter((e) => e.data.model)) assert.ok(s.data.step && existsSync(s.data.step) && typeof s.data.stepMs === 'number', `snapshot ${s.data.n} has its STEP and how long it took`)
   assert.ok(last.metrics!.withinPct! > 90 && last.metrics!.withinPct! <= 100, `within ${last.metrics?.withinPct} %`)
   assert.equal(jobState(events).status, 'done')
   assert.ok(events.some((e) => e.type === 'question.opened'))

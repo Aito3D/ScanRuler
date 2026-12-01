@@ -190,14 +190,14 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
     const dir = join(o.jobDir, 'snapshots', String(n))
     mkdirSync(dir, { recursive: true })
     const saveProject = checkpoint || Date.now() - lastProjectAt >= PROJECT_EVERY_MS
-    // A STEP at checkpoints only: the window shows the others from their STL, and only a snapshot with a STEP and a
-    // project can be taken as the result.
+    // A STEP every time, so the window can measure the model's circles and lines on any snapshot (at checkpoints
+    // only, 3 snapshots in 12 could be). The agent's next call waits behind it: stepMs in the journal says how long.
+    // Only a snapshot with a STEP and a project can be taken as the result.
     // Every snapshot by the same quick compare, checkpoints too: a checkpoint's full review (~75 %) among quick
     // compares (~41 %) made the window's best, its deltas and its timeline compare two scales.
-    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.(), step: checkpoint })
+    const s = await captureSnapshot(up, dir, { saveProject, tolerance: o.tolerance?.(), step: true })
     if (s.project) lastProjectAt = Date.now()
-    const { stepMs: _ms, ...rest } = s
-    journal.append('snapshot.created', { n, afterTool, dir, ...rest })
+    journal.append('snapshot.created', { n, afterTool, dir, ...s })
     // Only once the journal names the new project: a crash in between would leave recovery pointing at a deleted one.
     if (s.project) {
       if (periodicProject && periodicProject.path !== s.project) {

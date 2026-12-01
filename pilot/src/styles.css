@@ -684,3 +684,9 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 
 .upload-files .scan-check { flex-basis: 100%; display: grid; gap: 1px; }
 .upload-files .scan-check .warn { color: var(--warn); }
+.modal.wide { width: min(1120px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
+.add-scan-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.add-scan-look, .add-scan-form { display: grid; gap: 12px; min-width: 0; }
+.scan-preview { position: relative; height: min(520px, 60vh); border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #1a1d22; display: grid; place-items: center; }
+.scan-preview canvas { position: absolute; inset: 0; cursor: grab; }
+@media (max-width: 820px) { .add-scan-body { grid-template-columns: 1fr; } .scan-preview { height: 280px; } }
