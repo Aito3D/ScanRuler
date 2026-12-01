@@ -16,7 +16,7 @@ import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
 import { validate } from './validate.ts'
-import { betterModel, evaluate, excusePlaces, passGained, type Excuses } from './core/criteria.ts'
+import { betterModel, evaluate, excusePlaces, passGained, STALL_CHECKPOINTS, trackStall, type Excuses } from './core/criteria.ts'
 import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
 import { Journal, JOB_ID, applyEvent, jobState, readJournal, type JournalEvent } from './journal.ts'
@@ -224,7 +224,7 @@ function killLeftovers(runtimePath: string) {
 }
 
 /** Bumped when what readScan asks upstream for changes: readings cached before are then read again. */
-const ANALYZE_CACHE_VERSION = 1
+const ANALYZE_CACHE_VERSION = 2
 
 /** The scan's readings (scan_qa, scan_segment), cached by the scan's content and the app's build in
  *  jobs/.cache/analyze: a restart or a new job on the same scan skips them. The graph is made from them each
@@ -431,6 +431,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     }
     if (mode !== 'fresh') journal.append('stage.finished', { stage: 'ingest', ok: true })
 
+    /** The best model of the current conversation and the checkpoints since it (trackStall). */
+    const stall: Parameters<typeof trackStall>[0] = { since: 0 }
     const stop = new AbortController()
     const armStop = () => (stopTimer ??= setTimeout(() => stop.abort(), o.stopGraceMs ?? STOP_GRACE_MS))
     if (live.stopRequested) armStop()
@@ -464,7 +466,13 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       ...(o.agent === 'mock' ? { snapshotEveryMs: 0 } : {}),
       onCheckpoint: async (n) => {
         const v = await check('checkpoint', 0, `checkpoint-${n}`)
-        return { met: v.met, metrics: v.metrics, failed: v.failed }
+        const flat = trackStall(stall, v.metrics)
+        return {
+          met: v.met, metrics: v.metrics, failed: v.failed,
+          ...(!v.met && flat >= STALL_CHECKPOINTS
+            ? { stalled: `${flat} checkpoints without gain on the best model of this session (a point within, or a tenth off a deviation). Unless a feature is still missing outright, call finish_job now: on past jobs more tuning past this point did not pay back.` }
+            : {}),
+        }
       },
     })
     const mcpConfigPath = join(jobDir, 'agent-mcp.json')
@@ -500,6 +508,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
      *  ends the agent's process right after a tool result (already in its conversation on disk)
      *  and carries the same conversation on in a new process, so the agent loses nothing. */
     const session = async (task: string) => {
+      // Each conversation gets its own checkpoints before it is told to hand over.
+      stall.since = 0
       const sessionTask = live.brief ? `${task}\n\n${briefText(live.brief)}` : task
       const seen = new Set<string>()
       const cwd = mkdtempSync(join(tmpdir(), 'eitri-agent-'))
@@ -636,6 +646,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       journal.append('progress.reported', { stage: 'correct', message: 'the corrections stopped gaining: the part is modelled again from the scan, the better of the two models kept' })
       log('corrections stalled: modelling the part again from the scan')
       await openScanForModelling(up, scan)
+      // A part built again from the scan starts low: it is not held against the first model's best.
+      stall.best = undefined
       const fix = await session(rebuildTask(partTask(), lessons, first.failed, first.review, criteria()))
       const second = await check('final', iteration, `final-${iteration}`)
       if (betterModel(second, first)) {

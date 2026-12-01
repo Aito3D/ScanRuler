@@ -18,12 +18,15 @@ import { appendRequest, completeLines, NOTE_TEXT_MAX, parseRequest } from './inb
 import { SCAN_EXTENSIONS } from './queue.ts'
 import type { Pricing, Settings } from './config.ts'
 import type { BriefDraft } from './intake.ts'
+import { parseAssistRequest, type AssistDraft, type AssistRequest } from './assist.ts'
 import { creditsLeft, readBilling, writeBilling } from './billing.ts'
 
 const PILOT_DIST = fileURLToPath(new URL('../../pilot/dist/', import.meta.url))
 const TAIL_MS = 300
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.wasm': 'application/wasm' }
 const BODY_MAX = 64 * 1024
+/** A note's assistant request carries the view as a picture. */
+const ASSIST_BODY_MAX = 8 * 1024 * 1024
 /** A scan sent from the window; real scans run to a few hundred megabytes. */
 const UPLOAD_MAX = 2 * 1024 ** 3
 
@@ -148,6 +151,7 @@ export async function startPilotServer({
   agent = { models: [], defaultModel: null, defaultAuth: 'subscription', apiKey: false, onCreditExhausted: 'pause_queue' },
   settings,
   intake,
+  assist,
 }: {
   root: string
   port?: number
@@ -162,6 +166,8 @@ export async function startPilotServer({
   settings?: { get(): Settings; set(raw: unknown): Settings }
   /** The brief's intake: drafts a brief and its questions from a scan and the person's line. */
   intake?: (scan: string, line: string, profile: string | null) => Promise<BriefDraft>
+  /** The note's assistant: drafts a note from the person's line, the view they see and the job's journal. */
+  assist?: (events: JournalEvent[], request: AssistRequest) => Promise<AssistDraft>
 }): Promise<PilotServer> {
   const jobsDir = join(root, 'jobs')
   /** A model and billing the window may choose: offered in the config, and a key there when it asks for credits. */
@@ -269,16 +275,16 @@ export async function startPilotServer({
   }
   const queueInfo = () => ({ serving: Boolean(queue), paused: queue?.paused ?? null })
 
-  const readBody = (req: IncomingMessage) =>
+  const readBody = (req: IncomingMessage, max = BODY_MAX) =>
     new Promise<string>((done, fail) => {
       let size = 0
       const chunks: Buffer[] = []
       // Past the limit the rest is read and dropped, so the window still gets an answer.
       req.on('data', (c: Buffer) => {
         size += c.length
-        if (size <= BODY_MAX) chunks.push(c)
+        if (size <= max) chunks.push(c)
       })
-      req.on('end', () => (size > BODY_MAX ? fail(new Error('body too large')) : done(Buffer.concat(chunks).toString('utf8'))))
+      req.on('end', () => (size > max ? fail(new Error('body too large')) : done(Buffer.concat(chunks).toString('utf8'))))
       req.on('error', fail)
     })
 
@@ -439,6 +445,24 @@ export async function startPilotServer({
         if (brief) queue.setBrief(jobId, brief)
         if (url.searchParams.get('first') === '1') queue.move(jobId, 0)
         return send(res, 201, JSON.stringify({ jobId }))
+      }
+      // POST /api/jobs/<id>/assist { line, image?, hotspots?, places? }: a draft note for the composer, nothing written.
+      if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'jobs' && parts[3] === 'assist' && parts.length === 4) {
+        const dir = jobDir(parts[2])
+        if (!dir || !existsSync(dir)) return send(res, 404, '{"error":"not found"}')
+        if (!writeOk(req)) return send(res, 403, '{"error":"send JSON from the pilot window"}')
+        if (!assist) return send(res, 503, '{"error":"no assistant: start Eitri with eitri serve"}')
+        let request
+        try {
+          request = parseAssistRequest(JSON.parse(await readBody(req, ASSIST_BODY_MAX)))
+        } catch (e) {
+          return send(res, 400, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
+        }
+        try {
+          return send(res, 200, JSON.stringify(await assist(eventsOf(dir), request)))
+        } catch (e) {
+          return send(res, 502, JSON.stringify({ error: `assistant: ${e instanceof Error ? e.message : String(e)}` }))
+        }
       }
       if (req.method === 'POST') {
         const dir = parts[0] === 'api' && parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null

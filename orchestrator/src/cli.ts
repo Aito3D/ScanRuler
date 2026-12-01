@@ -19,6 +19,8 @@ import { apiKeyConfigured } from './agent.ts'
 import { benchFromJob, compareRegress, regress, regressTable, saveRegress } from './regress.ts'
 import { pinUpstream } from './sync-check.ts'
 import { draftBrief } from './intake.ts'
+import { draftNote, type AssistRequest } from './assist.ts'
+import { jobState, type JournalEvent } from './journal.ts'
 import { REPO } from './upstream-adapter/index.ts'
 
 const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [--auth subscription|api_key] [--model m] [--max-turns n] [--timeout-min n] [--root dir] [--pilot-port n] [--no-pilot]
@@ -91,6 +93,11 @@ async function pilot(queue?: Queue): Promise<PilotServer> {
       ? {
           settings: { get: () => settingsOf(config), set: (raw: unknown) => saveSettings(config, raw) },
           intake: (scan: string, line: string, profile: string | null) => draftBrief(scan, line, { root: values.root, config, auth: config.auth.queueMode ?? config.auth.mode, profile }),
+          // Paid as the job is: its chosen (or last used) model and billing.
+          assist: (events: JournalEvent[], request: AssistRequest) => {
+            const job = jobState(events)
+            return draftNote(events, request, { auth: job.agentAuth ?? job.runAuth ?? config.auth.queueMode ?? config.auth.mode, model: job.agentModel ?? job.runModel ?? config.agent.model ?? undefined })
+          },
         }
       : {}),
   }

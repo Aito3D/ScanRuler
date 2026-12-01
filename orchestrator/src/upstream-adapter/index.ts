@@ -232,7 +232,10 @@ export function makeCall(client: Pick<Client, 'callTool'>, deadlineMs = CALL_DEA
   const call = async (tool: string, args: Record<string, unknown> = {}) => {
     const r = await raw(tool, args)
     if (r.isError) throw new Error(`${tool}: ${textOf(r)}`)
-    return jsonOf(r)
+    const a = jsonOf(r)
+    // An answer past the server's 40 k is spilled whole to a local file: a big scan's scan_segment came back
+    // as that stub, so every real job read no regions and planned with an empty feature graph.
+    return a?.truncated === true && typeof a.file === 'string' ? JSON.parse(readFileSync(a.file, 'utf8')) : a
   }
   return { call, raw }
 }

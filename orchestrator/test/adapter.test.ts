@@ -116,6 +116,14 @@ test('one call gives up at its deadline, queued waits included, in words that sa
   assert.equal(asked[1].timeoutSeconds, 1)
 })
 
+test('an answer spilled to a file for its size is read whole from it, not taken for the stub', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'eitri-spill-')), 'scan_segment.json')
+  writeFileSync(file, JSON.stringify({ found: 2, regions: [{ id: 1 }, { id: 2 }] }))
+  const client = { callTool: async () => ({ content: [{ type: 'text', text: JSON.stringify({ truncated: true, file, brief: { found: 2 } }) }] }) }
+  const { call } = makeCall(client as any)
+  assert.equal((await call('scan_segment', { limit: 200 })).regions.length, 2)
+})
+
 test('the task gives the edge break, and points a freeform part to the surface route', () => {
   const scan = { triangles: 1, vertices: 1, size: 1, bounds: { min: [0, 0, 0], max: [1, 1, 1] } } as any
   const criteria = { tolerance: 0.3, minWithinPct: 80, maxDeviation: 1, maxVolumeErrorPct: 5 }

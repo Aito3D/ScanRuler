@@ -6,7 +6,7 @@
     "onCreditExhausted": "pause_queue"
   },
   "agent": {
-    "model": null,
+    "model": "claude-opus-5-5",
     "planModel": "claude-sonnet-5-5",
     "sessionPerGroup": false,
     "models": [

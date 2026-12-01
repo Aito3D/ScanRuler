@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { betterModel, evaluate, passGained, quantileAbs } from '../src/core/criteria.ts'
+import { betterModel, evaluate, passGained, quantileAbs, trackStall } from '../src/core/criteria.ts'
 import { parsePlan, planFromGraph } from '../src/core/plan.ts'
 import { checkConfig, loadConfig, profileOf } from '../src/config.ts'
 /** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
@@ -33,6 +33,14 @@ test('a pass is worth another only if it moved a measure: a point within, or a t
   assert.equal(passGained({ withinPct: 90, volumeErrorPct: 6 }, { withinPct: 90, volumeErrorPct: 3 }), true)
   assert.equal(passGained({ withinPct: 90 }, { withinPct: 90 }), false, 'an unread measure gains nothing')
   assert.equal(passGained({ bodies: 0 }, { withinPct: 40 }), true, 'a body where there was none')
+})
+
+test('checkpoints are counted from the last gain on the best model, not on the one before', () => {
+  // lensocap's checkpoints, then 1_3118's creeping half points: against the previous one each would look like a gain.
+  const s: Parameters<typeof trackStall>[0] = { since: 0 }
+  assert.deepEqual([77.2, 89.9, 92.4, 92.4, 92.4, 92.4].map((w) => trackStall(s, { withinPct: w, worstPlace: 1.29 })), [0, 0, 0, 1, 2, 3])
+  const t: Parameters<typeof trackStall>[0] = { since: 0 }
+  assert.deepEqual([77.2, 77.6, 77.9, 78.3, 78.5].map((w) => trackStall(t, { withinPct: w })), [0, 1, 2, 0, 1], '+1.1 on the best is a gain')
 })
 
 test('of two models, the one that meets the criteria, else the larger share within', () => {
