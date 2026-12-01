@@ -18,7 +18,7 @@ import { StageBar, stageProgress, stageRows } from './Stages.tsx'
 import { Timeline } from './Timeline.tsx'
 import { useQueueInfo, useServerInfo } from './server.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
-import { clock, fmt, sendToJob, store, typing, usageOf } from './util.ts'
+import { clock, fmt, lastRun, sendToJob, store, typing, usageOf } from './util.ts'
 import { Viewer, type Marker, type ViewSnapshot, type ViewStats } from './Viewer.tsx'
 
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
@@ -203,7 +203,9 @@ export function App() {
   // The map follows the profile picked at the top, even before a snapshot is judged by it.
   const { profiles, defaultProfile, pricing } = useServerInfo()
   // Worked out once per event for the header and the usage card.
-  const usage = useMemo(() => usageOf(events, pricing), [events, pricing])
+  // The run in hand, and the job since its first run for the header's hint.
+  const usage = useMemo(() => usageOf(lastRun(events), pricing), [events, pricing])
+  const usageOfJob = useMemo(() => usageOf(events, pricing), [events, pricing])
   const profile = profiles.find((p) => p.name === (state.profile ?? defaultProfile))
   const profileTol = profile?.tolerance
   const view: ViewSnapshot | null = useMemo(
@@ -299,7 +301,7 @@ export function App() {
               </span>
               {running && state.stage && <span>{t.stage[state.stage]}</span>}
               <Elapsed state={state} />
-              <RunUsage usage={usage} />
+              <RunUsage usage={usage} job={usageOfJob} />
               <AgentPicker key={`agent:${jobId}`} jobId={jobId} state={state} events={events} />
               {profile && <span title={t.profile}>{t.profileOption(profile.label, profile.tolerance)}</span>}
               {!connected && running && <span className="warn">{t.disconnected}</span>}

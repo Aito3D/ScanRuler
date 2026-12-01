@@ -64,7 +64,9 @@ export function Timeline({
     const at = (seq: number) => snapAtOrAfter(snaps, seq)
     const bands = events.filter((e): e is JournalEvent<'stage.started'> => e.type === 'stage.started').map((e) => ({ stage: e.data.stage, from: at(e.seq) }))
     const errors = [...new Set(events.filter((e) => e.type === 'tool.result' && !e.data.ok).map((e) => at(e.seq)))]
-    return { bands, errors }
+    // Where the part was started again from the scan: the snapshots before are an earlier run's.
+    const runs = events.filter((e): e is JournalEvent<'job.started'> => e.type === 'job.started' && e.data.mode === 'fresh').slice(1).map((e) => ({ at: at(e.seq), attempt: e.data.attempt }))
+    return { bands, errors, runs }
   }, [snaps, events])
   if (!snaps.length) return <div className="timeline muted">{t.noSnapshots}</div>
   const N = snaps.length
@@ -151,6 +153,11 @@ export function Timeline({
           {snaps.map((sn, i) => (sn.data.afterTool.startsWith('checkpoint') ? <circle key={i} className="tl-check" cx={x(i)} cy={y(sn.data.metrics?.withinPct ?? lo)} r={0.9} /> : null))}
           {marks.errors.map((i) => (
             <line key={`e${i}`} className="tl-err" x1={x(i)} x2={x(i)} y1={27} y2={31} vectorEffect="non-scaling-stroke" />
+          ))}
+          {marks.runs.map((r) => (
+            <line key={`r${r.attempt}`} className="tl-run" x1={x(r.at)} x2={x(r.at)} y1={0} y2={34} vectorEffect="non-scaling-stroke">
+              <title>{t.runStart(r.attempt)}</title>
+            </line>
           ))}
           {chosenIdx >= 0 && (
             <line className="tl-chosen" x1={x(chosenIdx)} x2={x(chosenIdx)} y1={0} y2={31} vectorEffect="non-scaling-stroke">

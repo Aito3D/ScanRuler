@@ -244,6 +244,7 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 .tl-target { stroke: var(--ok); stroke-width: 0.25; stroke-dasharray: 1 0.8; }
 .tl-check { fill: #fff; }
 .tl-err { stroke: var(--err); stroke-width: 1.5; }
+.tl-run { stroke: var(--warn); stroke-width: 2; stroke-dasharray: 4 3; }
 .tl-cur { stroke: #fff; stroke-width: 1.5; }
 .tl-hover { stroke: #ffffff70; stroke-width: 1; }
 .tl-chosen { stroke: var(--ok); stroke-width: 2.5; }

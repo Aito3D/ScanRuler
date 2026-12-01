@@ -93,3 +93,11 @@ test('a long history renders, the floor following the bulk of the readings', () 
   // The first rough readings sit on the axis (y 30) instead of stretching the scale.
   assert.match(html, /<path class="tl-line" d="M0,30L/)
 })
+
+test('a part started again from the scan is marked where its new run begins', () => {
+  const started = (seq: number, attempt: number, mode = 'fresh') => ev(seq, 'job.started', { mode, attempt })
+  const html = timeline({ snaps, events: [started(1, 1), started(4, 2, 'correction'), started(6, 3)] })
+  assert.equal(html.match(/class="tl-run"/g)?.length, 1, 'the first run and a correction pass are not marked')
+  assert.match(html, /<title>Run 3 starts here: the part modelled again from the scan<\/title>/)
+  assert.doesNotMatch(timeline({ snaps, events: [started(1, 1)] }), /tl-run/)
+})

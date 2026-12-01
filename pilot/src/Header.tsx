@@ -22,10 +22,12 @@ export function Elapsed({ state, now }: { state: JobState; now?: number }) {
 }
 
 /** Next to the run time: the tokens used and the agent's turns (usageOf, worked out once for the page). */
-export function RunUsage({ usage: u }: { usage: Usage }) {
+export function RunUsage({ usage: u, job }: { usage: Usage; job?: Usage }) {
   if (!u.turns && !u.input) return null
+  // Earlier runs of the part are said in the hint, not added to this run's figures.
+  const earlier = job && job.input + job.output > u.input + u.output
   return (
-    <span className="run-usage" title={t.agent.usageHint}>
+    <span className="run-usage" title={earlier ? t.agent.usageRunHint(tokens(job.input + job.output), job.cost ? `${job.estimated ? '≈ ' : ''}${money(job.cost)}` : null) : t.agent.usageHint}>
       {tokens(u.input + u.output)} {t.tokensTotal} · {u.turns} {t.turns}
       {u.cost && <> · {u.estimated ? '≈ ' : ''}{money(u.cost)}</>}
     </span>

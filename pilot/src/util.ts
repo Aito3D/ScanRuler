@@ -84,6 +84,13 @@ export function useSaved<T>(key: string, initial: T): [T, Dispatch<SetStateActio
 
 export type UsageEvent = JournalEvent<'usage.recorded'>
 
+/** The run in hand: the events from the last start from the scan on. A correction pass carries its run on; a part
+ *  run again from scratch starts its count anew (four runs of one part once read as one bill). */
+export function lastRun(events: JournalEvent[]): JournalEvent[] {
+  const from = events.map((e) => e.type === 'job.started' && e.data.mode === 'fresh').lastIndexOf(true)
+  return from > 0 ? events.slice(from) : events
+}
+
 /** The run's token use, its cost as the claude CLI reckons it, else at the configured prices. */
 export function usageOf(events: JournalEvent[], pricing: ServerInfo['pricing']) {
   const all = events.filter((e): e is UsageEvent => e.type === 'usage.recorded')
