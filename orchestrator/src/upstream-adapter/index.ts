@@ -712,3 +712,18 @@ Questions already logged: ${before.questions.map((q) => `\n- ${q}`).join('') || 
     : 'Build this group only, check it with reverse_body_review, checkpoint, then end your turn with a one-line summary of what you built and what is left open. Do not call finish_job: the next session carries on.'
 }`
 }
+
+/** A snapshot's project made again: an earlier project loaded, the changes the agent made after it replayed in
+ *  order (a failed one too: the app does again what it did then), saved to `to`. Returns the feature list as the
+ *  snapshot's was read, for the caller to check against it. */
+export async function replayOnProject(up: Upstream, from: string, calls: { tool: string; args: Record<string, unknown> }[], to: string): Promise<unknown> {
+  await loadProjectForModelling(up, from)
+  for (const c of calls) await up.raw(c.tool, c.args)
+  await waitIdle(up)
+  const list = await up.call('reverse_feature_list', { detail: 'brief' })
+  await saveProject(up, to)
+  return list?.features ?? list
+}
+
+/** The upstream tools by name, as changesModel reads them. */
+export const toolsByName = async (up: Upstream) => new Map((await up.tools()).map((t) => [t.name, t]))

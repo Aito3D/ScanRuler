@@ -55,7 +55,7 @@ export function Timeline({
   const svg = useRef<SVGSVGElement>(null)
   const [hover, setHover] = useState<number | null>(null)
   /** The right-click menu: on which snapshot, where on the page, whether it asks to confirm, and its error. */
-  const [menu, setMenu] = useState<{ i: number; x: number; y: number; confirm: boolean; error: string | null } | null>(null)
+  const [menu, setMenu] = useState<{ i: number; x: number; y: number; confirm: boolean; error: string | null; sending?: boolean } | null>(null)
   useEffect(() => {
     if (!menu) return
     const close = (e: Event) => (e.type !== 'keydown' || (e as KeyboardEvent).key === 'Escape') && setMenu(null)
@@ -124,12 +124,15 @@ export function Timeline({
     setMenu({ i, x: e.clientX, y: e.clientY, confirm: false, error: null })
   }
   const menuSnap = menu ? snaps[menu.i] : null
-  // Only a snapshot saved with its STEP and project (a checkpoint's, mostly) can be the result.
-  const unusable = menuSnap && (!menuSnap.data.step || !menuSnap.data.project) ? t.chooseResult.noProject : null
+  // A snapshot with its STEP can be the result; one whose project was not kept has it made again on the server.
+  const unusable = menuSnap && !menuSnap.data.step ? t.chooseResult.noStep : null
+  const rebuilds = Boolean(menuSnap && !menuSnap.data.project)
   const takeIt = async () => {
     if (!menu || !menuSnap) return
+    // A rebuild takes up to a minute: the button holds until the answer, so it is not sent twice.
+    setMenu({ ...menu, sending: true, error: null })
     const error = await onChoose!(menuSnap.data.n)
-    setMenu(error ? { ...menu, error } : null)
+    setMenu(error ? { ...menu, sending: false, error } : null)
   }
   return (
     <div className="timeline">
@@ -245,8 +248,9 @@ export function Timeline({
           {menu.confirm ? (
             <>
               <p className="small">{t.chooseResult.confirmText(menuSnap.data.n, snaps.filter((x) => x.data.n > menuSnap.data.n).length)}</p>
+              {rebuilds && <p className="muted small">{t.chooseResult.rebuild}</p>}
               <div className="row">
-                <button className="good" role="menuitem" onClick={takeIt}>
+                <button className="good" role="menuitem" onClick={takeIt} disabled={menu.sending}>
                   {t.chooseResult.confirm}
                 </button>
                 <button onClick={() => setMenu(null)}>{t.controls.cancel}</button>

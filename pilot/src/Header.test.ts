@@ -84,8 +84,8 @@ test('a failed job offers its snapshot on show as the good part, when it can be 
   const rescue = (o: { usable?: boolean; serving?: boolean } = {}) =>
     render(h(Rescue, { n: 95, usable: o.usable ?? true, later: 0, serving: o.serving ?? true, onChoose: async () => null }))
   assert.match(rescue(), /<button class="good" title="The model of snapshot 95 is right[^"]*">Good part ✓<\/button>/)
-  // No project saved with it, or no queue to write the choice: said, and the button is off.
-  assert.match(rescue({ usable: false }), /<button class="good" disabled="" title="No project was saved with this snapshot[^"]*">/)
+  // No STEP saved with it, or no queue to write the choice: said, and the button is off.
+  assert.match(rescue({ usable: false }), /<button class="good" disabled="" title="No STEP was saved with this snapshot[^"]*">/)
   assert.match(rescue({ serving: false }), /<button class="good" disabled="" title="Choosing a final part needs the queue[^"]*">/)
 })
 

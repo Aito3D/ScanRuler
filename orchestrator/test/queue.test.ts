@@ -64,9 +64,11 @@ test('only a result that needs review is approved, and it is then done', () => {
   assert.throws(() => q.approve(id), /done/, 'once only')
 })
 
-test('an earlier snapshot with its STEP and project becomes the result of an ended job', () => {
+test('an earlier snapshot with its STEP and project becomes the result of an ended job', async () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-choose-'))
-  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
+  const rebuilt: number[] = []
+  const rebuild = async (_: unknown, n: number) => (rebuilt.push(n), join(root, `rebuilt-${n}.scanruler`))
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL), rebuild })
   writeFileSync(join(root, 'part.stl'), 'solid')
   const id = q.add(join(root, 'part.stl'), 'part.stl')
   const journal = new Journal(join(root, 'jobs', id, 'journal.jsonl'))
@@ -80,11 +82,13 @@ test('an earlier snapshot with its STEP and project becomes the result of an end
   const later = join(root, 'jobs', id, 'snapshots', '3')
   mkdirSync(later, { recursive: true })
   journal.append('snapshot.created', { n: 3, afterTool: 'x', dir: later, model: null, step: null, project: null, features: null, metrics: null, scanPose: null })
-  assert.throws(() => q.choose(id, 1), /running: stop it first/)
+  await assert.rejects(q.choose(id, 1), /running: stop it first/)
   journal.append('job.finished', { status: 'needs_review', step: 'last.step', project: 'last.scanruler', durationMs: 1, reason: 'stopped by the person' })
-  assert.throws(() => q.choose(id, 2), /no STEP and project/)
-  assert.throws(() => q.choose(id, 9), /no snapshot 9/)
-  q.choose(id, 1, 'choose-rid-1')
+  await assert.rejects(q.choose(id, 3), /no STEP saved/)
+  await assert.rejects(q.choose(id, 9), /no snapshot 9/)
+  assert.deepEqual(rebuilt, [], 'nothing rebuilt for a refused choice')
+  await q.choose(id, 1, 'choose-rid-1')
+  assert.deepEqual(rebuilt, [], 'a snapshot with its project is taken as it is')
   const s = jobState(journal.events())
   assert.deepEqual([s.status, s.endReason, s.chosenSnapshot, s.lastResult, s.rids.has('choose-rid-1')], ['done', 'approved', 1, { step: join(root, 's1.step'), project: join(root, 'p1.scanruler') }, true])
   assert.deepEqual(keptSnapshots(journal.events()).map((e) => e.data.n), [1], 'the later snapshots leave the history')
@@ -93,6 +97,21 @@ test('an earlier snapshot with its STEP and project becomes the result of an end
   // A pass after the choice adds snapshots that stay, past a cut made before them.
   snap(4, null, null)
   assert.deepEqual(keptSnapshots(journal.events()).map((e) => e.data.n), [1, 4])
+})
+
+test('a snapshot with a STEP but no project kept has its project made again, then becomes the result', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-choose-rebuild-'))
+  const rebuild = async (_: unknown, n: number) => join(root, `rebuilt-${n}.scanruler`)
+  const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL), rebuild })
+  writeFileSync(join(root, 'part.stl'), 'solid')
+  const id = q.add(join(root, 'part.stl'), 'part.stl')
+  const journal = new Journal(join(root, 'jobs', id, 'journal.jsonl'))
+  writeFileSync(join(root, 's2.step'), 'x')
+  journal.append('job.started', { mode: 'fresh', attempt: 1 })
+  journal.append('snapshot.created', { n: 2, afterTool: 'x', dir: root, model: null, step: join(root, 's2.step'), project: join(root, 'gone.scanruler'), features: null, metrics: null, scanPose: null })
+  journal.append('job.finished', { status: 'needs_review', step: 'last.step', project: 'last.scanruler', durationMs: 1, reason: 'stopped by the person' })
+  await q.choose(id, 2)
+  assert.deepEqual(jobState(journal.events()).lastResult, { step: join(root, 's2.step'), project: join(root, 'rebuilt-2.scanruler') })
 })
 
 test('a queued job put on hold keeps its place, is kept in queue.json, and only a queued job is held', () => {
@@ -173,6 +192,26 @@ test('a paused job whose resume waits for a slot holds it: no queued job takes i
   assert.equal(inside.slotFree(), false, 'its resume waits: the slot is its own')
   a.append('job.resumed', { rid: 'resume-rid-1' })
   assert.equal(inside.slotFree(), false, 'running')
+})
+
+test('a queue paused for API credit still starts a job billed to the subscription', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eitri-credit-'))
+  const config = loadConfig(NO_LOCAL)
+  config.auth.mode = 'api_key'
+  config.auth.queueMode = null
+  const q = new Queue({ agent: 'mock', auth: 'api_key', root, config })
+  const job = (id: string, auth?: 'subscription' | 'api_key') => {
+    const j = new Journal(join(root, 'jobs', id, 'journal.jsonl'))
+    j.append('job.created', { jobId: id, scan: '/s.stl', units: 'mm' })
+    if (auth) j.append('job.agent_set', { model: null, auth })
+  }
+  job('key', 'api_key')
+  job('sub', 'subscription')
+  job('default')
+  const billable = (id: string) => (q as unknown as { billable(id: string): boolean }).billable(id)
+  assert.deepEqual(['key', 'sub', 'default'].map(billable), [true, true, true], 'not paused: all')
+  q.pause('API credit exhausted')
+  assert.deepEqual(['key', 'sub', 'default'].map(billable), [false, true, false], 'the key ran dry: only the subscription job')
 })
 
 test('at start the queue sweeps what a crash left in inbox/taken/ that no job names', async () => {

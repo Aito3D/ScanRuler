@@ -104,6 +104,65 @@ export interface BriefQuestion {
 export const briefOf = (brief: string, questions: BriefQuestion[]) =>
   [brief.trim(), ...questions.map((q) => `${q.question} ${q.answer}`)].filter(Boolean).join('\n').slice(0, 4000)
 
+/** The brief's intake: an agent looks at a scan and the line written so far, drafts the brief and asks what it cannot see.
+ *  `draft(query, body)`: the scan as `body`, or named in `query` (job=<id>, a job's own scan). */
+export function useIntake(setBrief: (b: string) => void, setError: (e: string | null) => void) {
+  const [questions, setQuestions] = useState<BriefQuestion[]>([])
+  const [views, setViews] = useState<string | null>(null)
+  const [drafting, setDrafting] = useState<AbortController | null>(null)
+  const draft = async (query: Record<string, string>, body: Blob | null = null) => {
+    const ac = new AbortController()
+    setDrafting(ac)
+    setError(null)
+    try {
+      // The content type even with no body: it needs a CORS preflight, so no other site can start an intake.
+      const r = await fetch(`/api/intake?${new URLSearchParams(query)}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body, signal: ac.signal })
+      const res = (await r.json().catch(() => ({}))) as { brief?: string; questions?: BriefQuestion[]; views?: string | null; error?: string }
+      if (!r.ok || !res.brief) throw new Error(res.error ?? String(r.status))
+      setBrief(res.brief)
+      setQuestions(res.questions ?? [])
+      setViews(res.views ?? null)
+    } catch (e) {
+      if (!ac.signal.aborted) setError(t.brief.intakeFailed(e instanceof Error ? e.message : String(e)))
+    } finally {
+      setDrafting(null)
+    }
+  }
+  const reset = () => {
+    drafting?.abort()
+    setQuestions([])
+    setViews(null)
+  }
+  return { questions, setQuestions, views, drafting, draft, reset }
+}
+
+/** The intake's button and, once it has drafted, its questions with the answer each would assume. */
+export function IntakeFields({ intake, onDraft, disabled }: { intake: ReturnType<typeof useIntake>; onDraft: () => void; disabled: boolean }) {
+  const { questions, setQuestions, drafting } = intake
+  return (
+    <>
+      <div className="intake">
+        <button onClick={drafting ? () => drafting.abort() : onDraft} disabled={disabled}>
+          {drafting ? t.brief.intakeStop : t.brief.intake}
+        </button>
+        <small className="muted">{drafting ? t.brief.intakeBusy : t.brief.intakeHint}</small>
+      </div>
+      {questions.map((q, i) => (
+        <label className="field" key={q.question}>
+          <span>{q.question}</span>
+          <select value={q.answer} onChange={(e) => setQuestions(questions.map((x, j) => (j === i ? { ...x, answer: e.target.value } : x)))} disabled={disabled}>
+            {q.options.map((o) => (
+              <option key={o} value={o}>
+                {o}
+              </option>
+            ))}
+          </select>
+        </label>
+      ))}
+    </>
+  )
+}
+
 /** The row a scan shows in the queue while it is being sent, before the server has made its job. */
 const sendingRow = (file: File, i: number, profile: string): JobSummary => ({
   // Two files of one name are two rows: the list keys rows by id.
@@ -136,10 +195,6 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
   const [model, setModel] = useState('')
   const [auth, setAuth] = useState('')
   const [brief, setBrief] = useState('')
-  /** The intake's questions and the views it looked at; the call while it runs. */
-  const [questions, setQuestions] = useState<BriefQuestion[]>([])
-  const [views, setViews] = useState<string | null>(null)
-  const [drafting, setDrafting] = useState<AbortController | null>(null)
   const [open, setOpen] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   /** Only what the person picked: left empty, the server applies its default as it stands when the scan arrives. */
@@ -149,6 +204,8 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
   const [sending, setSending] = useState<{ i: number; p: number } | null>(null)
   const [sent, setSent] = useState<Set<number>>(new Set())
   const [error, setError] = useState<string | null>(null)
+  const intake = useIntake(setBrief, setError)
+  const { questions, views, drafting } = intake
   const [dragging, setDragging] = useState(false)
   const xhr = useRef<XMLHttpRequest | null>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -207,29 +264,10 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
     setFiles([])
     setSent(new Set())
     setError(null)
-    drafting?.abort()
-    setQuestions([])
-    setViews(null)
+    intake.reset()
   }
   /** The intake looks at the one scan and the line written so far, and puts its draft in the brief. */
-  const draft = async () => {
-    const ac = new AbortController()
-    setDrafting(ac)
-    setError(null)
-    try {
-      const q = new URLSearchParams({ name: files[0].name, line: brief.trim(), ...(profile ? { profile } : {}) })
-      const r = await fetch(`/api/intake?${q}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: files[0], signal: ac.signal })
-      const body = (await r.json().catch(() => ({}))) as { brief?: string; questions?: BriefQuestion[]; views?: string | null; error?: string }
-      if (!r.ok || !body.brief) throw new Error(body.error ?? String(r.status))
-      setBrief(body.brief)
-      setQuestions(body.questions ?? [])
-      setViews(body.views ?? null)
-    } catch (e) {
-      if (!ac.signal.aborted) setError(t.brief.intakeFailed(e instanceof Error ? e.message : String(e)))
-    } finally {
-      setDrafting(null)
-    }
-  }
+  const draft = () => intake.draft({ name: files[0].name, line: brief.trim(), ...(profile ? { profile } : {}) }, files[0])
   // Optimistic: the dialog closes and every scan shows in the queue at once. A refused one
   // takes its row and the unsent ones' rows away and reopens the dialog with them.
   const send = async () => {
@@ -265,8 +303,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
     setFiles([])
     setSent(new Set())
     setBrief('')
-    setQuestions([])
-    setViews(null)
+    intake.reset()
     if (last) onAdded(last)
   }
 
@@ -319,26 +356,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
             <span>{t.brief.label}</span>
             <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} disabled={Boolean(sending || drafting)} />
           </label>
-          {files.length === 1 && (
-            <div className="intake">
-              <button onClick={drafting ? () => drafting.abort() : draft} disabled={Boolean(sending)}>
-                {drafting ? t.brief.intakeStop : t.brief.intake}
-              </button>
-              <small className="muted">{drafting ? t.brief.intakeBusy : t.brief.intakeHint}</small>
-            </div>
-          )}
-          {questions.map((q, i) => (
-            <label className="field" key={q.question}>
-              <span>{q.question}</span>
-              <select value={q.answer} onChange={(e) => setQuestions(questions.map((x, j) => (j === i ? { ...x, answer: e.target.value } : x)))} disabled={Boolean(sending)}>
-                {q.options.map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))}
+          {files.length === 1 && <IntakeFields intake={intake} onDraft={draft} disabled={Boolean(sending)} />}
           <label className="field">
             <span>{t.profile}</span>
             <select value={profile || defaultProfile || ''} onChange={(e) => setProfile(e.target.value)} disabled={Boolean(sending)} autoFocus>

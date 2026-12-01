@@ -60,12 +60,12 @@ test('each empty job state is its own', () => {
   assert.deepEqual([b.rids.size, b.notes.length, b.chosenSnapshot], [0, 0, null])
 })
 
-test('the queue will not choose for a job that has not run', () => {
+test('the queue will not choose for a job that has not run', async () => {
   const root = mkdtempSync(join(tmpdir(), 'eitri-choose-'))
   const q = new Queue({ agent: 'mock', auth: 'subscription', root, config: loadConfig(NO_LOCAL) })
   writeFileSync(join(root, 'part.stl'), 'solid')
   const id = q.add(join(root, 'part.stl'), 'part.stl')
-  assert.throws(() => q.choose(id, 1), /has not run/)
+  await assert.rejects(q.choose(id, 1), /has not run/)
 })
 
 // The pilot server, over jobs on disk.
@@ -89,7 +89,7 @@ function fakeQueue(chosen: unknown[], fail?: string): QueueControl {
     requeue() {},
     restart() {},
     approve: (jobId) => chosen.push(['approve', jobId]),
-    choose: (jobId, n, rid) => {
+    choose: async (jobId, n, rid) => {
       if (fail) throw new Error(fail)
       chosen.push([jobId, n, rid])
     },

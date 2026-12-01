@@ -269,7 +269,7 @@ export function Rescue({ n, usable, later, serving, onChoose }: { n: number; usa
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => setConfirming(false), [n])
-  const blocked = !usable ? t.chooseResult.noProject : !serving ? t.chooseResult.needsServe : null
+  const blocked = !usable ? t.chooseResult.noStep : !serving ? t.chooseResult.needsServe : null
   const go = async () => {
     setSending(true)
     setError(await onChoose(n))

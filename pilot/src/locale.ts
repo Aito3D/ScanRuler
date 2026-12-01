@@ -284,7 +284,8 @@ export const t = {
       `Snapshot ${n} becomes the job's result: its STEP and project, and the job is approved. A correction pass starts from it.${later ? ` The ${later === 1 ? 'snapshot' : `${later} snapshots`} after it ${later === 1 ? 'is' : 'are'} deleted from the history, for good.` : ''}`,
     final: 'final part',
     mark: (n: number) => `Snapshot ${n}: the final part, chosen by hand`,
-    noProject: 'No project was saved with this snapshot: only a checkpoint’s can be the result.',
+    noStep: 'No STEP was saved with this snapshot: it cannot be the result.',
+    rebuild: 'Its project was not kept: it is made again from the last one before it and the changes after (up to a minute).',
     stopFirst: 'The job is running: stop it first, then choose its final part.',
     notRun: 'The job has not run yet.',
     needsServe: 'Choosing a final part needs the queue: start Eitri with eitri serve.',
@@ -508,6 +509,7 @@ export const t = {
   profile: 'Profile',
   report: 'Report',
   stepHint: 'Download the exported STEP (B-rep solids, for CAD)',
+  stepSnapshotHint: (n: number) => `Download the STEP of snapshot ${n}, the model on show (B-rep solids, for CAD)`,
   criteria: 'Exit criteria',
   criteriaPending: 'Not judged yet.',
   criterion: {

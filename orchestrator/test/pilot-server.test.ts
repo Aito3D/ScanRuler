@@ -72,7 +72,7 @@ test('a scan sent from the window becomes a queued job; nothing else is taken', 
     requeue() {},
     restart() {},
     approve: (jobId: string) => (added.approved = jobId),
-    choose() {},
+    async choose() {},
     remove() {},
     setProfile: (_: string, p: string) => (added.profile = p),
     setAgent: (_: string, model: string | null, auth: string | null) => (added.agent = [model, auth]),
@@ -282,6 +282,16 @@ test('the intake drafts a brief from the uploaded scan and the line, and keeps n
     assert.equal(await post(port, '/api/intake?name=pompe.txt', 'x', bin), 400)
     assert.equal(await post(port, '/api/intake?name=pompe.stl&profile=nope', 'x', bin), 400)
     assert.equal(await post(port, '/api/intake?name=pompe.stl', '', bin), 400, 'an empty scan')
+    // A restart drafts from the job's own scan, read where it is: nothing is sent, nothing is copied.
+    const scan = join(root, 'kept.stl')
+    writeFileSync(scan, 'solid kept')
+    new Journal(join(root, 'jobs', 'restarted', 'journal.jsonl')).append('job.created', { jobId: 'restarted', scan, units: 'mm' })
+    assert.equal(await post(port, '/api/intake?job=restarted&line=again', '', bin), 200)
+    assert.deepEqual([seen.scan, seen.bytes, seen.line], [scan, 'solid kept', 'again'])
+    assert.ok(existsSync(scan), 'the job keeps its scan')
+    assert.equal(await post(port, '/api/intake?job=waiting', '', bin), 404, 'a job whose scan is not there')
+    assert.equal(await post(port, '/api/intake?job=..', '', bin), 404)
+    assert.equal(await post(port, '/api/intake?job=restarted', '', { origin: `http://127.0.0.1:${port}` }), 403, 'without the type that needs a preflight')
   } finally {
     await pilot.close()
   }

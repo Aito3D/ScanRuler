@@ -134,6 +134,8 @@ export function App() {
   const live = chosen === null
   const snapIdx = live ? snaps.length - 1 : snaps.findIndex((s) => s.data.n === chosen)
   const snap = snaps[snapIdx]
+  // The STEP of the model on show: a snapshot's while the job runs or the timeline is scrubbed back, else the exported result.
+  const snapStep = Boolean(snap?.data.step) && (running || !live || !state.lastResult)
   /** A snapshot taken as the job's result, approved: from the timeline's menu, or the Good part button of a failed job. */
   const chooseResult = (n: number) => {
     const s = snaps.find((x) => x.data.n === n)!
@@ -286,15 +288,19 @@ export function App() {
         />
         {jobId && <ProfilePicker key={`profile:${jobId}`} jobId={jobId} state={state} />}
         {jobId && state.lastResult && (
-          <>
-            <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/report.md`} target="_blank" rel="noreferrer">
-              {t.report}
-            </a>
-            <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/model.step`} download title={t.stepHint}>
-              {t.stepButton}
-            </a>
-          </>
+          <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/report.md`} target="_blank" rel="noreferrer">
+            {t.report}
+          </a>
         )}
+        {jobId && (snapStep ? (
+          <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/snapshots/${snap.data.n}/model.step`} download={`${jobId}-snapshot-${snap.data.n}.step`} title={t.stepSnapshotHint(snap.data.n)}>
+            {t.stepButton}
+          </a>
+        ) : state.lastResult && (
+          <a className="button" href={`/api/jobs/${encodeURIComponent(jobId)}/model.step`} download title={t.stepHint}>
+            {t.stepButton}
+          </a>
+        ))}
         {notify.supported && (
           <button className={`icon-btn${notify.on ? ' active' : ''}`} onClick={notify.toggle} title={notify.on ? t.notifyOn : t.notifyOff} aria-label={notify.on ? t.notifyOn : t.notifyOff} aria-pressed={notify.on}>
             <Icon name={notify.on ? 'bell' : 'bellOff'} />
@@ -308,7 +314,7 @@ export function App() {
           <Rescue
             key={`rescue:${jobId}`}
             n={snap.data.n}
-            usable={Boolean(snap.data.step && snap.data.project)}
+            usable={Boolean(snap.data.step)}
             later={snaps.length - 1 - snapIdx}
             serving={queueInfo.serving}
             onChoose={chooseResult}

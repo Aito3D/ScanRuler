@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The scan picked to be sent, in 3D before it is queued: turn it to see what to say in the brief.
+// The scan picked to be sent, in 3D before it is queued: turn it to see what to say in the brief. Or, from `url`, a job's
+// scan as the server meshes it for the viewer (scan.bin), for its restart.
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { t } from './locale.ts'
 import { readStl } from './scanCheck.ts'
 
-export function ScanPreview({ file }: { file: File }) {
+export function ScanPreview({ file, url }: { file?: File; url?: string }) {
   const host = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<'loading' | 'shown' | 'none'>('loading')
   useEffect(() => {
@@ -42,11 +43,26 @@ export function ScanPreview({ file }: { file: File }) {
     const geometry = new THREE.BufferGeometry()
     const material = new THREE.MeshStandardMaterial({ color: '#4a90b0', roughness: 0.6, metalness: 0.1 })
     // shortcut: read on the main thread (a 75 MB STL holds it a fraction of a second) and STL only, as the scan check; move to the check's worker if it stutters.
-    file.arrayBuffer().then((buf) => {
+    const read: Promise<boolean> = url
+      ? fetch(url)
+          .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+          .then((buf) => {
+            // scan.bin: vertex and index counts, then the positions, then the indices (as scanWorker reads it).
+            const [vertices, indices] = new Uint32Array(buf, 0, 2)
+            if (!vertices || !indices) return false
+            geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buf, 8, vertices * 3), 3))
+            geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(buf, 8 + vertices * 12, indices), 1))
+            return true
+          })
+      : file!.arrayBuffer().then((buf) => {
+          const tri = file!.name.toLowerCase().endsWith('.stl') ? readStl(buf) : null
+          if (!tri?.length) return false
+          geometry.setAttribute('position', new THREE.BufferAttribute(tri, 3))
+          return true
+        })
+    read.then((ok) => {
       if (gone) return
-      const tri = file.name.toLowerCase().endsWith('.stl') ? readStl(buf) : null
-      if (!tri?.length) return setState('none')
-      geometry.setAttribute('position', new THREE.BufferAttribute(tri, 3))
+      if (!ok) return setState('none')
       geometry.computeVertexNormals()
       geometry.computeBoundingSphere()
       const { center, radius } = geometry.boundingSphere!
@@ -69,7 +85,7 @@ export function ScanPreview({ file }: { file: File }) {
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [file])
+  }, [file, url])
   return (
     <div className="scan-preview" ref={host} title={t.addScan.previewHint}>
       {state !== 'shown' && <span className="muted small">{state === 'loading' ? t.addScan.previewLoading : t.addScan.previewNone}</span>}

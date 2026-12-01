@@ -617,6 +617,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     journal.append('stage.finished', { stage: 'build', ok: agent?.ok ?? false })
     log(agent ? `agent finished: ${agent.ok ? 'ok' : 'not ok'}, ${agent.turns} turns` : 'stopped before the agent started')
 
+    // The key ran dry before anything was built: said so, not run through validate and export to read as the agent's failure.
+    if (creditExhausted && (await bodyCount(up)) === 0) throw new Error('API credit exhausted before a solid was built: the job goes back to the queue.')
     // Validate, then correct: an agent pass on what is still short. (A numeric refit pass, no LLM, kept 0 of 42 tries on real jobs: gone.)
     journal.append('stage.started', { stage: 'validate' })
     let v = await check('final', 0, 'final-0')

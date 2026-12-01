@@ -108,7 +108,7 @@ export interface QueueControl {
   /** From the scan, from scratch; a running or paused job is stopped first. */
   restart(jobId: string, settings?: { profile?: string; model?: string | null; auth?: 'subscription' | 'api_key' | null; agentSet?: boolean; brief?: string }): void
   approve(jobId: string, rid?: string): void
-  choose(jobId: string, n: number, rid?: string): void
+  choose(jobId: string, n: number, rid?: string): Promise<void>
   remove(jobId: string): void
   setProfile(jobId: string, profile: string, rid?: string): void
   setAgent(jobId: string, model: string | null, auth: 'subscription' | 'api_key' | null, rid?: string): void
@@ -377,17 +377,29 @@ export async function startPilotServer({
         return send(res, 202, '{}')
       }
       // POST /api/intake?name=<file>&line=<text>[&profile=<p>], the scan's bytes as the body: a draft brief, no job.
+      // Or ?job=<id>, no body: from that job's own scan, for its restart.
       if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'intake' && parts.length === 2) {
         // As a scan's upload: raw bytes from our own Origin only.
         if (!/^application\/octet-stream\b/.test(req.headers['content-type'] ?? '') || (req.headers.origin !== undefined && req.headers.origin !== `http://${req.headers.host}`))
           return send(res, 403, '{"error":"send the scan from the pilot window"}')
         if (!intake) return send(res, 503, '{"error":"no intake: start Eitri with eitri serve"}')
-        const name = basename(url.searchParams.get('name') ?? '').replace(/[^\w.\- ]+/g, '_').replace(/^\.+/, '')
-        if (!name || !SCAN_EXTENSIONS.includes(extname(name).toLowerCase())) return send(res, 400, JSON.stringify({ error: `a scan file: ${SCAN_EXTENSIONS.join(', ')}` }))
         const profile = url.searchParams.get('profile') || null
         if (profile && !profiles.some((p) => p.name === profile)) return send(res, 400, JSON.stringify({ error: `no profile ${profile}` }))
         const line = (url.searchParams.get('line') ?? '').trim()
         if (line.length > NOTE_TEXT_MAX) return send(res, 400, JSON.stringify({ error: `line: up to ${NOTE_TEXT_MAX} characters` }))
+        const jobId = url.searchParams.get('job')
+        if (jobId !== null) {
+          const dir = jobDir(jobId)
+          const scan = dir && existsSync(dir) ? jobState(eventsOf(dir)).scan : null
+          if (!scan || !existsSync(scan)) return send(res, 404, JSON.stringify({ error: `no scan for job ${jobId}` }))
+          try {
+            return send(res, 200, JSON.stringify(await intake(scan, line, profile)))
+          } catch (e) {
+            return send(res, 502, JSON.stringify({ error: `intake: ${e instanceof Error ? e.message : String(e)}` }))
+          }
+        }
+        const name = basename(url.searchParams.get('name') ?? '').replace(/[^\w.\- ]+/g, '_').replace(/^\.+/, '')
+        if (!name || !SCAN_EXTENSIONS.includes(extname(name).toLowerCase())) return send(res, 400, JSON.stringify({ error: `a scan file: ${SCAN_EXTENSIONS.join(', ')}` }))
         if (Number(req.headers['content-length'] ?? 0) > UPLOAD_MAX) return send(res, 413, '{"error":"scan too large"}')
         // shortcut: the scan is sent again when the job is queued (one more local upload), rather than kept here and named by a token.
         const dir = mkdtempSync(join(tmpdir(), 'eitri-intake-scan-'))
@@ -467,7 +479,7 @@ export async function startPilotServer({
         if (request.type === 'choose') {
           if (!queue) return send(res, 503, '{"error":"no queue: start Eitri with eitri serve"}')
           try {
-            queue.choose(parts[2], request.n, request.rid)
+            await queue.choose(parts[2], request.n, request.rid)
           } catch (e) {
             return send(res, 409, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }))
           }

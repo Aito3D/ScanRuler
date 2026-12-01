@@ -11,6 +11,7 @@ import { appendRequest, parseRequest } from './inbox.ts'
 import { cachedJobState, Journal, JOB_ID, jobState, journalOf, readJournal, type JobState, type JournalEvent } from './journal.ts'
 import type { EventMap } from '../../shared/src/journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
+import { rebuildSnapshotProject } from './rebuild.ts'
 import { createJob, jobOwner, recoverJob, startQueuedJob, type RunOptions } from './run.ts'
 import type { Config } from './config.ts'
 import { readBilling } from './billing.ts'
@@ -25,6 +26,8 @@ export interface QueueOptions extends RunOptions {
   inboxDir?: string
   pollMs?: number
   config: Config
+  /** Makes a snapshot's missing project again; the real one starts a headless app (tests pass their own). */
+  rebuild?: (events: JournalEvent[], n: number) => Promise<string>
 }
 
 const alive = (pid: number) => {
@@ -211,16 +214,26 @@ export class Queue {
   }
 
   /** An earlier snapshot taken as the result of an ended job (the agent went past the good part): its STEP and
-   *  project become the result, a correction pass starts from it, and the job is done. */
-  choose(jobId: string, n: number, rid?: string) {
-    const s = this.stateOf(jobId)
-    if (s.status === 'running' || s.status === 'paused') throw new Error(`${jobId} is ${s.status}: stop it first, then choose its result`)
-    if (s.status === 'queued') throw new Error(`${jobId} has not run`)
+   *  project become the result, a correction pass starts from it, and the job is done. A snapshot whose project
+   *  was not kept has it made again first (rebuild.ts). */
+  async choose(jobId: string, n: number, rid?: string) {
+    const endedOnly = () => {
+      const s = this.stateOf(jobId)
+      if (s.status === 'running' || s.status === 'paused') throw new Error(`${jobId} is ${s.status}: stop it first, then choose its result`)
+      if (s.status === 'queued') throw new Error(`${jobId} has not run`)
+    }
+    endedOnly()
     const journal = new Journal(journalOf(this.o.root, jobId))
-    const snap = journal.events().find((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created' && e.data.n === n)
+    const snap = keptSnapshots(journal.events()).find((e) => e.data.n === n)
     if (!snap) throw new Error(`no snapshot ${n}`)
-    const { step, project } = snap.data
-    if (!step || !existsSync(step) || !project || !existsSync(project)) throw new Error(`snapshot ${n} has no STEP and project saved: only a checkpoint's can be the result`)
+    const { step } = snap.data
+    if (!step || !existsSync(step)) throw new Error(`snapshot ${n} has no STEP saved: it cannot be the result`)
+    let project = snap.data.project
+    if (!project || !existsSync(project)) {
+      project = await (this.o.rebuild ?? rebuildSnapshotProject)(journal.events(), n)
+      // The rebuild takes a while: the job may have been queued or started meanwhile.
+      endedOnly()
+    }
     // The history past the good part goes: its snapshots leave the timeline and their folders are deleted.
     const later = keptSnapshots(journal.events()).filter((e) => e.data.n > n)
     journal.append('job.result_chosen', { n, step, project, dropped: later.map((e) => e.data.n), ...(rid ? { rid } : {}) })
@@ -410,7 +423,7 @@ export class Queue {
       if (recover && !['running', 'paused'].includes(this.stateOf(recover).status)) recover = undefined
       // A job just started is still queued in its journal until its run writes job.started: running keeps it from starting twice.
       // Nor one an `eitri run` owns: it is queued in its journal only until that process writes job.started.
-      const next = recover ?? (free && !this.paused ? this.order().find((id) => !this.running.has(id) && !this.held.has(id) && !jobOwner(join(this.o.root, 'jobs', id))) : undefined)
+      const next = recover ?? (free ? this.order().find((id) => this.billable(id) && !this.running.has(id) && !this.held.has(id) && !jobOwner(join(this.o.root, 'jobs', id))) : undefined)
       if (!next) {
         await new Promise<void>((done) => {
           this.wake = done
@@ -442,10 +455,19 @@ export class Queue {
     return true
   }
 
+  /** The pause is the API key's (its credit ran out): a job billed to the subscription needs none, so it still starts. */
+  private billable(id: string) {
+    return !this.paused || (this.stateOf(id).agentAuth ?? this.defaultAuth()) === 'subscription'
+  }
+
+  private defaultAuth() {
+    return readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
+  }
+
   private async runOne(next: string, recover: boolean) {
     // The credit fallback wins over the job's own choice: a key run dry cannot pay for it.
     const authOverride = () => this.authOverride
-    const defaultAuth = () => readBilling(this.o.root).defaultAuth ?? this.o.config.auth.queueMode ?? this.o.config.auth.mode
+    const defaultAuth = () => this.defaultAuth()
     const auth = this.authOverride ?? this.stateOf(next).agentAuth ?? defaultAuth()
     // A paused job resumes only into a free slot (it waits, paused, for one): resuming never runs past maxParallel.
     const mayResume = () => this.busy < this.o.config.queue.maxParallel
