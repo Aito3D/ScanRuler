@@ -302,14 +302,27 @@ export interface LinearLaw {
  *  must); a line from the first end to the other, where they spread past
  *  that about the median but each lies within two sigmas of the line;
  *  neither. Sigma is each place's own with the places' pooled. */
+/** A radius is taken to run along its edge from this many places read, where the line leaves under this share of
+ *  the scatter about one radius and its ends differ by this at least (or a tenth of the radius). */
+const RUN_PLACES = 5
+const RUN_SHARE = 0.6
+const RUN_LEAST = 0.2
+/** A long edge is read at more places by default: enough to tell a radius that runs from one that only scatters. */
+const LONG_EDGE = 10
+const LONG_STATIONS = 7
+
 export function lawOf(stations: readonly EdgeStation[], value: number, linear: LinearLaw | null): { kind: 'one' | 'line' | 'neither'; radius: [number, number] } {
   const read = stations.filter((x): x is EdgeStation & { radius: number; sigma: number } => x.radius !== null && x.sigma !== null)
   const pooled = 1 / Math.sqrt(read.reduce((a, x) => a + 1 / Math.max(x.sigma, 1e-9) ** 2, 0))
   const sigma = read.length > 1 ? 1.2533 * pooled : pooled
   const near = (at: (t: number) => number) => read.every((x) => Math.abs(x.radius - at(x.t)) <= 2 * Math.hypot(x.sigma, sigma))
-  if (near(() => value)) return { kind: 'one', radius: [value, value] }
   const [a, b] = linear?.radius ?? [0, 0]
-  if (linear && a > 0 && b > 0 && near((t) => a + (b - a) * t)) return { kind: 'line', radius: [a, b] }
+  // A round that runs, though each place alone lies within its own noise of the middle one: over enough places to
+  // tell (a line through three always fits better), the line leaves well under the scatter about one radius, and
+  // its ends differ by more than a rounding. On a noisy scan R3.5 running to R5.4 read as one R4.2 without this.
+  const runs = linear !== null && a > 0 && b > 0 && read.length >= RUN_PLACES && linear.rms < RUN_SHARE * linear.medianRms && Math.abs(b - a) >= Math.max(RUN_LEAST, 0.1 * value)
+  if (!runs && near(() => value)) return { kind: 'one', radius: [value, value] }
+  if (linear && a > 0 && b > 0 && (runs || near((t) => a + (b - a) * t))) return { kind: 'line', radius: [a, b] }
   return { kind: 'neither', radius: [value, value] }
 }
 
@@ -360,7 +373,7 @@ export const filletRead: Command<{ body: Ref; edges: EdgePickIn[]; shape?: 'roun
       body: bodyRef,
       edges: arr(edgePick, 'The edges, as a fillet picks them.', { minItems: 1 }),
       shape: enumOf(['round', 'chamfer'] as const, 'What to read: a round (default) or a chamfer.'),
-      stations: int(`Stations along each edge; ${STATIONS} by default, ${FREE_STATIONS} on an edge read off the mesh.`, { minimum: 1, maximum: 9 }),
+      stations: int(`Stations along each edge; ${STATIONS} by default (${LONG_STATIONS} on a round’s edge of ${LONG_EDGE} or longer, enough to tell a radius that runs along it), ${FREE_STATIONS} on an edge read off the mesh.`, { minimum: 1, maximum: 9 }),
       // units-ok: the command's schema, for the agent — in millimetres always.
       reach: num('How far from the edge the scan is read, mm; caps the radius. Left out: 5 % of the part’s size, 3 mm at least (5 for a chamfer).', { exclusiveMinimum: 0 }),
     },
@@ -389,7 +402,7 @@ export const filletRead: Command<{ body: Ref; edges: EdgePickIn[]; shape?: 'roun
       // Where the edge is, so a row is told by its place as well as its index.
       const mid = edge.fingerprint.mid.map(round4)
       // The reach by default widens by itself; one given caps the radius.
-      const read = await readEdgeRound(section, readEdgeOf(edge, t, meshOf(t)), { stations, reach: reach ?? roundReach(shape), shape, widen: reach === undefined })
+      const read = await readEdgeRound(section, readEdgeOf(edge, t, meshOf(t)), { stations: stations ?? (!chamfer && edge.fingerprint.length >= LONG_EDGE ? LONG_STATIONS : undefined), reach: reach ?? roundReach(shape), shape, widen: reach === undefined })
       const found = read.round ? true : read.radii.length > 0 ? false : null
       const wider = read.reach !== undefined ? { reach: read.reach } : {}
       // Where along the edge each place lies, for the radii beside them.

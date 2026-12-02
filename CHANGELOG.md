@@ -7,6 +7,12 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **A radius that runs along its edge is told from one that scatters**
+  (2026-12-01, Reverse engineer). `reverse.body.fillet_read` reads a
+  round's edge of 10 or longer at seven places by default (three before),
+  and a round is taken to run from one size to another where, over five
+  places or more, a line leaves well under the scatter about one radius:
+  on a noisy scan a round running from R3.5 to R5.4 read as one R4.2.
 - **The rounds read off the scan come back ready to build** (2026-12-01,
   Reverse engineer). `reverse.body.fillet_read` answers `build.edges`:
   the edges as a fillet takes them, each at the radius it reads and at

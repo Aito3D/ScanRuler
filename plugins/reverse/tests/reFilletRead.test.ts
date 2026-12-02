@@ -120,7 +120,8 @@ describe('reverse.body.fillet_read', () => {
     expect(rounded.nominal).toBe(2.5)
     expect(rounded.sigmas).not.toBeNull()
     expect(rounded.residual!.points).toBeGreaterThan(10)
-    expect(rounded.radii).toHaveLength(3)
+    // A long edge is read at seven places by default, enough to tell a radius that runs along it.
+    expect(rounded.radii).toHaveLength(7)
     expect(read.sharp!.edges).toHaveLength(3)
     expect(read.sharp!.edges).not.toContain(rounded.edge)
     expect(read.sharp!.why).toMatch(/^no round/)

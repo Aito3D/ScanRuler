@@ -10,6 +10,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mulberry32 } from '../../../src/core/fit/ransac'
 import { refused, run, startHeadless, stlBytes, type Headless } from '../../../tests/commandKit'
+import { lawOf } from '../app/reFilletRead'
 import { createReverseSession, installReverseSession, type ReverseSession } from '../app/reSession'
 import { ReClient } from '../core/reClient'
 import plugin from '../plugin'
@@ -117,6 +118,21 @@ interface Row {
   stations: { t: number; at: [number, number, number] }[]
   linear?: { radius: [number, number]; rms: number; medianRms: number }
 }
+
+describe('a radius that runs, told from one that scatters', () => {
+  // Places whose own sigma (0.4) hides a run from R3.5 to R5.5: each lies within two sigmas of the middle radius.
+  const places = (radii: number[]) => radii.map((radius, i) => ({ t: 0.2 + (0.6 * i) / (radii.length - 1), at: [0, 0, 0] as [number, number, number], radius, sigma: 0.4 }))
+  const line = (radius: [number, number], rms: number, medianRms: number) => ({ radius, rms, medianRms })
+
+  it('seven places on a line well under their scatter about one radius run; three do not, nor seven that only scatter', () => {
+    const running = places([3.9, 4.1, 4.3, 4.5, 4.7, 4.9, 5.1])
+    expect(lawOf(running, 4.5, line([3.5, 5.5], 0.02, 0.4))).toEqual({ kind: 'line', radius: [3.5, 5.5] })
+    // Three places: a line through three always fits better, so it proves nothing.
+    expect(lawOf(places([3.9, 4.5, 5.1]), 4.5, line([3.5, 5.5], 0.02, 0.49)).kind).toBe('one')
+    // Scatter with no trend: the line gains little, and its ends hardly differ.
+    expect(lawOf(places([4.6, 4.3, 4.7, 4.4, 4.6, 4.3, 4.6]), 4.5, line([4.48, 4.52], 0.15, 0.15)).kind).toBe('one')
+  })
+})
 
 describe('a round read along its edge', () => {
   it('answers where each place lies and the line through the radii, carried to the ends', async () => {
