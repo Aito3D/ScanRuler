@@ -7,6 +7,12 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **A swept round takes edges at radii of their own** (2026-12-01, Reverse
+  engineer). A fillet with `swept: true` no longer refuses edges given a
+  radius of their own: each is swept at its own radius, and a radius that
+  runs from one end of a straight edge between two flat faces to the other
+  is built as the solid between the corner's section at each end. A radius
+  that runs along a circular edge is still refused, with a message.
 - **A radius that runs along its edge is told from one that scatters**
   (2026-12-01, Reverse engineer). `reverse.body.fillet_read` reads a
   round's edge of 10 or longer at seven places by default (three before),

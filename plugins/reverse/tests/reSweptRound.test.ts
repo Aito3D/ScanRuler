@@ -3,12 +3,15 @@
 // the corner's section extruded along a straight edge or revolved along a
 // circular one, cut from the body or joined to it — the volume it leaves,
 // whose faces the new ones are, the edges it does not cover, and nothing
-// changed without it.
+// changed without it; edges at radii of their own, and a radius that runs
+// along a straight edge.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Builder } from '../core/build'
 import type { Feature, FilletFeature, SketchFeature } from '../core/features'
 import type { EdgeFingerprint } from '../core/topo'
+import type { EdgeInfo } from '../core/buildTypes'
+import type { Vec3 } from '../../../src/core/types'
 import { ReKernel } from '../core/kernel'
 import { KernelError } from '../core/kernelOps'
 import { addEntity } from '../core/sketch'
@@ -20,6 +23,13 @@ const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
 
 /** What a round of radius r leaves between a square corner and its arc. */
 const corner = (r: number) => r * r - (Math.PI * r * r) / 4
+
+/**
+ * The volume between a square corner and a round whose radius runs evenly
+ * from r1 to r2 along a length: ∫ (1 − π/4)·r(t)² dt with r linear, which
+ * is (1 − π/4)·length·(r1² + r1·r2 + r2²)/3.
+ */
+const runningCorner = (r1: number, r2: number, length: number) => ((1 - Math.PI / 4) * length * (r1 * r1 + r1 * r2 + r2 * r2)) / 3
 
 /**
  * The volume of a corner's section revolved a full turn about an axis, the
@@ -40,7 +50,19 @@ async function refusing(): Promise<ReKernel> {
   vi.spyOn(kernel, 'filletTracked').mockImplementation(() => {
     throw new KernelError('Filleting: refused.')
   })
+  // The round of edges at radii of their own goes through this one.
+  vi.spyOn(kernel, 'filletRadii').mockImplementation(() => {
+    throw new KernelError('Filleting: refused.')
+  })
   return kernel
+}
+
+/** The base built, then again with a swept fillet whose edges `make` gives from the base's own. */
+async function sweptOn(builder: Builder, base: Feature[], make: (edges: EdgeInfo[]) => Partial<FilletFeature>) {
+  const first = await build(builder, base)
+  const fillet: FilletFeature = { id: FILLET, kind: 'fillet', name: 'Round', body: 2, edges: [], radius: 1, chain: false, swept: true, visible: true, ...make(first.bodies[0].topology.edges) }
+  const out = await build(builder, [...base, fillet])
+  return { before: first.bodies[0], out, result: out.results[out.results.length - 1], body: out.bodies[0] }
 }
 
 /** The base built, then again with a fillet on its edges `pick` takes. */
@@ -193,16 +215,96 @@ describe('a round built as a swept tool', () => {
     builder.dispose()
   })
 
-  it('refuses a varying radius, and a radius that reaches the axis', async () => {
+  it('rounds an edge at one radius of its own as a plain edge at that radius', async () => {
     const builder = new Builder(await refusing())
-    vi.spyOn(await kernelPromise, 'filletRadii').mockImplementation(() => {
-      throw new KernelError('Filleting: refused.')
+    const { result, body, out } = await sweptOn(builder, boxBase, (all) => ({ variable: [{ edge: all.find((e) => topFront(e.fingerprint))!.fingerprint, radius: [3, 3] }] }))
+    expect(result.message).toBeUndefined()
+    expect(result.status).toBe('ok')
+    expect(result.note).toMatch(/built as a swept tool on its edge/)
+    expect(out.bodies).toHaveLength(1)
+    expect(body.closed).toBe(true)
+    expect(body.volume).toBeCloseTo(8000 - corner(3) * 40, 3)
+    const own = body.topology.faces.map((f) => f.fingerprint).filter((f) => f.origin === FILLET)
+    expect(own.map((f) => f.kind)).toEqual(['cylinder'])
+    expect(own[0].radius).toBeCloseTo(3, 6)
+    builder.dispose()
+  })
+
+  it('cuts a convex straight edge at a radius that runs from 1 to 3', async () => {
+    const builder = new Builder(await refusing())
+    let ends: [Vec3, Vec3] = [[0, 0, 0], [0, 0, 0]]
+    const { before, result, body, out } = await sweptOn(builder, boxBase, (all) => {
+      const e = all.find((x) => topFront(x.fingerprint))!
+      ends = e.ends
+      return { variable: [{ edge: e.fingerprint, radius: [1, 3] }] }
     })
-    const first = await build(builder, boxBase)
-    const edge = first.bodies[0].topology.edges.map((e) => e.fingerprint).find(topFront)!
-    const varying = await build(builder, [...boxBase, { id: FILLET, kind: 'fillet', name: 'Round', body: 2, edges: [], variable: [{ edge, radius: [1, 2] }], radius: 1, chain: false, swept: true, visible: true }])
-    expect(varying.results[1].status).toBe('failed')
-    expect(varying.results[1].message).toMatch(/the swept way rounds at one radius only/)
+    expect(result.message).toBeUndefined()
+    expect(result.status).toBe('ok')
+    expect(result.note).toMatch(/built as a swept tool on its edge/)
+    expect(out.bodies).toHaveLength(1)
+    expect(body.closed).toBe(true)
+    // (1 − π/4)·L·(r1² + r1·r2 + r2²)/3 with L = 40, r1 = 1, r2 = 3.
+    const taken = runningCorner(1, 3, 40)
+    expect(taken).toBeCloseTo((1 - Math.PI / 4) * 40 * (13 / 3), 12)
+    expect(Math.abs(before.volume - body.volume - taken) / taken).toBeLessThan(1e-3)
+    // The six faces of the box and the one between the two arcs, the round's own.
+    const faces = body.topology.faces.map((f) => f.fingerprint)
+    expect(faces).toHaveLength(before.topology.faces.length + 1)
+    expect(faces.filter((f) => f.origin === FILLET)).toHaveLength(1)
+    expect(faces.filter((f) => f.origin === 2)).toHaveLength(6)
+    // The first radius at the edge's first end: the round meets the top 1
+    // in from the edge there (y = 1) and 3 in at its other end.
+    const corners = body.topology.edges.flatMap((e) => e.ends)
+    const meets = (end: Vec3, r: number) => corners.some((p) => near(p[0], end[0]) && near(p[1], r) && near(p[2], 10))
+    expect(meets(ends[0], 1)).toBe(true)
+    expect(meets(ends[1], 3)).toBe(true)
+    expect(meets(ends[0], 3)).toBe(false)
+    builder.dispose()
+  })
+
+  it('fills a concave straight edge at a radius that runs from 1 to 3', async () => {
+    const builder = new Builder(await refusing())
+    const { before, result, body, out } = await sweptOn(builder, lBase, (all) => ({ variable: [{ edge: all.find((e) => e.fingerprint.kind === 'line' && near(e.fingerprint.mid[0], 10) && near(e.fingerprint.mid[1], 10))!.fingerprint, radius: [1, 3] }] }))
+    expect(result.message).toBeUndefined()
+    expect(result.status).toBe('ok')
+    expect(out.bodies).toHaveLength(1)
+    expect(body.closed).toBe(true)
+    // The same amount over the corner's 20, added.
+    const added = runningCorner(1, 3, 20)
+    expect(Math.abs(body.volume - before.volume - added) / added).toBeLessThan(1e-3)
+    const faces = body.topology.faces.map((f) => f.fingerprint)
+    expect(faces).toHaveLength(before.topology.faces.length + 1)
+    expect(faces.filter((f) => f.origin === FILLET)).toHaveLength(1)
+    builder.dispose()
+  })
+
+  it('rounds a mixed fillet edge by edge: one at the radius, one at its own, one running', async () => {
+    // Three edges of the box's 40 that share no corner: top front at the
+    // fillet's 3, top back at its own 2, bottom front from 1 to 3.
+    const builder = new Builder(await refusing())
+    const { before, result, body, out } = await sweptOn(builder, boxBase, (all) => {
+      const at = (y: number, z: number) => all.find((e) => e.fingerprint.kind === 'line' && near(e.fingerprint.mid[1], y) && near(e.fingerprint.mid[2], z))!.fingerprint
+      return { radius: 3, edges: [at(0, 10)], variable: [{ edge: at(20, 10), radius: [2, 2] }, { edge: at(0, 0), radius: [1, 3] }] }
+    })
+    expect(result.message).toBeUndefined()
+    expect(result.status).toBe('ok')
+    expect(result.note).toMatch(/each of its 3 edges/)
+    expect(out.bodies).toHaveLength(1)
+    expect(body.closed).toBe(true)
+    const taken = corner(3) * 40 + corner(2) * 40 + runningCorner(1, 3, 40)
+    expect(Math.abs(before.volume - body.volume - taken) / taken).toBeLessThan(1e-3)
+    const own = body.topology.faces.map((f) => f.fingerprint).filter((f) => f.origin === FILLET)
+    expect(own).toHaveLength(3)
+    expect(own.filter((f) => f.kind === 'cylinder').map((f) => f.radius!).sort()).toEqual([expect.closeTo(2, 6), expect.closeTo(3, 6)])
+    builder.dispose()
+  })
+
+  it('refuses a radius that runs along a circular edge, and a radius that reaches the axis', async () => {
+    const builder = new Builder(await refusing())
+    const running = await sweptOn(builder, bossBase(15), (all) => ({ variable: [{ edge: all.find((e) => foot(e.fingerprint))!.fingerprint, radius: [1, 2] }] }))
+    expect(running.result.status).toBe('failed')
+    expect(running.result.message).toMatch(/the swept way varies a radius along a straight edge between two flat faces only/)
+    expect(running.body.volume).toBeCloseTo(running.before.volume, 9)
     // The rim of a boss of radius 8 rounded at 8: the arc would end on the axis.
     const dome = await rounded(builder, bossBase(15), (e) => e.kind === 'circle' && near(e.mid[2], 15), 8, { swept: true })
     expect(dome.result.status).toBe('failed')

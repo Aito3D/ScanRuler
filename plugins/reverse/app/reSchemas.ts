@@ -772,7 +772,7 @@ export const FEATURE_IN: Record<string, JsonSchema> = {
       reach: fitReachIn('round'),
       chain: bool('Round the edges tangent to them too (the default). The kernel rounds a tangent chain as one in any case.'),
       skipFailing: bool('Round what the kernel can: a tangent chain it cannot round at the radius is left out — the result’s note says which and where — in place of the whole round failing. For many edges read off a mesh, a few of which may not take it.'),
-      swept: bool('Where the kernel refuses the round at the radius, build it another way: each edge’s corner section swept along it as a tool, cut from the body on a convex edge and joined to it on a concave one — the result’s note says so. For a straight edge between two flat faces, and a circular edge between a flat face square to an axis and a cylinder on that axis (a boss’s foot, a hub on a flange); any other edge is refused, and so is a varying radius. With it, skipFailing leaves nothing out.'),
+      swept: bool('Where the kernel refuses the round at the radius, build it another way: each edge’s corner section swept along it as a tool, cut from the body on a convex edge and joined to it on a concave one — the result’s note says so. For a straight edge between two flat faces, and a circular edge between a flat face square to an axis and a cylinder on that axis (a boss’s foot, a hub on a flange); any other edge is refused. An edge at a radius of its own (variable) is rounded at that one; a radius that runs from one end to the other is built along a straight edge between two flat faces only, and refused on a circular edge. With it, skipFailing leaves nothing out.'),
       exprs: exprsIn('radius'),
     },
     ['kind', 'body', 'edges'],

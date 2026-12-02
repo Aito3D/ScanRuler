@@ -2613,8 +2613,12 @@ export class Builder {
    * kinds of edge have a sweep that is exact: a straight one between two
    * flat faces (the section extruded from end to end) and a circular one
    * between a flat face square to an axis and a cylinder on it (the section
-   * revolved over the edge's own angle). The booleans are tracked, so the
-   * body's faces keep their makers and the arcs are the fillet's own.
+   * revolved over the edge's own angle). An edge at a radius of its own
+   * (`variable`) is rounded at that one; where its radius runs from one end
+   * to the other — a straight edge between flat faces only — the tool is
+   * the ruled solid between the section at each end, whose arc side is
+   * tangent to both faces along straight lines. The booleans are tracked,
+   * so the body's faces keep their makers and the arcs are the fillet's own.
    */
   private roundSwept(step: Extract<BodyStep, { kind: 'fillet' }>, body: Body): Tracked & { edges?: EdgeBrief[] } {
     const k = this.kernel
@@ -2627,14 +2631,17 @@ export class Builder {
       // A trap goes on at once: the kernel is broken from it on.
       if (isTrap(e)) throw e
     }
-    if ((step.variable?.length ?? 0) > 0) throw new Error('The kernel refused this round, and the swept way rounds at one radius only: give the edges at a varying radius a fillet of their own.')
-    const found = this.findEdges(step.body, step.edges, step.id, { asked: step.edgesWhere })
+    const varying = step.variable ?? []
+    const found = step.edges.length > 0 || varying.length === 0 ? this.findEdges(step.body, step.edges, step.id, { asked: step.edgesWhere }) : { hashes: [] }
     if ('lost' in found) throw new Error(`The edge this fillet was on is gone (was: ${found.lost}).`)
     const topology = this.topology(body, 1)
-    const hashes = step.chain ? tangentChain(topology.edges, found.hashes, splitEdges(topology)) : found.hashes
+    const at = varying.length > 0 ? this.varyingEdges(step.body, varying, step.id) : []
+    // An edge given a radius of its own takes it, picked at the one radius too or not.
+    const plain = (step.chain ? tangentChain(topology.edges, found.hashes, splitEdges(topology)) : found.hashes).filter((h) => !at.includes(h))
+    const hashes = [...plain, ...at]
+    const radii: (readonly [number, number])[] = [...plain.map(() => [step.radius, step.radius] as const), ...varying.map((v) => v.radius)]
     const faceOf = new Map(topology.faces.map((f) => [f.hash, f.fingerprint]))
     const sides = k.edgeSides(body.shape, hashes)
-    const R = step.radius
     const edges: EdgeBrief[] = []
     const tools: { shape: Shape; join: boolean }[] = []
     const toolOf = (loop: LoopPiece[], sweep: (face: Shape) => Shape): Shape => {
@@ -2661,15 +2668,22 @@ export class Builder {
         const tangent = new Error(`The faces at the edge at ${where} meet too near tangent for a round between them.`)
         // A point a hair off the edge, in front of one face and behind the
         // other: outside a convex corner, inside a concave one.
-        const concave = k.containsPoint(body.shape, addScaled(fp.mid, sub(side.normals[0], side.normals[1]), R / 100), 1e-6)
+        const [R, R2] = radii[i]
+        const least = Math.min(R, R2)
+        const concave = k.containsPoint(body.shape, addScaled(fp.mid, sub(side.normals[0], side.normals[1]), least / 100), 1e-6)
         const along = sub(e.ends[1], e.ends[0])
         const dir = normalize(along)
         if (fp.kind === 'line' && f1.kind === 'plane' && f2.kind === 'plane' && dir) {
-          const loop = cornerSection(e.ends[0], side.normals[0], side.normals[1], R, concave)
-          if (!loop) throw tangent
-          tools.push({ shape: toolOf(loop, (face) => k.extrude(face, dir, 0, len(along))), join: concave })
+          // Both ends run past the faces by the smaller radius's hair, so the
+          // tool's flat sides stay parallel to the faces and only its arc cuts.
+          const loop = cornerSection(e.ends[0], side.normals[0], side.normals[1], R, concave, least)
+          const far = R2 === R ? null : cornerSection(e.ends[1], side.normals[0], side.normals[1], R2, concave, least)
+          if (!loop || (R2 !== R && !far)) throw tangent
+          // The two sections have the same pieces in the same order: a ruled loft joins them piece to piece.
+          tools.push({ shape: far ? k.loft([{ outer: loop, holes: [] }, { outer: far, holes: [] }], true) : toolOf(loop, (face) => k.extrude(face, dir, 0, len(along))), join: concave })
           return
         }
+        if (R2 !== R && fp.kind === 'circle') throw new Error(`The kernel refused this round, and the swept way varies a radius along a straight edge between two flat faces only: give the circular edge at ${where} one radius.`)
         const flat = f1.kind === 'plane' ? 0 : 1
         const round = flat === 0 ? f2 : f1
         const centre = round.center

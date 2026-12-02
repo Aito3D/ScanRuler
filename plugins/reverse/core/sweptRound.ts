@@ -17,10 +17,12 @@ const PAST = 0.01
  * that is the material a cut takes off, on a concave one the fill a join
  * adds. The straight sides run a hair past the faces — out of the body on a
  * convex corner, into it on a concave one — so the tool shares no face with
- * the body along the edge and only its arc is left in the result. Null
+ * the body along the edge and only its arc is left in the result — by a
+ * share of `pastOf`, the radius itself unless another is given (the tool
+ * between two sections of different radii takes one for both). Null
  * where the faces lie too near one plane for an arc to stand between them.
  */
-export function cornerSection(corner: Vec3, n1: Vec3, n2: Vec3, radius: number, concave: boolean): LoopPiece[] | null {
+export function cornerSection(corner: Vec3, n1: Vec3, n2: Vec3, radius: number, concave: boolean, pastOf = radius): LoopPiece[] | null {
   const c = dot(n1, n2)
   const bisector = normalize(add(n1, n2))
   if (Math.abs(c) > 0.999 || !bisector) return null
@@ -29,7 +31,7 @@ export function cornerSection(corner: Vec3, n1: Vec3, n2: Vec3, radius: number, 
   const t1 = addScaled(centre, n1, -s * radius)
   const t2 = addScaled(centre, n2, -s * radius)
   const mid = addScaled(centre, bisector, -s * radius)
-  const past = -s * PAST * radius
+  const past = -s * PAST * pastOf
   const p1 = addScaled(t1, n1, past)
   const p2 = addScaled(t2, n2, past)
   const q = add(corner, scale(add(n1, n2), past))
