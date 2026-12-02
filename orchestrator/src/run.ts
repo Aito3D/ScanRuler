@@ -513,15 +513,18 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
 
     /** What the job has done so far, for a session that starts a fresh conversation on the model as it stands. */
     const soFar = async () => {
-      const events = journal.events()
+      // This run's own events: a part started again from the scan is told nothing of its earlier model (a session
+      // read "the model stood at 89.8 %" off the run before it, on a model at 48 %).
+      const all = journal.events()
+      const events = all.slice(all.map((e) => e.type === 'job.started' && e.data.mode === 'fresh').lastIndexOf(true) + 1)
       // Read here, not off the last snapshot: changes made just before a session ended may not be in one yet.
       const listed = await up.call('reverse_feature_list', { detail: 'brief' }).catch(() => null)
       const checked = [...events].reverse().find((e): e is JournalEvent<'validation.result'> => e.type === 'validation.result')
       return {
         features: listed?.features ?? listed ?? [],
-        progress: live.progress,
+        progress: events.filter((e): e is JournalEvent<'progress.reported'> => e.type === 'progress.reported').map((e) => e.data.message),
         // This run's own questions: an earlier run's were about a model that is gone.
-        questions: events.slice(events.map((e) => e.type === 'job.started' && e.data.mode === 'fresh').lastIndexOf(true) + 1).filter((e): e is JournalEvent<'question.opened'> => e.type === 'question.opened').map((e) => `${e.data.question} → assumed: ${e.data.assumption}`),
+        questions: events.filter((e): e is JournalEvent<'question.opened'> => e.type === 'question.opened').map((e) => `${e.data.question} → assumed: ${e.data.assumption}`),
         metrics: checked?.data.metrics ?? null,
       }
     }
