@@ -4,7 +4,7 @@
 // circular one, cut from the body or joined to it — the volume it leaves,
 // whose faces the new ones are, the edges it does not cover, and nothing
 // changed without it; edges at radii of their own, and a radius that runs
-// along a straight edge.
+// along a straight edge. Other edges are rolled: reRolledRound.test.ts.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Builder } from '../core/build'
@@ -200,21 +200,6 @@ describe('a round built as a swept tool', () => {
     builder.dispose()
   })
 
-  it('refuses an edge it does not cover, saying which it does', async () => {
-    // A half cylinder: its two straight edges lie between the flat side and the round one.
-    const d = sketchOf(1, (s) => {
-      addEntity(s, { kind: 'arc', c: [0, 0], r: 5, start: -Math.PI / 2, sweep: Math.PI })
-      addEntity(s, { kind: 'line', a: [0, 5], b: [0, -5] })
-    })
-    const builder = new Builder(await refusing())
-    const { edges, result, body, before } = await rounded(builder, [d, extrudeAll(2, d, 0, 10)], (e) => e.kind === 'line' && near(e.mid[2], 5) && near(e.mid[1], 5), 1, { swept: true })
-    expect(edges).toHaveLength(1)
-    expect(result.status).toBe('failed')
-    expect(result.message).toMatch(/the swept way covers two cases: a straight edge between two flat faces, and a circular edge between a flat face square to an axis and a cylinder on that axis\. The edge at \(0\.000, 5\.000, 5\.000\) is neither/)
-    expect(body.volume).toBeCloseTo(before.volume, 9)
-    builder.dispose()
-  })
-
   it('rounds an edge at one radius of its own as a plain edge at that radius', async () => {
     const builder = new Builder(await refusing())
     const { result, body, out } = await sweptOn(builder, boxBase, (all) => ({ variable: [{ edge: all.find((e) => topFront(e.fingerprint))!.fingerprint, radius: [3, 3] }] }))
@@ -299,11 +284,12 @@ describe('a round built as a swept tool', () => {
     builder.dispose()
   })
 
-  it('refuses a radius that runs along a circular edge, and a radius that reaches the axis', async () => {
+  it('refuses a radius that runs the whole way round a circular edge, and a radius that reaches the axis', async () => {
     const builder = new Builder(await refusing())
+    // Rolled (reRolledRound.test.ts), but not round a loop: its radius would jump where it starts.
     const running = await sweptOn(builder, bossBase(15), (all) => ({ variable: [{ edge: all.find((e) => foot(e.fingerprint))!.fingerprint, radius: [1, 2] }] }))
     expect(running.result.status).toBe('failed')
-    expect(running.result.message).toMatch(/the swept way varies a radius along a straight edge between two flat faces only/)
+    expect(running.result.message).toMatch(/The edges of the round close on themselves/)
     expect(running.body.volume).toBeCloseTo(running.before.volume, 9)
     // The rim of a boss of radius 8 rounded at 8: the arc would end on the axis.
     const dome = await rounded(builder, bossBase(15), (e) => e.kind === 'circle' && near(e.mid[2], 15), 8, { swept: true })

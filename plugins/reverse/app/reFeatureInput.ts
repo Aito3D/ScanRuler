@@ -15,7 +15,7 @@ import { evaluateFor } from '../core/expression'
 import { bodyMaker, type ExtrudeExtent, type Feature, type LoftFeature, type NetworkCurve, type NetworkNode, planeOffset, type PlaneRef, planeTakesOffset, revolveMaxDeg, type SketchFeature, type SketchInset, type TrimTool } from '../core/features'
 import { SPANS_MAX, SPANS_MIN } from '../core/networkCurve'
 import { DEFAULT_NETWORK_FIT } from '../state/reNetworkDraft'
-import { describePlaneRef, resolveHoleAxis, resolvePlaneFrame } from '../core/resolve'
+import { describePlaneRef, resolveHoleAxis, resolvePlaneFrame, varyingRefusal } from '../core/resolve'
 import { cloneSketch, emptySketch, type SketchEntity } from '../core/sketch'
 import { INSERT_SIZES, insertHole, insertSize } from '../core/inserts'
 import { applySlots, type ExprMap, exprsFromCommand, slotAt, slotsOf, unlinkSlot } from '../core/parameters'
@@ -166,7 +166,7 @@ function boxFields(s: ReverseSession, kind: FeatureDraftKind, input: Json, box: 
         out.edges = plain.length > 0 ? edgesPicked(s, bodyOf(), plain, kind === 'fillet' ? 'round' : 'bevel') : []
         if (plain.length > 0 && (out.edges as unknown[]).length === 0 && varying.length === 0)
           throw new CommandError('not_found', `None of the ${plain.length} edge picks names an edge of ${bodyOf().name} — every one is optional and missed (reverse.body.describe { where } shows what there is).`)
-        if (kind === 'fillet') out.variable = varying.length > 0 ? varying.map((v) => ({ edge: edgePicked(s, bodyOf(), v.edge), radius: v.radius })) : undefined
+        if (kind === 'fillet') out.variable = varying.length > 0 ? varying.map((v) => ({ edge: edgePicked(s, bodyOf(), v.edge), radius: v.radius, ...((v as { law?: [number, number][] }).law?.length ? { law: (v as { law?: [number, number][] }).law } : {}) })) : undefined
         if (kind === 'fillet' && plain.length > 0 && !editing && !has('radius')) invalid('radius: the edges given plainly need one — or give each { edge, radius: [start, end] }.')
       }
       // A box given its edges at a varying radius alone opens on them.
@@ -408,7 +408,7 @@ function notReady(d: FeatureDraft): string {
   if (d.kind === 'boolean' && (d.body === d.tool || (d.moreTools ?? []).includes(d.body!))) return 'A body cannot be combined with itself.'
   if (d.kind === 'draft' && ![d.angleDeg, ...(d.groups ?? []).map((g) => g.angleDeg)].every((a) => Math.abs(a) < 89)) return 'The draft needs an angle under 89°.'
   if (d.kind === 'chamfer' && d.mode === 'distanceAngle' && !(d.angleDeg > 0 && d.angleDeg < 90)) return 'The chamfer’s angle is between 0° and 90°.'
-  if (d.kind === 'fillet' && (d.variable ?? []).some((v) => !(v.radius[0] > 0 && v.radius[1] > 0))) return 'An edge at a varying radius needs both its radii above zero.'
+  if (d.kind === 'fillet' && (d.variable ?? []).some((v) => varyingRefusal(v))) return varyingRefusal((d.variable ?? []).find((v) => varyingRefusal(v))!)!
   if (d.kind === 'pattern' && !(d.count >= 2)) return 'A pattern needs a count of two or more.'
   if (d.kind === 'thicken') return d.sheet === null ? 'Name the sheet to thicken (sheet).' : 'The thicken needs a thickness above zero.'
   if (d.kind === 'split' && d.keep === 'between' && d.tools.length < 2) return 'Keeping what lies between the sheets takes two sheets or more (tools).'

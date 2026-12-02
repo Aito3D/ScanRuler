@@ -77,6 +77,9 @@ const RETAKE_MOVED_MM = 1e-7
  *  its face to be given that edge as its source, millimetres: the edge's
  *  drawing is in 32-bit floats, good to a hundredth of a micron. */
 const ADOPT_MM = 1e-5
+/** The shares of its radius a rolled round's run-out stops at, tried in turn after the first
+ *  (rollingBall.ts) where its boolean leaves no closed solid: a deeper last section crosses the faces cleaner. */
+const RUN_OUT_AGAIN = [0.45, 0.6] as const
 
 /** What the states the builder keeps may hold, bytes of the shapes'
  *  BREP — the build standing's are kept whatever they come to. In the
@@ -2295,7 +2298,7 @@ export class Builder {
       }
       case 'fillet':
       case 'chamfer': {
-        if (step.kind === 'fillet' && step.swept) return this.roundSwept(step, body)
+        if (step.kind === 'fillet' && (step.swept || (step.variable ?? []).some((v) => (v.law?.length ?? 0) > 0 || v.radius[0] === 0 || v.radius[1] === 0))) return this.roundSwept(step, body)
         const varying = step.kind === 'fillet' ? (step.variable ?? []) : []
         const found = step.edges.length > 0 || varying.length === 0 ? this.findEdges(step.body, step.edges, step.id, { asked: step.edgesWhere }) : { hashes: [] }
         if ('lost' in found) throw new Error(`The edge this ${step.kind} was on is gone (was: ${found.lost}).`)
@@ -2617,12 +2620,18 @@ export class Builder {
    * (`variable`) is rounded at that one; where its radius runs from one end
    * to the other — a straight edge between flat faces only — the tool is
    * the ruled solid between the section at each end, whose arc side is
-   * tangent to both faces along straight lines. The booleans are tracked,
+   * tangent to both faces along straight lines. Any other edge — a curve,
+   * faces of any kind, a radius running along a circle, given at places
+   * along the edge (`law`) or run out to 0 — is rolled (rollingBall.ts), a
+   * tool to each tangent chain of such edges; a law or a 0 skips the
+   * kernel's own round, which would not follow it. The booleans are tracked,
    * so the body's faces keep their makers and the arcs are the fillet's own.
    */
   private roundSwept(step: Extract<BodyStep, { kind: 'fillet' }>, body: Body): Tracked & { edges?: EdgeBrief[] } {
     const k = this.kernel
-    try {
+    // A radius given at places along an edge, or run out to 0, is the rolled round's alone: the kernel's would not follow it.
+    const shaped = (v: VariableEdge) => (v.law?.length ?? 0) > 0 || v.radius[0] === 0 || v.radius[1] === 0
+    if (!(step.variable ?? []).some(shaped)) try {
       // skipFailing would leave the refused chains out before this is reached.
       const made = this.applyToBody({ ...step, swept: false, skipFailing: false })
       if (k.isClosedSolid(made.shape)) return made
@@ -2640,10 +2649,13 @@ export class Builder {
     const plain = (step.chain ? tangentChain(topology.edges, found.hashes, splitEdges(topology)) : found.hashes).filter((h) => !at.includes(h))
     const hashes = [...plain, ...at]
     const radii: (readonly [number, number])[] = [...plain.map(() => [step.radius, step.radius] as const), ...varying.map((v) => v.radius)]
+    // Each edge's radius from its first end to its other, [t, r].
+    const laws: (readonly (readonly [number, number])[])[] = [...plain.map(() => [[0, step.radius], [1, step.radius]] as const), ...varying.map((v) => [[0, v.radius[0]], ...(v.law ?? []), [1, v.radius[1]]] as const)]
     const faceOf = new Map(topology.faces.map((f) => [f.hash, f.fingerprint]))
     const sides = k.edgeSides(body.shape, hashes)
     const edges: EdgeBrief[] = []
-    const tools: { shape: Shape; join: boolean }[] = []
+    const tools: { shape: Shape; join: boolean; fuzzy?: boolean; again?: number[]; remake?: (endShare: number) => Shape }[] = []
+    const rolled: { hash: number; law: readonly (readonly [number, number])[]; concave: boolean }[] = []
     const toolOf = (loop: LoopPiece[], sweep: (face: Shape) => Shape): Shape => {
       const face = k.face({ outer: loop, holes: [] })
       try {
@@ -2661,16 +2673,19 @@ export class Builder {
         const f1 = side && faceOf.get(side.faces[0])
         const f2 = side && faceOf.get(side.faces[1])
         const where = e ? `(${e.fingerprint.mid.map((v) => v.toFixed(3)).join(', ')})` : '(?)'
-        const neither = new Error(`The kernel refused this round, and the swept way covers two cases: a straight edge between two flat faces, and a circular edge between a flat face square to an axis and a cylinder on that axis. The edge at ${where} is neither.`)
-        if (!e || !side || !f1 || !f2) throw neither
+        if (!e || !side || !f1 || !f2) throw new Error(`The kernel refused this round, and the edge at ${where} does not lie between two faces to roll one between.`)
         const fp = e.fingerprint
         edges.push({ kind: fp.kind, mid: fp.mid, length: fp.length, ...(fp.radius !== undefined ? { radius: fp.radius } : {}) })
         const tangent = new Error(`The faces at the edge at ${where} meet too near tangent for a round between them.`)
         // A point a hair off the edge, in front of one face and behind the
         // other: outside a convex corner, inside a concave one.
         const [R, R2] = radii[i]
-        const least = Math.min(R, R2)
+        const least = Math.min(...laws[i].map(([, r]) => r).filter((r) => r > 0))
         const concave = k.containsPoint(body.shape, addScaled(fp.mid, sub(side.normals[0], side.normals[1]), least / 100), 1e-6)
+        if (laws[i].length > 2 || !(R > 0 && R2 > 0)) {
+          rolled.push({ hash: h, law: laws[i], concave })
+          return
+        }
         const along = sub(e.ends[1], e.ends[0])
         const dir = normalize(along)
         if (fp.kind === 'line' && f1.kind === 'plane' && f2.kind === 'plane' && dir) {
@@ -2683,19 +2698,22 @@ export class Builder {
           tools.push({ shape: far ? k.loft([{ outer: loop, holes: [] }, { outer: far, holes: [] }], true) : toolOf(loop, (face) => k.extrude(face, dir, 0, len(along))), join: concave })
           return
         }
-        if (R2 !== R && fp.kind === 'circle') throw new Error(`The kernel refused this round, and the swept way varies a radius along a straight edge between two flat faces only: give the circular edge at ${where} one radius.`)
         const flat = f1.kind === 'plane' ? 0 : 1
         const round = flat === 0 ? f2 : f1
         const centre = round.center
-        if (fp.kind !== 'circle' || (flat === 0 ? f1 : f2).kind !== 'plane' || round.kind !== 'cylinder' || !centre || Math.abs(dot(side.normals[flat], round.dir)) < 1 - 1e-9) throw neither
         const axis = round.dir
         const radial = (p: Vec3): Vec3 | null => {
+          if (!centre) return null
           const d = sub(p, centre)
           return normalize(addScaled(d, axis, -dot(d, axis)))
         }
         const from = radial(e.ends[0])
         const mid = radial(fp.mid)
-        if (!from || !mid) throw neither
+        // Neither exact sweep fits — a curve, faces of any other kind, a radius running along a circle: rolled.
+        if (R2 !== R || fp.kind !== 'circle' || (flat === 0 ? f1 : f2).kind !== 'plane' || round.kind !== 'cylinder' || !centre || Math.abs(dot(side.normals[flat], round.dir)) < 1 - 1e-9 || !from || !mid) {
+          rolled.push({ hash: h, law: laws[i], concave })
+          return
+        }
         // The cylinder's outward normal at the edge's first end: along the
         // radius there, the way it is at the middle (out of a boss, into a hole).
         const out = scale(from, dot(side.normals[1 - flat], mid) > 0 ? 1 : -1)
@@ -2709,15 +2727,50 @@ export class Builder {
         const angle = len(along) < 1e-7 ? 2 * Math.PI : 2 * Math.atan2(dot(cross(from, mid), axis), dot(from, mid))
         tools.push({ shape: toolOf(loop, (face) => k.revolve(face, centre, axis, angle)), join: concave })
       })
+      // The rolled edges by tangent chain, a tool to each: two tools meeting end to end would leave a seam.
+      const rolledEdges = topology.edges.filter((x) => rolled.some((r) => r.hash === x.hash))
+      const done = new Set<number>()
+      for (const r of rolled) {
+        if (done.has(r.hash)) continue
+        const run = tangentChain(rolledEdges, [r.hash]).map((h) => rolled.find((x) => x.hash === h)!).filter((x) => x.concave === r.concave)
+        for (const x of run) done.add(x.hash)
+        const chain = run.map((x) => ({ edge: x.hash, law: x.law }))
+        const length = run.reduce((acc, x) => acc + (rolledEdges.find((y) => y.hash === x.hash)?.fingerprint.length ?? 0), 0)
+        const least = Math.min(...run.flatMap((x) => x.law.map(([, rr]) => rr)).filter((rr) => rr > 0))
+        // A section every half of the least radius, within a loft's reach.
+        const stations = Math.max(12, Math.min(60, Math.ceil(length / (0.5 * least))))
+        const make = (endShare?: number) => k.rollingBallTool(body.shape, chain, r.concave, stations, endShare)
+        const runsOut = chain.some((x) => x.law.some(([, rr]) => rr === 0))
+        tools.push({ shape: make(), join: r.concave, fuzzy: true, ...(runsOut ? { again: [...RUN_OUT_AGAIN], remake: make } : {}) })
+      }
       for (const t of tools) {
         const was = k.volume(shape)
-        const made = t.join ? k.fuseTracked(shape, t.shape) : k.cutTracked(shape, t.shape)
+        // A rolled tool bites a micron into the faces: the boolean takes that as touching, within its fuzz.
+        const boolean = () => (t.join ? k.fuseTracked(shape, t.shape) : k.cutTracked(shape, t.shape))
+        // A tool on the wrong side, or one that met nothing, would pass as a round.
+        const stands = (x: Shape) => k.solidCount(x) === 1 && k.isClosedSolid(x) && (t.join ? k.volume(x) - was : was - k.volume(x)) > 1e-9 * Math.max(1, was)
+        let made = t.fuzzy ? k.fuzzyBooleans(boolean, 1e-4) : boolean()
+        // A run-out stopped where its radius had fallen less far ends on a deeper section, and its boolean may hold where the first did not.
+        for (const share of t.again ?? []) {
+          if (stands(made.shape)) break
+          const again = (() => {
+            try {
+              const tool = t.remake!(share)
+              return { tool, made: k.fuzzyBooleans(() => (t.join ? k.fuseTracked(shape, tool) : k.cutTracked(shape, tool))) }
+            } catch (e) {
+              if (isTrap(e)) throw e
+              return null
+            }
+          })()
+          if (!again) continue
+          k.release(made.shape, t.shape)
+          t.shape = again.tool
+          made = again.made
+        }
         if (shape !== body.shape) k.release(shape)
         shape = made.shape
         history = composeHistory(history, made.history)
-        // A tool on the wrong side, or one that met nothing, would pass as a round.
-        const stands = k.solidCount(shape) === 1 && k.isClosedSolid(shape) && (t.join ? k.volume(shape) - was : was - k.volume(shape)) > 1e-9 * Math.max(1, was)
-        if (!stands) throw new Error('The kernel refused this round, and built as a swept tool it left no closed solid either.')
+        if (!stands(shape)) throw new Error('The kernel refused this round, and built as a swept tool it left no closed solid either.')
       }
     } catch (e) {
       if (shape !== body.shape) k.release(shape)

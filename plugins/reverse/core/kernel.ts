@@ -21,7 +21,7 @@
 
 import { computeVertexNormals } from '../../../src/core/geometry/normals'
 import type { Vec3 } from '../../../src/core/types'
-import { addScaled, cross, dot, len, normalize, scale, sub } from '../../../src/core/vec'
+import { add, addScaled, cross, dot, len, normalize, scale, sub } from '../../../src/core/vec'
 import { canonicalDir } from './topo'
 import { patternPitch } from './features'
 import type { ThreadCut } from './thread'
@@ -41,6 +41,7 @@ import { faceLoops, type LoopSummary, loopSummary } from './stepLoops'
 import { threadTracked } from './kernelThread'
 import { type Thickened, thickenSheet, type ThickenWay } from './kernelThicken'
 import { type LoftFold, loftFold, type LoftFoldOptions } from './loftFold'
+import { type BallEdge, rollingBall } from './rollingBall'
 export { arcPiece, loopMiddle, piecePoints, rectangleLoop } from './loops'
 export { composeHistory } from './kernelMath'
 export { type FaceHistory, type KernelBounds, type KernelMesh, type LoopPiece, type Profile, type RawEdge, type RawFace, type Shape, type StepLabel, type StepPart, type Tracked, type WasmSource } from './kernelTypes'
@@ -657,6 +658,34 @@ export class ReKernel {
       } finally {
         for (const w of wires) this.occt.release(w)
       }
+    })
+  }
+
+  /** The tool a round rolled along a chain of edges is cut from a convex
+   *  corner with or joined to a concave one with (rollingBall.ts): its
+   *  sections lofted smooth, and each end that meets a wall trimmed on the
+   *  wall's plane near that end only — the plane, infinite, would cut a
+   *  chain that turns far round. */
+  rollingBallTool(solid: Shape, chain: readonly BallEdge[], concave: boolean, stations: number, endShare?: number): Shape {
+    return run('Rolling the round', () => {
+      const ball = rollingBall(this.occt, solid, chain, concave, stations, endShare)
+      let tool = this.loft(ball.profiles, false)
+      // Sections that wind the other way round loft inside out.
+      if (!this.containsPoint(tool, ball.inside)) {
+        this.release(tool)
+        const swap = <P extends LoopPiece>(p: P): P => ({ ...p, a: (p as { b: Vec3 }).b, b: (p as { a: Vec3 }).a })
+        tool = this.loft(ball.profiles.map((p) => ({ outer: [...p.outer].reverse().map(swap), holes: [] })), false)
+      }
+      for (const e of ball.ends) {
+        const r = ball.reach
+        const half = this.halfSpace(e.origin, scale(e.normal, -1))
+        const box = this.box(sub(e.origin, [r, r, r]), add(e.origin, [r, r, r]))
+        const beyond = this.common(half, box)
+        const trimmed = this.cut(tool, beyond)
+        for (const s of [half, box, beyond, tool]) this.release(s)
+        tool = trimmed
+      }
+      return tool
     })
   }
 

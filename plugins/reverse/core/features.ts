@@ -413,10 +413,14 @@ export interface FilletFeature extends FeatureFlags {
 }
 
 /** An edge a fillet rounds at a varying radius: from `radius[0]` at its
- *  first end to `radius[1]` at its other. */
+ *  first end to `radius[1]` at its other — through `law`'s radii at places
+ *  between, [t, r], t from 0 at its first end to 1 at its other, where
+ *  given. A radius of 0 is where the round has run out: it fades towards
+ *  it and stops short. A law or a 0 is built rolled (build.ts roundSwept). */
 export interface VariableEdge {
   edge: EdgeRef
   radius: [number, number]
+  law?: [number, number][]
 }
 
 /** How a chamfer cuts each face back from its edge: by one distance on

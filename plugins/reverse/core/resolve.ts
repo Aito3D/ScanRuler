@@ -260,7 +260,7 @@ export function resolveFeatures(
       const variable = f.variable ?? []
       if (f.edges.length === 0 && variable.length === 0) failed(f, 'Pick the edges to round.')
       else if (f.edges.length > 0 && !(f.radius > 0)) failed(f, 'The fillet needs a radius.')
-      else if (variable.some((v) => !(v.radius[0] > 0 && v.radius[1] > 0))) failed(f, 'An edge rounded at a varying radius needs both its radii.')
+      else if (variable.some((v) => varyingRefusal(v))) failed(f, varyingRefusal(variable.find((v) => varyingRefusal(v))!)!)
       else steps.push({ kind: 'fillet', id: f.id, name: f.name, body: f.body, edges: f.edges, ...queriesOf(f), radius: f.radius, chain: f.chain, ...(f.skipFailing ? { skipFailing: true } : {}), ...(f.swept ? { swept: true } : {}), ...(variable.length > 0 ? { variable } : {}) })
       continue
     }
@@ -589,4 +589,14 @@ export function resolveFeatures(
     steps.push({ kind: 'revolve', id: f.id, name: f.name, sketchId: f.sketchId, profiles, regions: f.regions, ...byPlaceOf(f), origin: axis.origin, dir: axis.dir, angleRad: (angleDeg * Math.PI) / 180, pitch, leftHanded: pitch !== 0 && Boolean(f.leftHanded), op: f.op, target: f.target, ...onFace, ...(f.axis.kind === 'sketchLine' ? { axisInSketch: true, axisLine: f.axis.entity } : {}) })
   }
   return steps
+}
+
+/** Why an edge's varying radius cannot stand, or null: both ends' radii, and
+ *  a law's places between them in order, none below 0 and one at least above. */
+export function varyingRefusal(v: { radius: readonly number[]; law?: readonly (readonly number[])[] }): string | null {
+  const law = v.law ?? []
+  const all = [v.radius[0], ...law.map((p) => p[1]), v.radius[1]]
+  if (!all.every((r) => r >= 0) || !all.some((r) => r > 0)) return 'An edge rounded at a varying radius needs its radii at 0 or above — 0 where the round has run out — one at least above 0.'
+  if (law.some((p, i) => !(p[0] > 0 && p[0] < 1) || (i > 0 && !(p[0] > law[i - 1][0])))) return 'A law’s places lie between the edge’s ends, t rising from above 0 to under 1.'
+  return null
 }

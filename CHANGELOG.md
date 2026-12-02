@@ -7,6 +7,18 @@ saves carry the same number as `appVersion`. How a release is cut is in
 
 ## Unreleased
 
+- **A round the kernel cannot make is rolled, on any edge** (2026-12-01,
+  Reverse engineer). Where neither exact sweep fits — a curved edge, faces
+  of any kind, a radius running along a circle — a swept fillet now rolls a
+  ball of the radius along the edge's tangent chain, touching both faces,
+  and cuts or joins the loft of its sections, trimmed on the walls the chain
+  ends at. A variable edge takes `law: [[t, r], …]`, the radii read at
+  places along it, and a 0 where the round fades out partway: the round
+  stops short, its ball biting deeper into the faces so its end stands. On
+  a handle's hub-to-ramp blend, where the kernel's own variable round left
+  an invalid solid, the rolled one builds closed and valid; on an arc its
+  volume is within 0.01 % of the rolled ball's, where the kernel's own
+  variable round is off by 1–2 %.
 - **A swept round takes edges at radii of their own** (2026-12-01, Reverse
   engineer). A fillet with `swept: true` no longer refuses edges given a
   radius of their own: each is swept at its own radius, and a radius that

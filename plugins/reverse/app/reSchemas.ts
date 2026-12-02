@@ -753,10 +753,14 @@ export const FEATURE_IN: Record<string, JsonSchema> = {
                 radius: oneOf(
                   [
                     num('mm — one radius, this edge’s own, from end to end.', { exclusiveMinimum: 0 }),
-                    arr(num('mm', { exclusiveMinimum: 0 }), 'The radius at the edge’s first end, as reverse.body.describe lists its ends, then at its other.', { minItems: 2, maxItems: 2 }),
+                    arr(num('mm; 0 where the round has run out (see law).', { minimum: 0 }), 'The radius at the edge’s first end, as reverse.body.describe lists its ends, then at its other.', { minItems: 2, maxItems: 2 }),
                     enumOf(['fit'], 'fit: read along the edge off the scan (reverse.body.fillet_read’s stations and linear) — one radius at both ends where its places agree within two sigmas, the line from end to end where they spread past that but lie on one; refused where they follow neither. fitted.variable.<i>.radius says which, with law [start, end].'),
                   ],
                   'This edge’s own radius — or the radius at its first end, then at its other — or fit.',
+                ),
+                law: arr(
+                  arr(num('t, then mm'), '[t, radius]: t from 0 at the edge’s first end to 1 at its other.', { minItems: 2, maxItems: 2 }),
+                  'Radii at places between the edge’s ends, t rising — the radius runs straight from place to place: reverse.body.fillet_read’s stations ({ t, radius }) where the scan reads a round that is neither one radius nor a line. A radius of 0 is where the round has run out — the stations past it read sharp: it fades towards the 0 and stops short, the ball biting ever deeper into the faces over the fade so the round’s end stands. A law or a 0 is built as a rolled round (as swept, without trying the kernel’s first), between faces of any kind; the edges of one tangent chain given laws are rolled as one.',
                 ),
               },
               ['edge', 'radius'],
@@ -772,7 +776,7 @@ export const FEATURE_IN: Record<string, JsonSchema> = {
       reach: fitReachIn('round'),
       chain: bool('Round the edges tangent to them too (the default). The kernel rounds a tangent chain as one in any case.'),
       skipFailing: bool('Round what the kernel can: a tangent chain it cannot round at the radius is left out — the result’s note says which and where — in place of the whole round failing. For many edges read off a mesh, a few of which may not take it.'),
-      swept: bool('Where the kernel refuses the round at the radius, build it another way: each edge’s corner section swept along it as a tool, cut from the body on a convex edge and joined to it on a concave one — the result’s note says so. For a straight edge between two flat faces, and a circular edge between a flat face square to an axis and a cylinder on that axis (a boss’s foot, a hub on a flange); any other edge is refused. An edge at a radius of its own (variable) is rounded at that one; a radius that runs from one end to the other is built along a straight edge between two flat faces only, and refused on a circular edge. With it, skipFailing leaves nothing out.'),
+      swept: bool('Where the kernel refuses the round at the radius, build it another way: each edge’s corner section swept along it as a tool, cut from the body on a convex edge and joined to it on a concave one — the result’s note says so. Exact for a straight edge between two flat faces, and a circular edge between a flat face square to an axis and a cylinder on that axis (a boss’s foot, a hub on a flange); any other edge — a curve, faces of any kind, a radius running along a circle — is rolled: a ball of the radius at each place, touching both faces, its sections lofted along the edge’s tangent chain, trimmed on the walls the chain ends at. Not round a closed loop at a radius that runs. An edge at a radius of its own (variable) is rounded at that one. With it, skipFailing leaves nothing out.'),
       exprs: exprsIn('radius'),
     },
     ['kind', 'body', 'edges'],
