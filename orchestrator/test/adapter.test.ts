@@ -237,7 +237,7 @@ test('a study task forbids building and asks for the account; the build task tha
   const study = studyTask(base)
   assert.ok(study.startsWith(base))
   assert.match(study, /THIS SESSION IS THE STUDY ONLY: build nothing/)
-  for (const head of ['PART:', 'DATUMS:', 'MEMBERS:', 'CONSTRUCTION:', 'ROUNDS:', 'RISKS:', 'OPEN:']) assert.ok(study.includes(head), head)
+  for (const head of ['PART:', 'DESIGN:', 'DATUMS:', 'SCAN DEFECTS:', 'DEFORMATION:', 'DRAFT:', 'MEMBERS:', 'CONSTRUCTION:', 'ROUNDS:', 'RISKS:', 'OPEN:']) assert.ok(study.includes(head), head)
   const build = agentTask(scan, '/s.stl', { graph: {}, plan: null, criteria, study: 'ROUNDS: arm underside R3 to R5, runs on round the hub ring' })
   assert.match(build, /Study of the part, made on the scan before anything was built[^\n]*\nROUNDS: arm underside R3 to R5/)
   assert.doesNotMatch(base, /Study of the part/)

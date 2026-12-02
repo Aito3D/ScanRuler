@@ -652,11 +652,16 @@ Do, in this order, in at most ${STUDY_CALLS} tool calls (batch the measuring):
 2. Set the datums from function (align_auto, then align_datum): they stay for the build.
 3. Cut the sections that show how the part is made — the plan outline at two or three heights, the long section, one across each member — and read them in numbers (reverse_section_fit); scan_draft on a moulded or cast part; scan_heightmap for floors, pockets and levels.
 4. Read the rounds the scan shows where a section shows one (the arcs of reverse_section_fit, or reverse_section_stack along a wall): where, what radius, whether it runs from one size to another, and what it runs on to.
-5. Classify (process, archetype) and set the plan with reverse_plan_set, every region in it, the small ones too.
+5. Tell the part as it was designed from the part as it was scanned. A scan is of one real part: its surface carries noise, texture and places the scanner did not see or bridged over; the part itself came out of its process deformed (a moulding warps, sinks and shrinks as it leaves the tool; a casting or a print likewise; a used part is worn or bent) and carries what the process needs (draft, parting lines, gate and ejector marks). Measure these rather than assume them: faces meant parallel or square that are not (scan_qa tiltDeg, plane fits), a wall's lean along its height and whether it is even all round (draft) or one-sided (warp), a bow along a long member, a twist between its ends, the two sides of a symmetric part compared. For each, decide what the designer drew: the model is that design — flat where it was meant flat, square, coaxial, symmetric, at nominal sizes — not a copy of this one part's deformation.
+6. Classify (process, archetype) and set the plan with reverse_plan_set, every region in it, the small ones too.
 
-Then end your turn with the study as your last message, plain text, no tool call after it, 500 words at most, under these heads:
-PART: what it is, process, archetype, symmetry, T.
+Then end your turn with the study as your last message, plain text, no tool call after it, 700 words at most, under these heads:
+PART: what it is and what it does, process, archetype, symmetry, T.
+DESIGN: the part as its designer meant it: which faces mate or locate and are the datums of the design, what is flat, square, parallel, coaxial, symmetric or equal by intent, which sizes are nominal ones.
 DATUMS: as set, in a line.
+SCAN DEFECTS: where the scan is not the part (unseen or bridged places, noise, texture, lettering, stray pieces), with the place of each: not modelled.
+DEFORMATION: where this part departs from its design (warp, bow, twist, sink, lean, wear, breakage), each measured (how much, where) and how the model takes it: modelled true, the scan left to read off there by that much.
+DRAFT: the lean each wall reads and whether it is even (draft) or not (warp); which draft the model carries, at which nominal angle, and which it leaves out and why (too small to tell from warp, under T across the wall, a risk to the features after it).
 MEMBERS: each member (hub, arm, plate, rib …): its form, its key sizes and where each was read.
 CONSTRUCTION: the order to build in — which members are bodies of their own, which are joined and when, where two outlines must meet on tangent, what goes in a profile instead of a fillet, what is cut last.
 ROUNDS: each round the scan shows: where, its radius or [r1, r2] where it runs, the chain it runs along and what it runs on to, and after which join it is made.
@@ -679,7 +684,7 @@ Feature graph, read off the scan by Eitri (planes P, cylinders C, axes A; mm): u
 ${JSON.stringify(extra.graph)}
 
 Plan made from it${extra.plan ? '' : ' (none: planning failed, make your own)'}: follow it in order, one feature group at a time, checkpointing after each group; depart from it where the scan says otherwise and say why with report_progress.
-${extra.plan ? JSON.stringify(extra.plan) : ''}${extra.study ? `\n\nStudy of the part, made on the scan before anything was built (datums set, sections read): it overrides the plan where they differ. Build in its CONSTRUCTION order and make its ROUNDS as it reads them; depart from it only where a measurement of yours says otherwise, and say so with report_progress.\n${extra.study}` : ''}`
+${extra.plan ? JSON.stringify(extra.plan) : ''}${extra.study ? `\n\nStudy of the part, made on the scan before anything was built (datums set, sections read): it overrides the plan where they differ. Build the part its DESIGN describes, not this scan's SCAN DEFECTS or DEFORMATION, with the DRAFT it decides, in its CONSTRUCTION order, and make its ROUNDS as it reads them; a place that reads off the scan for a reason the study names is said so in finish_job, not chased; depart from it only where a measurement of yours says otherwise, and say so with report_progress.\n${extra.study}` : ''}`
 }
 
 /** The places deep enough to fail the place criterion (deeper than the profile's maxDeviation): upstream already ranks them by mm³. */
