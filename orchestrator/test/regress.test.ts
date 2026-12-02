@@ -20,14 +20,14 @@ test('the fixture set: the synthetic parts with their expectations, then the sca
   mkdirSync(join(dir, 'old.stl.d'))
   writeFileSync(join(dir, 'expectations.json'), JSON.stringify({ bracket: { status: 'needs_review', holes: 2 }, 'gear.obj': { profile: 'fonderie' } }))
   const set = fixtureSet(dir)
-  const synthetic = set.slice(0, 3)
-  assert.deepEqual(synthetic.map((f) => f.name), ['block-40x20x12', 'stepped-shaft', 'plate-hole'])
+  const synthetic = set.slice(0, 4)
+  assert.deepEqual(synthetic.map((f) => f.name), ['block-40x20x12', 'stepped-shaft', 'plate-hole', 'block-varying-round'])
   for (const f of synthetic) {
     assert.deepEqual(f.expect, SYNTHETIC[f.name])
     assert.equal(f.path, join(dir, 'synthetic', `${f.name}.stl`))
     assert.ok(existsSync(f.path), 'written for the run')
   }
-  const own = Object.fromEntries(set.slice(3).map((f) => [f.name, f]))
+  const own = Object.fromEntries(set.slice(4).map((f) => [f.name, f]))
   assert.deepEqual(Object.keys(own).sort(), ['CAP', 'bracket', 'gear'], 'scans only, whatever the case of the extension')
   assert.deepEqual(own.bracket.expect, { status: 'needs_review', holes: 2 }, 'by name')
   assert.deepEqual(own.gear.expect, { profile: 'fonderie' }, 'by file name')
@@ -39,7 +39,7 @@ test('the fixture set without expectations.json expects every own scan done', ()
   const dir = mkdtempSync(join(tmpdir(), 'eitri-regress-'))
   writeFileSync(join(dir, 'a.obj'), 'x')
   writeFileSync(join(dir, 'b.3mf'), 'x')
-  assert.deepEqual(fixtureSet(dir).slice(3), [{ name: 'a', path: join(dir, 'a.obj'), expect: { status: 'done' } }], 'no 3MF: Eitri cannot measure it')
+  assert.deepEqual(fixtureSet(dir).slice(4), [{ name: 'a', path: join(dir, 'a.obj'), expect: { status: 'done' } }], 'no 3MF: Eitri cannot measure it')
 })
 
 const metrics = (o: Partial<RunMetrics> = {}): RunMetrics => ({

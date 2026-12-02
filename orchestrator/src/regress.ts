@@ -88,6 +88,8 @@ export const SYNTHETIC: Record<string, Expectation> = {
   'block-40x20x12': { status: 'done', mockStatus: 'done', planes: 6, cylinders: 0, minWithinPct: 95 },
   'stepped-shaft': { status: 'done', mockStatus: 'needs_review', planes: 3, cylinders: 2, holes: 0 },
   'plate-hole': { status: 'done', mockStatus: 'done', mockEnv: { EITRI_MOCK_HOLE: '10' }, planes: 6, cylinders: 1, holes: 1, minWithinPct: 95 },
+  // The mock agent builds the block without its rounds: what it reads then is not this part's test.
+  'block-varying-round': { status: 'done' },
 }
 
 export interface RegressResult {
