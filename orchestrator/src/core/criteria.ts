@@ -75,6 +75,8 @@ export interface Excuses {
   features: { feature: string; why: string }[]
   /** Places the agent kept on purpose at hand-over: a broken or unscanned part restored. */
   deliberate: { at: V3; why: string }[]
+  /** Places the agent says are off because the scan or this one part is not the design there: named, never excused. */
+  explained?: { at: V3; why: string }[]
 }
 /** How far from a place's box a deliberate point may lie, mm: the agent names the place by a point read off the review. */
 const DELIBERATE_SLACK = 2
@@ -86,7 +88,7 @@ const boxReach = (p: V3, b: { min: V3; max: V3 }) => Math.hypot(...[0, 1, 2].map
 /** Splits the review's places into those held against the model and those it differs on by the
  *  person's word (a note there) or by restoring what the scan lacks (an excess place the agent kept
  *  on purpose). The agent alone never excuses missing material. */
-export function excusePlaces(places: ReviewPlace[], e: Excuses): { held: ReviewPlace[]; excused: (ReviewPlace & { why: string })[] } {
+export function excusePlaces(places: ReviewPlace[], e: Excuses): { held: ReviewPlace[]; excused: (ReviewPlace & { why: string })[]; explained: (ReviewPlace & { why: string })[] } {
   const held: ReviewPlace[] = []
   const excused: (ReviewPlace & { why: string })[] = []
   for (const p of places) {
@@ -99,5 +101,11 @@ export function excusePlaces(places: ReviewPlace[], e: Excuses): { held: ReviewP
     if (why) excused.push({ ...p, why })
     else held.push(p)
   }
-  return { held, excused }
+  // Still held: the agent's own reading of a place does not move the verdict, it is set beside it for the person.
+  const explained = held.flatMap((p) => {
+    const box = p.box ?? (p.at ? { min: p.at, max: p.at } : null)
+    const why = box && e.explained?.find((x) => boxGap(x.at, box) <= DELIBERATE_SLACK)?.why
+    return why ? [{ ...p, why }] : []
+  })
+  return { held, excused, explained }
 }

@@ -94,6 +94,11 @@ const OWN_TOOLS = [
             `Excess places of ${BODY_REVIEW_TOOL} the model keeps on purpose: material the scan lacks because the part is broken or the scan did not reach it, restored as the brief or a note asks. at: the place's at, as the review gave it; why: which brief line or note, in a few words. Eitri leaves these out of the exit criteria and lists them in the report for the person to check. Never a place the model simply fits badly.`,
           items: { type: 'object', properties: { at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, why: { type: 'string' } }, required: ['at', 'why'] },
         },
+        explained: {
+          type: 'array',
+          description: `Places of ${BODY_REVIEW_TOOL} you leave off the scan because the scan or this one part is not the design there: a scan defect (unseen, bridged, texture), or the part's own deformation (warp, bow, lean, sink, wear) that the model takes true. at: the place's at, as the review gave it; why: what it is and how much, in a few words. They still count in the exit criteria; Eitri lists them with your reason for the person to judge.`,
+          items: { type: 'object', properties: { at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, why: { type: 'string' } }, required: ['at', 'why'] },
+        },
       },
       required: ['summary', 'features', 'roundings'],
     },
@@ -316,10 +321,13 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
             return text(`finish_job: label every feature by its exact name. The model's features: ${JSON.stringify(names)}.${missing.length ? ` Not labelled: ${JSON.stringify(missing)}.` : ''}${unknown.length ? ` Not in the model: ${JSON.stringify(unknown)}.` : ''} Call finish_job again.`, true)
         }
         const roundings = Array.isArray(args.roundings) ? args.roundings : []
-        const deliberate = (Array.isArray(args.deliberate) ? args.deliberate : [])
-          .filter((d: any) => Array.isArray(d?.at) && d.at.length === 3 && d.at.every(Number.isFinite) && typeof d.why === 'string' && d.why.trim())
-          .slice(0, 20)
-          .map((d: any) => ({ at: d.at.map(Number), why: d.why.trim().slice(0, 300) }))
+        const placesSaid = (given: unknown) =>
+          (Array.isArray(given) ? given : [])
+            .filter((d: any) => Array.isArray(d?.at) && d.at.length === 3 && d.at.every(Number.isFinite) && typeof d.why === 'string' && d.why.trim())
+            .slice(0, 20)
+            .map((d: any) => ({ at: d.at.map(Number), why: d.why.trim().slice(0, 300) }))
+        const deliberate = placesSaid(args.deliberate)
+        const explained = placesSaid(args.explained)
         // Once a session: a STEP that would not be one closed solid is sent back with what the reader said, which names the features.
         if (!stepChecked && o.onFinishStep) {
           stepChecked = true
@@ -336,7 +344,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
           if (open.length)
             return text(`finish_job: ${open.length} place(s) of ${BODY_REVIEW_TOOL} are still off by more than the job's maximum deviation, most material first: ${JSON.stringify(open)}. Each is most likely a feature not made (excess: a hole or cut; missing: a boss or rib). Model it; if the brief or a note asks for it, list it under deliberate; if it is a scan defect, say so with log_open_question. Then call finish_job again.`, true)
         }
-        journal.append('agent.finished', { summary: String(args.summary ?? ''), features, roundings, ...(deliberate.length ? { deliberate } : {}) })
+        journal.append('agent.finished', { summary: String(args.summary ?? ''), features, roundings, ...(deliberate.length ? { deliberate } : {}), ...(explained.length ? { explained } : {}) })
         return text('Handed over. Stop now: Eitri exports and writes the report.')
       }
     }

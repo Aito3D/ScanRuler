@@ -21,3 +21,16 @@ test('places the person asked for are excused; the agent alone excuses only exce
   assert.deepEqual(excused.map((p) => p.why), ['brief: repair the corner', 'note', 'feature note'])
   assert.deepEqual(held.map((p) => p.maker), ['Plate', 'Rib', 'Wall'])
 })
+
+test('a place the agent explains is named beside the verdict and stays held against the model', () => {
+  const box = (c: number[]) => ({ min: c.map((v) => v - 1), max: c.map((v) => v + 1) })
+  const places = [
+    { kind: 'missing', maxDepth: 0.8, maker: 'Arm', box: box([-3, -15, -2]) }, // the arm wall leans on this part
+    { kind: 'excess', maxDepth: 0.6, maker: 'Cam', box: box([12, -5, -8]) }, // nobody spoke of it
+  ]
+  const { held, excused, explained } = excusePlaces(places, { regions: [], features: [], deliberate: [], explained: [{ at: [-3, -15.5, -2], why: 'wall leans 3° inward: warp, modelled true' }] })
+  assert.equal(excused.length, 0)
+  assert.deepEqual(held.map((p) => p.maker), ['Arm', 'Cam'], 'both still count')
+  assert.deepEqual(explained.map((p) => [p.maker, p.why]), [['Arm', 'wall leans 3° inward: warp, modelled true']])
+  assert.deepEqual(excusePlaces(places, { regions: [], features: [], deliberate: [] }).explained, [], 'none said, none listed')
+})

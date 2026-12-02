@@ -151,6 +151,19 @@ export function CriteriaCard({ state }: { state: JobState }) {
               {v.metrics.stepParts !== undefined && row('parts', t.criterion.parts, '1', String(v.metrics.stepParts))}
             </tbody>
           </table>
+          {(v.metrics.explained?.length ?? 0) > 0 && (
+            <div className="explained" title={t.explainedHint}>
+              <p className="muted small">{t.explained}</p>
+              <ul className="small">
+                {v.metrics.explained!.map((p, i) => (
+                  <li key={i}>
+                    {p.maxDepth === undefined ? '' : `${fmt(p.maxDepth)} · `}
+                    {p.why}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <p className="muted small">{t.criteriaVsSnapshot}</p>
         </>
       )}

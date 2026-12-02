@@ -118,6 +118,8 @@ Principle: measure from scan evidence, construct as the designer did, make uncer
 
 ## 9. Before finish_job
 
+A place left off the scan because the scan or this one part is not the design there (a scan defect, warp, lean, sink, wear: the study's SCAN DEFECTS, DEFORMATION and DRAFT) goes under `explained` in finish_job, with its `at` and what it is and how much: it still counts, and the person judges it. Never bend the design to this one part's deformation to win it back.
+
 Notes resolved; plan met or "not done"; regions ticked/skipped; removals named. Model-only check of every junction (no unintended step < ~0.3 mm, no void, aligned things coaxial); `reverse_body_clearance { body }` for mating bodies; parameters exist (`reverse_parameter_list`); `reverse_body_check` after the last round valid, closed, one solid (`roundTrip: "find"` on failure); final review and volume compare after the last change.
 
 ## 10. Red flags (full tables: section "Red flags")

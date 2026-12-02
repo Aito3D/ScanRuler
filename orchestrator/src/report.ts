@@ -104,6 +104,8 @@ export function reportMarkdown(d: ReportData, events: JournalEvent[]): string {
   out.push(d.validation ? table(fr.criterionCols, criteriaRows(d.validation)) : fr.notMeasured, '')
   const excused = d.validation?.metrics.excused ?? []
   if (excused.length) out.push(fr.excused, '', ...excused.map((p) => `- ${fr.excusedLine(p.kind, p.maxDepth, p.mm3, p.at, p.why)}`), '')
+  const explained = d.validation?.metrics.explained ?? []
+  if (explained.length) out.push(fr.explained, '', ...explained.map((p) => `- ${fr.excusedLine(p.kind, p.maxDepth, p.mm3, p.at, p.why)}`), '')
 
   out.push(`## ${fr.features}`, '')
   out.push(table(fr.featureCols, d.features.map((f) => [f.name, f.kind, f.support ? fr.support[f.support as keyof typeof fr.support] : fr.supportMissing, f.basis ?? ''])), '')

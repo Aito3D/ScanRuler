@@ -52,6 +52,8 @@ export interface Metrics {
   worstPlace?: number
   /** Places left out of worstPlace and volumeErrorPct: the person asked for the difference (a note there, the brief), or the scan lacks what the model restores. */
   excused?: { kind: string; mm3?: number; maxDepth?: number; at?: number[]; why: string }[]
+  /** Places still counted against the model that the agent explains: the scan or this one part is not the design there (a scan defect, warp, lean, wear). For the person to judge; the verdict does not move. */
+  explained?: { kind: string; mm3?: number; maxDepth?: number; at?: number[]; why: string }[]
   /** The exported STEP read back by upstream: valid and closed (absent before the export, and in older journals). */
   stepOk?: boolean
   /** Solid parts in that STEP: one part is one body. */
@@ -168,6 +170,8 @@ export interface EventMap {
     roundings: { what: string; measured: number; nominal: number; why: string }[]
     /** Excess places kept on purpose (a broken or unscanned part restored), in the part frame. */
     deliberate?: { at: number[]; why: string }[]
+    /** Places left off the scan because the scan or the part is not the design there, in the part frame: said, not excused. */
+    explained?: { at: number[]; why: string }[]
   }
   /** The running agent now works on this model and billing: the same conversation, carried on (switched at a safe point, or a new session). */
   'agent.switched': { model: string | null; auth: AuthMode }

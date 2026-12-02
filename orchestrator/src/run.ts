@@ -337,6 +337,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       ],
       features: asked.flatMap((n) => (n.anchor.kind === 'feature' ? [{ feature: n.anchor.feature, why: `note: ${n.text}` }] : [])),
       deliberate,
+      explained: live.finished?.explained ?? [],
     }
   }
   /** The review finish_job made, until an upstream tool is called again: the final check then reads the same model. */

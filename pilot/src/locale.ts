@@ -308,6 +308,8 @@ export const t = {
     best: (pct: string) => `best ${pct}%`,
   },
   criteriaSource: (phase: string, iteration: number) => `Full body review · ${phase}${iteration ? ` · pass ${iteration}` : ''}`,
+  explained: 'Explained by the agent, still counted',
+  explainedHint: 'Places off the scan that the agent reads as a scan defect or as this one part’s deformation. They count in the verdict above: yours to judge.',
   criteriaVsSnapshot: 'The full review and the snapshots’ quick compare do not measure quite the same way: their percentages can differ.',
   hotspots: {
     title: 'Hotspots',

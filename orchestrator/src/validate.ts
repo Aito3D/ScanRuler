@@ -22,8 +22,9 @@ export async function validate(up: Upstream, o: { jobDir: string; scanPath: stri
   const metrics: Metrics = { bodies: review.bodies, tolerance: o.criteria.tolerance, withinPct: review.withinPct, rms: review.rms, p95: review.p95, volumeErrorPct: review.volumeErrorPct }
   // Places the plan marks inferred (restored where the scan saw nothing) are already left out by upstream;
   // the ones the person asked for are left out here, or no correction pass could ever meet the criteria.
-  const { held, excused } = o.excuses ? excusePlaces(review.places, o.excuses) : { held: review.places, excused: [] }
+  const { held, excused, explained } = o.excuses ? excusePlaces(review.places, o.excuses) : { held: review.places, excused: [], explained: [] }
   review.places = held
+  if (explained.length) metrics.explained = explained.map((p) => ({ kind: p.kind, mm3: p.mm3, maxDepth: p.maxDepth, at: p.at, why: p.why }))
   if (review.bodies) metrics.worstPlace = Math.max(0, ...held.filter((p) => placeCounts(p, o.criteria.maxDeviation)).map((p) => p.maxDepth ?? 0))
   // Deep but too small to fail the part: said in the report with the excused ones, for the person to check.
   const small = held.filter((p) => !placeCounts(p, o.criteria.maxDeviation) && (p.maxDepth ?? 0) > o.criteria.maxDeviation).map((p) => ({ ...p, why: 'too small to fail the part: check it' }))

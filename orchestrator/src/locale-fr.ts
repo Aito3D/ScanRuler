@@ -45,6 +45,7 @@ export const fr = {
   reply: 'réponse :',
   noNotes: 'Aucune.',
   excused: 'Écarts voulus, hors critères (à vérifier) :',
+  explained: 'Écarts expliqués par l’agent, comptés dans les critères (à juger) :',
   excusedLine: (kind: string, depth: number | undefined, mm3: number | undefined, at: number[] | undefined, why: string) =>
     `${({ excess: 'matière en plus', missing: 'matière en moins', off: 'surface décalée' } as Record<string, string>)[kind] ?? kind}${depth === undefined ? '' : `, ${depth.toFixed(2)} mm`}${mm3 === undefined ? '' : `, ${Math.round(mm3)} mm³`}${at ? ` en (${at.map((v) => v.toFixed(1)).join(', ')})` : ''} — ${why}`,
   validations: 'Validations',
