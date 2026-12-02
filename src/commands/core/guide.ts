@@ -26,7 +26,9 @@ const tokens = (text: string) => Math.max(10, Math.round(text.length / 40) * 10)
  *  80 k read of two guides was cut off (the server's cap for a guide is
  *  70 k); a read past that is written to a file, which an agent starting a
  *  task may not open. */
-export const GUIDES_READ_MOST = 60_000
+// Eitri: 400 over upstream's 60 k — scan-to-cad with the fork's additions and
+// upstream's 0.12.2 ones reads 60.3 k, still well under the client's cut.
+export const GUIDES_READ_MOST = 60_400
 
 /** The marker under a `##` heading of a section read when its moment
  *  comes, not with the guide: `<!-- read when: before the first fit -->`. */

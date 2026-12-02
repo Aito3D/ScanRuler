@@ -17,14 +17,14 @@ import { trimAt } from '../core/trim'
 import { withoutTarget } from '../state/reFeatureHelpers'
 import { useReverse } from '../state/reStore'
 import { barOut, bodiesChanged, bodyRows, type Detail, detailIn, elementAnswer, failures, featureAnswer, noneAnswer, openOut } from './reCommandAnswers'
-import { allFeatures, bodyAt, bodyNamed, change, changesSoFar, featureNamed, gathered, type Json, planeOf, re, picksElsewhere, ready, type Ref, session, sketchNamed, solidsNamed, scoped, topologyOf, unwrapped, type Where, whereIndices, withStaged } from './reCommandCore'
+import { allFeatures, bodyAt, bodyNamed, change, changesSoFar, featureNamed, gathered, type Json, planeOf, re, picksElsewhere, ready, type Ref, session, sketchNamed, solidsNamed, scoped, topologyOf, unwrapped, type Where, whereIndices, withLimit, withStaged } from './reCommandCore'
 import { isWhere } from '../core/where'
 import { addFeature, addInsetTwin, updateFeature } from './reFeatureInput'
 import { featureScore } from './reBodyCommands'
 import { asksFit, FIT, type FitReading, markFitted, refitInput, resolveFits, unmarkFitted } from './reFit'
 import { bodiesOut, featureBrief, featureOut, regionsOut, resultOut } from './reReadout'
 import { EXAMPLE_NOTES, FEATURE_EXAMPLES, FEATURE_IN, FEATURE_KINDS, featureInBrief, featureOf, featureRef, handOut, partialOf, SHARED_NAMES, sharedPart, sketchAddIn, sketchFieldsNamed } from './reSchemas'
-import { reverseSession } from './reSession'
+import { BUILD_LIMIT_MS, reverseSession } from './reSession'
 import { failedWith, recordRemoved, REMOVED_SAY, usePlan } from './rePlan'
 import { acceptOnDraft, draftOffsetDraft, fitDraftShared, type FitIn, type FittedOut, givenOut, madeOut, movedFar, movedPieces, offPieceOut, piecesSetOut, setPieces, type PreparedFit, prepareFit, projectDraft, type ProjectIn, putLanded, putSketch, renumberClashes, sketchOf } from './reSketchInput'
 
@@ -98,7 +98,20 @@ async function withScore(out: Json, check: 'score' | undefined): Promise<Json> {
   return id === undefined ? out : { ...out, score: await featureScore(id) }
 }
 
-export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; after?: Ref; check?: 'score' }> = {
+/** A change's limit on its own features' steps, as add and update take it. */
+const limitIn = (what: string): JsonSchema =>
+  num(
+    `Seconds the build may spend on a step of the feature${what} — for a round or a chamfer that may not finish: one in play longer is stopped as reverse.build.stop stops it, the feature suppressed (picks and numbers kept) and the part built without it, and this call fails saying so, with the earlier rounds its edges run into. The steps of other features keep the session's limit (${BUILD_LIMIT_MS / 1000} s); a failed round's diagnosis counts against it. Not in a batch run deferred, whose build comes at its end.`,
+    { exclusiveMinimum: 0 },
+  )
+
+/** A limit asked of a change that leaves its build for later: refused,
+ *  for no wait of its own would hold it. */
+function limitNow(limit: number | undefined, deferred: boolean | undefined): void {
+  if (limit !== undefined && deferred) invalid('limit holds the build this call waits for, and a batch run deferred builds at its end — give the change on its own, or leave limit out.')
+}
+
+export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; after?: Ref; limit?: number; check?: 'score' }> = {
   name: 'add',
   title: 'Add a feature',
   description:
@@ -109,89 +122,98 @@ export const add: Command<{ feature?: Json; features?: Json[]; detail?: Detail; 
     detail: detailIn,
     after: featureRef(),
     check: checkIn,
+    limit: limitIn('s added'),
   }),
   label: ({ feature, features }) => (features ? `add ${features.length} features` : `add ${feature?.kind === 'moveFace' ? 'move face' : String(feature?.kind)}${typeof feature?.name === 'string' ? ` “${feature.name}”` : ''}`),
-  run: async ({ feature, features, detail = 'brief', after, check }) => {
+  run: async ({ feature, features, detail = 'brief', after, limit, check }, ctx) => {
     if ((feature === undefined) === (features === undefined)) invalid('Give feature, or features — one of them.')
     if (check && features) invalid('check: one feature at a time — give feature, or leave check out and read reverse.body.review after the batch.')
-    // Names checked before anything is added: one taken, or two alike in
-    // a batch, would stop it half-way.
-    const names: string[] = []
-    for (const f of features ?? [feature!]) {
-      requireFreeName(f.name, undefined, names)
-      if (typeof f.name === 'string' && f.name.trim()) names.push(f.name)
-    }
-    const addAll = async (): Promise<Json> => {
-      if (feature) return addOne(feature, detail)
-      const added: unknown[] = []
-      const had = new Set(allFeatures().map((f) => f.id))
-      for (let i = 0; i < features!.length; i++) {
-        try {
-          added.push(await addOne(features![i], detail))
-        } catch (e) {
-          if (!(e instanceof CommandError)) throw e
-          // What was added before the stop stays in the list, by name.
-          const kept = allFeatures().filter((f) => !had.has(f.id)).map((f) => f.name)
-          return { added, stopped: { index: i, kind: String(features![i].kind), code: e.code, message: e.message, kept } }
-        }
-      }
-      return { added }
-    }
-    // Detail none: each feature's id and status with what every detail
-    // keeps, and the bar and what failed once for them all — read as the
-    // list stands at the end.
-    const none = (out: Json): Json => {
-      // Each answer is already detail none; it is read again for the status
-      // as the list stands now, over what it said (fittedPieces, one-shot
-      // warnings) that a second read would drop.
-      if (feature) return { ...out, ...noneAnswer((out as { id: number }).id, out) }
-      const failed = failures()
-      return {
-        added: (out.added as Json[]).map((a) => {
-          const { rollback: _bar, failed: _failed, ...own } = { ...a, ...noneAnswer(a.id as number, a) }
-          void _bar
-          void _failed
-          return own
-        }),
-        ...(out.stopped ? { stopped: out.stopped } : {}),
-        rollback: barOut(),
-        ...(failed.length > 0 ? { failed } : {}),
-      }
-    }
-    if (after === undefined) {
-      const out = await addAll()
-      return detail === 'none' && !feature ? none(out) : withScore(out, check)
-    }
-    // Inserted: the bar put under the feature named, the part built as it
-    // stood there — a pick by index then names the body as it was — the
-    // feature added at the bar, and the bar put back at the end, the
-    // features below rebuilt on what was added. One undo step in all.
-    const anchor = featureNamed(after)
-    const at = allFeatures().indexOf(anchor) + 1
-    const before = bodyRows(reverseSession())
-    let out: Json
-    try {
-      await change(() => re().rollTo(at), { now: true })
-      out = await addAll()
-    } catch (e) {
-      // The bar put back all the same; the add's own error is the one told.
-      await change(() => re().rollTo(null)).catch(() => {})
-      throw e
-    }
-    await change(() => re().rollTo(null))
-    if (detail === 'none') return withScore(none(out), check)
-    // What failed while the bar stood higher is told again as it stands.
-    const { failed: _then, ...added } = out
-    void _then
-    const failed = failures()
-    return withScore({
-      ...added,
-      insertedAfter: { id: anchor.id, name: anchor.name },
-      rollback: barOut(),
-      bodies: detail === 'full' ? bodiesOut(session()) : bodiesChanged(session(), before),
-      ...(failed.length > 0 ? { failed } : {}),
-    }, check)
+    limitNow(limit, ctx?.deferred)
+    // What the limit holds: the features this call adds.
+    const there = new Set(allFeatures().map((f) => f.id))
+    return withLimit(limit, (id) => !there.has(id), () => addAsked({ feature, features, detail, after, check }))
   },
+}
+
+/** What add does, once its limit is set. */
+async function addAsked({ feature, features, detail, after, check }: { feature?: Json; features?: Json[]; detail: Detail; after?: Ref; check?: 'score' }): Promise<Json> {
+  // Names checked before anything is added: one taken, or two alike in
+  // a batch, would stop it half-way.
+  const names: string[] = []
+  for (const f of features ?? [feature!]) {
+    requireFreeName(f.name, undefined, names)
+    if (typeof f.name === 'string' && f.name.trim()) names.push(f.name)
+  }
+  const addAll = async (): Promise<Json> => {
+    if (feature) return addOne(feature, detail)
+    const added: unknown[] = []
+    const had = new Set(allFeatures().map((f) => f.id))
+    for (let i = 0; i < features!.length; i++) {
+      try {
+        added.push(await addOne(features![i], detail))
+      } catch (e) {
+        if (!(e instanceof CommandError)) throw e
+        // What was added before the stop stays in the list, by name.
+        const kept = allFeatures().filter((f) => !had.has(f.id)).map((f) => f.name)
+        return { added, stopped: { index: i, kind: String(features![i].kind), code: e.code, message: e.message, kept } }
+      }
+    }
+    return { added }
+  }
+  // Detail none: each feature's id and status with what every detail
+  // keeps, and the bar and what failed once for them all — read as the
+  // list stands at the end.
+  const none = (out: Json): Json => {
+    // Each answer is already detail none; it is read again for the status
+    // as the list stands now, over what it said (fittedPieces, one-shot
+    // warnings) that a second read would drop.
+    if (feature) return { ...out, ...noneAnswer((out as { id: number }).id, out) }
+    const failed = failures()
+    return {
+      added: (out.added as Json[]).map((a) => {
+        const { rollback: _bar, failed: _failed, ...own } = { ...a, ...noneAnswer(a.id as number, a) }
+        void _bar
+        void _failed
+        return own
+      }),
+      ...(out.stopped ? { stopped: out.stopped } : {}),
+      rollback: barOut(),
+      ...(failed.length > 0 ? { failed } : {}),
+    }
+  }
+  if (after === undefined) {
+    const out = await addAll()
+    return detail === 'none' && !feature ? none(out) : withScore(out, check)
+  }
+  // Inserted: the bar put under the feature named, the part built as it
+  // stood there — a pick by index then names the body as it was — the
+  // feature added at the bar, and the bar put back at the end, the
+  // features below rebuilt on what was added. One undo step in all.
+  const anchor = featureNamed(after)
+  const at = allFeatures().indexOf(anchor) + 1
+  const before = bodyRows(reverseSession())
+  let out: Json
+  try {
+    await change(() => re().rollTo(at), { now: true })
+    out = await addAll()
+  } catch (e) {
+    // The bar put back all the same; the add's own error is the one told.
+    await change(() => re().rollTo(null)).catch(() => {})
+    throw e
+  }
+  await change(() => re().rollTo(null))
+  if (detail === 'none') return withScore(none(out), check)
+  // What failed while the bar stood higher is told again as it stands.
+  const { failed: _then, ...added } = out
+  void _then
+  const failed = failures()
+  return withScore({
+    ...added,
+    insertedAfter: { id: anchor.id, name: anchor.name },
+    rollback: barOut(),
+    bodies: detail === 'full' ? bodiesOut(session()) : bodiesChanged(session(), before),
+    ...(failed.length > 0 ? { failed } : {}),
+  }, check)
 }
 
 /** What a fitted number's answer says: the reading, less how it was asked. */
@@ -646,7 +668,7 @@ function editedAnswer({ f, below, before, kept }: Edited, detail: Detail): Json 
   return below && detail !== 'none' ? { ...out, rollback: barOut() } : out
 }
 
-export const update: Command<{ feature?: Ref; set?: Json; features?: { feature: Ref; set: Json }[]; detail?: Detail; check?: 'score' }> = {
+export const update: Command<{ feature?: Ref; set?: Json; features?: { feature: Ref; set: Json }[]; detail?: Detail; limit?: number; check?: 'score' }> = {
   name: 'update',
   title: 'Edit a feature',
   description:
@@ -657,6 +679,7 @@ export const update: Command<{ feature?: Ref; set?: Json; features?: { feature: 
     features: arr(obj({ feature: featureRef(), set: anyObject('The fields to change, as set takes them.') }, ['feature', 'set']), 'Several edits in place of feature and set, made in order and built once, after the last.', { minItems: 1 }),
     detail: detailIn,
     check: checkIn,
+    limit: limitIn('s edited'),
   }),
   label: ({ feature, features }) => {
     if (features) return `edit ${features.length} features`
@@ -666,14 +689,17 @@ export const update: Command<{ feature?: Ref; set?: Json; features?: { feature: 
       return 'edit feature'
     }
   },
-  run: async ({ feature, set, features, detail = 'brief', check }) => {
+  run: async ({ feature, set, features, detail = 'brief', limit, check }, ctx) => {
+    limitNow(limit, ctx?.deferred)
     if (features !== undefined) {
       if (feature !== undefined || set !== undefined) invalid('Give feature and set, or features — not both.')
       if (check) invalid('check: one feature at a time — give feature and set, or leave check out and read reverse.body.review after the edits.')
-      return updateMany(features, detail)
+      const edited = new Set(features.map((e) => featureNamed(e.feature).id))
+      return withLimit(limit, (id) => edited.has(id), () => updateMany(features, detail))
     }
     if (feature === undefined || set === undefined) invalid('Give feature and set — or features, several edits built once.')
-    return withScore(editedAnswer(await editOne(feature!, set!), detail), check)
+    const id = featureNamed(feature!).id
+    return withScore(editedAnswer(await withLimit(limit, (x) => x === id, () => editOne(feature!, set!)), detail), check)
   },
 }
 

@@ -15,7 +15,7 @@ import { tetraVolume6 } from '../../../src/core/geometry/centroid'
  *  cubes side by side cut their shared face the same way. Corners by bits —
  *  1 is +X, 2 +Y, 4 +Z. Every edge of them runs from a corner to one with
  *  more bits set, so it is the lower corner and one of seven directions. */
-const TETS: readonly (readonly [number, number, number, number])[] = [
+export const TETS: readonly (readonly [number, number, number, number])[] = [
   [0, 1, 3, 7],
   [0, 1, 5, 7],
   [0, 2, 3, 7],
@@ -242,7 +242,7 @@ export function marchTetrahedra(
  *  the triangle through the middles faces the way the true one does
  *  whatever the field (the sign of the tetrahedron's own volume decides
  *  both). */
-function emitter(reference: () => Float32Array, indices: Grow<Uint32Array>) {
+export function emitter(reference: () => Float32Array, indices: Grow<Uint32Array>) {
   return (a: number, b: number, c: number, dx: number, dy: number, dz: number): void => {
     const p = reference()
     const ux = p[b * 3] - p[a * 3], uy = p[b * 3 + 1] - p[a * 3 + 1], uz = p[b * 3 + 2] - p[a * 3 + 2]
@@ -262,7 +262,7 @@ function emitter(reference: () => Float32Array, indices: Grow<Uint32Array>) {
 /** The surface through one tetrahedron whose corners `pos` lie above zero
  *  and `neg` at or below it: a triangle cutting off a lone corner, or a quad
  *  between two and two. */
-function tetSurface(
+export function tetSurface(
   pos: readonly number[],
   neg: readonly number[],
   vertexOn: (a: number, b: number) => number,
