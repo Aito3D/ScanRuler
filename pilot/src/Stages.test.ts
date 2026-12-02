@@ -42,6 +42,8 @@ test('a running job: done stages with their time, the current one ticking, one p
     'stg stg-done | Done | Ingest0:10',
     'stg stg-done | Done | Analyze1:05',
     'stg stg-skipped | skipped | Planskipped',
+    'stg stg-skipped | skipped | Alignskipped',
+    'stg stg-skipped | skipped | Studyskipped',
     'stg stg-active | Running | Build0:05',
     'stg stg-todo | To come | Validate',
     'stg stg-todo | To come | Correct',
@@ -94,8 +96,10 @@ test('the Plan stage opens the plan once there is one: the study of this run, an
   assert.doesNotMatch(bar([started], 'running', 1), /stg-open/, 'no plan yet: the stage is a name')
   const blind = ev(5, 'plan.created', { plan, by: 'claude-fable-5-2', ms: 1 })
   const studied = ev(9, 'plan.created', { plan, by: 'study', ms: 2, study: 'PART: a latch handle' })
-  assert.deepEqual(planOf([started, blind]), { study: null, by: 'claude-fable-5-2', groups: [{ name: 'Base body', features: ['extrude: hub cone'] }] })
+  assert.deepEqual(planOf([started, blind]), { study: null, datums: null, by: 'claude-fable-5-2', groups: [{ name: 'Base body', features: ['extrude: hub cone'] }] })
   assert.equal(planOf([started, blind, studied])?.study, 'PART: a latch handle')
+  const aligned = ev(7, 'stage.finished', { stage: 'align', ok: true, info: { datums: 'PRIMARY: hub foot', axisPct: 71.5 } })
+  assert.equal(planOf([started, blind, aligned])?.datums, 'PRIMARY: hub foot\n\n71.5 % of the scan’s flat area lies within 2° of an axis of this frame.')
   // A part started again has not been studied yet: the earlier run's study is not shown as this one's.
   assert.equal(planOf([started, blind, studied, ev(20, 'job.started', { mode: 'fresh', attempt: 2 })]), null)
   assert.match(bar([started, blind, studied], 'running', 10), /<button class="stg-name stg-open" title="Read the plan and the study of the part">Plan<\/button>/)

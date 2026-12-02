@@ -638,18 +638,61 @@ export function briefText(brief: string): string {
 const BUILDS = /^reverse_(feature_(add|update|remove|move|suppress|refit|rollback|clear)|sketch_edit|parameter_(add|set|remove|rename)|network_(create|edit)|body_(fillet_try|set))$/
 export const buildsModel = (tool: string, args: Record<string, unknown>): boolean => (tool === BATCH_TOOL ? batchedTools(args).some((t) => BUILDS.test(t)) : BUILDS.test(tool))
 
+/** Tool calls the alignment session may make before it is told to write. */
+export const ALIGN_CALLS = 15
+
+/** A call that sets or changes the scan's frame. */
+export const setsDatums = (tool: string, args: Record<string, unknown>): boolean => (tool === BATCH_TOOL ? batchedTools(args).some((t) => t.startsWith('align_')) : tool.startsWith('align_'))
+
+/** How square the frame sits on the scan: the share of its flat area (planes as read before any alignment) that lies
+ *  within `within` degrees of a world axis once turned by `r` (row-major), and the largest faces left off them. */
+export function axisShare(planes: { id: string; normal: number[]; area: number }[], r: number[], within = 2): { pct: number | null; off: { id: string; area: number; deg: number }[] } {
+  let all = 0
+  let on = 0
+  const off: { id: string; area: number; deg: number }[] = []
+  for (const p of planes) {
+    const [x, y, z] = p.normal
+    const n = [0, 3, 6].map((i) => Math.abs(r[i] * x + r[i + 1] * y + r[i + 2] * z))
+    const deg = (Math.acos(Math.min(1, Math.max(...n))) * 180) / Math.PI
+    all += p.area
+    if (deg <= within) on += p.area
+    else off.push({ id: p.id, area: Math.round(p.area), deg: Math.round(deg * 10) / 10 })
+  }
+  return { pct: all > 0 ? Math.round((1000 * on) / all) / 10 : null, off: off.sort((a, b) => b.area - a.area).slice(0, 5) }
+}
+
+/** The task of the session that sets the datums, before the part is studied and built. */
+export function alignTask(base: string): string {
+  return `${base}
+
+THIS SESSION SETS THE DATUMS ONLY: build nothing, and measure no more than the datums need (features, sketches, parameters, checkpoint and finish_job are refused here). The frame you leave is locked: the study and the build that follow work in it and cannot change it, so every sketch plane and every size of the model hangs on what you choose now.
+
+Do, in at most ${ALIGN_CALLS} tool calls:
+1. Look at the part: view_render from six sides, and the feature graph above. Say to yourself what the part is and how it is mounted and used.
+2. Choose the datums from function, not from the largest face: primary, the face the part sits, mounts or seals on (a turned part: the axis of its main bore or journal); secondary, what clocks it (a second hole, a locating edge, the long member); origin, a point of function (the main bore's axis on the primary face). Where the part is symmetric by design, its mirror plane is a datum plane (align_symmetry).
+3. Set them: align_auto, then align_datum (agent guide §4). Read the warnings it answers (a face parallel a little off, a plane fitted on the crown of a round) and act on them: fit the element on the clean middle of the face, away from rounds and from places the scan did not see.
+4. Check: view_render from above, front and side. The faces meant flat, square or parallel sit on the axes; what leans by design (a drafted wall, a tapered member) may stay off them, a warped face is levelled on its mean.
+
+Then end your turn with the datums as your last message, plain text, no tool call after it, 150 words at most:
+PRIMARY: the face or axis, why it by function, which world axis it sets.
+SECONDARY: what clocks the part, which world axis.
+ORIGIN: the point, where it lies on the part.
+SYMMETRY: the mirror plane, or none.
+LEFT OFF THE AXES: what leans by design or by deformation, by how much.`
+}
+
 /** Tool calls a study may make before it is told to write. */
 export const STUDY_CALLS = 40
 
 /** The task of the session that studies the part before it is built. */
-export function studyTask(base: string): string {
+export function studyTask(base: string, datums?: string | null): string {
   return `${base}
 
 THIS SESSION IS THE STUDY ONLY: build nothing. No feature, sketch or parameter (those tools are refused here, and so are checkpoint and finish_job). You look, measure and decide; the session after yours builds from what you write, and every later session rereads it, so what you leave out is lost. The plan above was made blind, from the feature graph alone: correct it.
 
 Do, in this order, in at most ${STUDY_CALLS} tool calls (batch the measuring):
 1. Look at the part: view_render with views from four sides and from above and below, scan_qa, the feature graph above.
-2. Set the datums from function (align_auto, then align_datum): they stay for the build.
+2. ${datums ? `The datums are set and locked (the align_ tools are refused); every number you write is in this frame:\n${datums}` : 'Set the datums from function (align_auto, then align_datum): they stay for the build.'}
 3. Cut the sections that show how the part is made — the plan outline at two or three heights, the long section, one across each member — and read them in numbers (reverse_section_fit); scan_draft on a moulded or cast part; scan_heightmap for floors, pockets and levels.
 4. Read the rounds the scan shows where a section shows one (the arcs of reverse_section_fit, or reverse_section_stack along a wall): where, what radius, whether it runs from one size to another, and what it runs on to.
 5. Tell the part as it was designed from the part as it was scanned. A scan is of one real part: its surface carries noise, texture and places the scanner did not see or bridged over; the part itself came out of its process deformed (a moulding warps, sinks and shrinks as it leaves the tool; a casting or a print likewise; a used part is worn or bent) and carries what the process needs (draft, parting lines, gate and ejector marks). Measure these rather than assume them: faces meant parallel or square that are not (scan_qa tiltDeg, plane fits), a wall's lean along its height and whether it is even all round (draft) or one-sided (warp), a bow along a long member, a twist between its ends, the two sides of a symmetric part compared. For each, decide what the designer drew: the model is that design — flat where it was meant flat, square, coaxial, symmetric, at nominal sizes — not a copy of this one part's deformation.

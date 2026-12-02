@@ -14,6 +14,8 @@ const STAGE_TINT: Record<Stage, string> = {
   ingest: '#6b7380',
   analyze: '#5b8def',
   plan: '#9b7be0',
+  align: '#7f8be6',
+  study: '#b07be0',
   build: '#d9a441',
   validate: '#2fb36b',
   correct: '#e07a3a',

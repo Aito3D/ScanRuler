@@ -33,6 +33,8 @@ import {
   groupTask,
   exportStep,
   studyTask,
+  alignTask,
+  axisShare,
   meshFaults,
   loadProjectForModelling,
   openScanForModelling,
@@ -102,6 +104,8 @@ export interface RunResult {
 
 /** The proxy halts the agent at its next tool call; an agent deep in a long turn is ended after this all the same. */
 export const STOP_GRACE_MS = 60_000
+/** Below this share of the scan's flat area on the axes, the alignment session is run once more. */
+const ALIGN_MIN_PCT = 50
 
 const dirs = (root: string, jobId: string) => ({ jobDir: join(root, 'jobs', jobId), outDir: join(root, 'outbox', jobId) })
 
@@ -648,22 +652,50 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
 
     // Queued again with its model but no note to apply (its API credit ran out mid-build): the build is carried on.
     if (mode === 'correction' && !live.notes.some((n) => n.status === 'pending' || n.status === 'read')) task = continuedTask(partTask(), await soFar())
-    // The study: an agent looks at the scan and measures it before anything is built, and what it writes goes to
-    // every session after it (the plan is made blind, from a list of planes and cylinders; on a real handle it
-    // described a flat plate with a boss the part does not have, and each run improvised its own construction).
     if (mode === 'fresh' && !recovering && o.agent === 'claude' && cfg.agent.study !== false && !live.stopRequested && !creditExhausted) {
+      // The alignment, a step of its own: on one handle three runs set three different frames in two calls each,
+      // unchecked, and every sketch and every number of the study hangs on the frame.
+      journal.append('stage.started', { stage: 'align' })
+      const planes = journal.events().findLast((e): e is JournalEvent<'analysis.created'> => e.type === 'analysis.created')?.data.graph.planes ?? []
+      const square = async () => {
+        const pose = await scanPoseOf(up)
+        return pose ? axisShare(planes, pose.r) : null
+      }
+      proxy!.align(true)
+      let aligned = await session(alignTask(task))
+      let sq = await square()
+      // Once more, told the numbers, when no frame was set or less than half the flat area sits on the axes.
+      if ((!sq || (sq.pct !== null && sq.pct < ALIGN_MIN_PCT)) && !live.stopRequested && !creditExhausted && !overBudget()) {
+        const said = sq
+          ? `${sq.pct} % of the scan's flat area lies within 2° of a world axis in the frame you set; the largest faces off them: ${sq.off.map((p) => `${p.id} (${p.area} mm², ${p.deg}° off)`).join(', ')}. Set the datums again so that the faces meant square sit on the axes, or keep the frame if these lean by design and say so.`
+          : 'No alignment was applied to the scan: set the datums (align_datum).'
+        journal.append('progress.reported', { stage: 'align', message: sq ? `${sq.pct} % of the flat area sits on the axes: the alignment is looked at once more` : 'no alignment was set: asked once more' })
+        aligned = await session(`${alignTask(task)}\n\nA first alignment session ended before yours. ${said}`)
+        sq = await square()
+      }
+      proxy!.align(false)
+      const datums = sq && aligned.ok ? aligned.summary.trim().slice(0, 2000) : null
+      // Locked only when a frame stands: else the build sets its own, as it did before this step.
+      if (sq) proxy!.lockDatums()
+      journal.append('stage.finished', { stage: 'align', ok: Boolean(sq), info: { ...(datums ? { datums } : {}), ...(sq ? { axisPct: sq.pct, off: sq.off } : {}) } })
+
+      // The study: an agent looks at the scan and measures it before anything is built, and what it writes goes to
+      // every session after it (the plan is made blind, from a list of planes and cylinders; on a real handle it
+      // described a flat plate with a boss the part does not have, and each run improvised its own construction).
       const t0 = Date.now()
-      journal.append('progress.reported', { stage: 'plan', message: 'studying the part on the scan before building: views, datums, sections, rounds' })
+      journal.append('stage.started', { stage: 'study' })
       proxy!.study(true)
-      const studied = await session(studyTask(task)).finally(() => proxy!.study(false))
+      const studied = await session(studyTask(task, datums)).finally(() => proxy!.study(false))
       const study = studied.summary.trim()
       // A study cut short (a stop, a budget, an error) says little: the build then goes by the plan alone.
-      if (studied.ok && study.length > 200) {
+      const told = studied.ok && study.length > 200
+      if (told) {
         const last = journal.events().findLast((e): e is JournalEvent<'plan.created'> => e.type === 'plan.created')
         if (last) journal.append('plan.created', { plan: last.data.plan, by: 'study', ms: Date.now() - t0, study })
         task = partTask()
         if (split) split = { ...split, base: task }
-      } else journal.append('progress.reported', { stage: 'plan', message: 'the study gave no account: building from the plan alone' })
+      } else journal.append('progress.reported', { stage: 'study', message: 'the study gave no account: building from the plan alone' })
+      journal.append('stage.finished', { stage: 'study', ok: told })
     }
     journal.append('stage.started', { stage: 'build' })
     log(`agent (${o.agent}) modelling…`)

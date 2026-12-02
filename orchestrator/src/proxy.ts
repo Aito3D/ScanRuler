@@ -14,7 +14,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Journal, JobState, NoteState } from './journal.ts'
 import type { Stage, Support } from '../../shared/src/journal.ts'
-import { agentCallLimitMs, agentTools, BODY_REVIEW_TOOL, captureSnapshot, compactArgs, PROXY_INSTRUCTIONS, REPEATABLE_READS, STATIC_READS, FEATURE_LIST_TOOL, PAGE_LOST, refusedInCall, changesModel, buildsModel, STUDY_CALLS, deviationMapUse, makeDeviationMap, locateScanPoint, modelFeatureNames, type RawResult, type Snapshot, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
+import { agentCallLimitMs, agentTools, BODY_REVIEW_TOOL, captureSnapshot, compactArgs, PROXY_INSTRUCTIONS, REPEATABLE_READS, STATIC_READS, FEATURE_LIST_TOOL, PAGE_LOST, refusedInCall, changesModel, buildsModel, setsDatums, STUDY_CALLS, ALIGN_CALLS, deviationMapUse, makeDeviationMap, locateScanPoint, modelFeatureNames, type RawResult, type Snapshot, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
 
 export const PROXY_SERVER_NAME = 'eitri'
 /** Claude Code names an MCP server's tools mcp__<server>__<tool>; this allows them all. */
@@ -36,7 +36,7 @@ const ANSWER_CHARS = MCP_OUTPUT_TOKENS * 2.5
 /** A repeated read answered from memory is given in full when this short: a pointer would save nothing. */
 const REPEAT_IN_FULL = 2000
 
-const STAGES: Stage[] = ['ingest', 'analyze', 'plan', 'build', 'validate', 'correct', 'export']
+const STAGES: Stage[] = ['ingest', 'analyze', 'plan', 'align', 'study', 'build', 'validate', 'correct', 'export']
 const SUPPORT: Support[] = ['measured', 'partly_supported', 'inferred']
 
 const OWN_TOOLS = [
@@ -116,6 +116,10 @@ export interface Proxy {
   newSession(): void
   /** While on, the agent studies the part: the tools that build are refused, and after STUDY_CALLS calls it is told to write. */
   study(on: boolean): void
+  /** While on, the agent sets the datums: the tools that build are refused, and after ALIGN_CALLS calls it is told to write. */
+  align(on: boolean): void
+  /** From here on the frame stays: the tools that set datums are refused. */
+  lockDatums(): void
   /** Once the agent has ended: the snapshot work queued after its last answer done, so the caller may use the app. */
   settle(): Promise<void>
   close(): Promise<void>
@@ -366,8 +370,9 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   let finishChecked = false
   let placesChecked = false
   let stepChecked = false
-  let studying = false
-  let studyCalls = 0
+  /** A session that comes before the build and may not build. */
+  let before: { is: string; hand: string; cap: number; left: number } | null = null
+  let datumsLocked = false
   let mendCalls = 0
   /** The deviation map is of the model as it stands. */
   let mapFresh = false
@@ -391,12 +396,14 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         const why = live.accepted ? 'The person is satisfied with the model as it stands: it is validated and exported as is.' : 'The person stopped this job.'
         return text(`${why} Do not call any more tools; end your turn now with a one-line summary.${said}`, true)
       }
-      if (studying) {
+      if (before) {
         const own = OWN_TOOLS.some((t) => t.name === tool)
         if (buildsModel(tool, args) || (own && tool !== 'report_progress' && tool !== 'read_notes' && tool !== 'log_open_question'))
-          return text(`This session is the study: ${tool} is for the build, which comes after it. Nothing was run. Look and measure, then end your turn with the study as your message.`, true)
-        if (++studyCalls > STUDY_CALLS) return text(`The study has had its ${STUDY_CALLS} tool calls. Nothing was run: end your turn now with the study as your message, from what you have read.`, true)
+          return text(`This session is ${before.is}: ${tool} is for the build, which comes after it. Nothing was run. End your turn with ${before.hand} as your message when you have it.`, true)
+        if (--before.left < 0) return text(`This session has had its ${before.cap} tool calls. Nothing was run: end your turn now with ${before.hand} as your message, from what you have read.`, true)
       }
+      if (datumsLocked && setsDatums(tool, args))
+        return text(`The datums were set in the alignment step and are locked: the study's numbers and every sketch stand in that frame. Nothing was run. Work in the frame as it is; if it is wrong, say so with log_open_question.`, true)
       const hit = o.overBudget?.()
       const mending = Boolean(hit || o.mustHandOver?.()) && !WHILE_OVER_BUDGET.has(tool) && mendCalls-- > 0
       if (hit && !mending && !WHILE_OVER_BUDGET.has(tool)) {
@@ -521,8 +528,13 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   return {
     url,
     study: (on) => {
-      studying = on
-      studyCalls = 0
+      before = on ? { is: 'the study', hand: 'the study', cap: STUDY_CALLS, left: STUDY_CALLS } : null
+    },
+    align: (on) => {
+      before = on ? { is: 'the alignment', hand: 'the datums', cap: ALIGN_CALLS, left: ALIGN_CALLS } : null
+    },
+    lockDatums: () => {
+      datumsLocked = true
     },
     newSession: () => {
       first = true

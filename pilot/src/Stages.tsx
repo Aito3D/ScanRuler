@@ -9,7 +9,7 @@ import { t } from './locale.ts'
 import { Modal } from './Modal.tsx'
 import { useNow } from './util.ts'
 
-export const STAGES: Stage[] = ['ingest', 'analyze', 'plan', 'build', 'validate', 'correct', 'export']
+export const STAGES: Stage[] = ['ingest', 'analyze', 'plan', 'align', 'study', 'build', 'validate', 'correct', 'export']
 
 export type StageStatus = 'todo' | 'active' | 'done' | 'failed' | 'skipped'
 
@@ -52,9 +52,16 @@ export function stageRows(events: JournalEvent[], live: boolean, now: number): S
 export const stageProgress = (rows: StageRow[]): number =>
   rows.reduce((a, r) => a + (r.status === 'done' || r.status === 'skipped' ? 1 : r.status === 'active' ? 0.5 : 0), 0) / rows.length
 
+/** What the alignment step wrote of the datums it set, with how square the frame sits on the scan. */
+function datumsOf(events: JournalEvent[]): string | null {
+  const info = events.filter((e): e is JournalEvent<'stage.finished'> => e.type === 'stage.finished' && e.data.stage === 'align').at(-1)?.data.info
+  if (typeof info?.datums !== 'string') return null
+  return typeof info.axisPct === 'number' ? `${info.datums}\n\n${t.plan.axisPct(info.axisPct)}` : info.datums
+}
+
 /** The current run's plan as a person reads it: the study an agent wrote of the part on the scan, when there is one,
  *  and the groups of features the plan lists. Null before the plan is made. */
-export function planOf(events: JournalEvent[]): { study: string | null; by: string; groups: { name: string; features: string[] }[] } | null {
+export function planOf(events: JournalEvent[]): { study: string | null; datums: string | null; by: string; groups: { name: string; features: string[] }[] } | null {
   let from = 0
   events.forEach((e, i) => (e.type === 'job.started' || e.type === 'job.recovered') && (from = i))
   const plans = events.slice(from).filter((e): e is JournalEvent<'plan.created'> => e.type === 'plan.created')
@@ -62,6 +69,7 @@ export function planOf(events: JournalEvent[]): { study: string | null; by: stri
   if (!last) return null
   return {
     study: last.data.study ?? null,
+    datums: datumsOf(events.slice(from)),
     by: last.data.by,
     groups: (last.data.plan?.groups ?? []).map((g) => ({ name: g.name, features: g.features.map((f) => `${f.kind}: ${f.purpose}`) })),
   }
@@ -98,6 +106,12 @@ export function StageBar({ events, state, now, clock }: { events: JournalEvent[]
         <Modal labelledBy="plan-title" onClose={() => setOpen(false)} wide>
           <h2 id="plan-title">{plan.study ? t.plan.study : t.plan.title}</h2>
           <p className="muted small">{plan.study ? t.plan.studyHint : t.plan.blindHint}</p>
+          {plan.datums && (
+            <>
+              <h3>{t.plan.datums}</h3>
+              <pre className="plan-text">{plan.datums}</pre>
+            </>
+          )}
           {plan.study && <pre className="plan-text">{plan.study}</pre>}
           {plan.groups.length > 0 && (
             <>

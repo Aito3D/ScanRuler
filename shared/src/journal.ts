@@ -3,7 +3,7 @@
 // only. The single source of truth the pilot window, resume and the report are
 // built from. Shared by the orchestrator and the pilot, so it holds types only.
 
-export type Stage = 'ingest' | 'analyze' | 'plan' | 'build' | 'validate' | 'correct' | 'export'
+export type Stage = 'ingest' | 'analyze' | 'plan' | 'align' | 'study' | 'build' | 'validate' | 'correct' | 'export'
 export type JobStatus = 'queued' | 'running' | 'paused' | 'needs_review' | 'done' | 'failed'
 export type Support = 'measured' | 'partly_supported' | 'inferred'
 

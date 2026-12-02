@@ -12,7 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Journal, applyEvent, jobState, type JournalEvent } from '../src/journal.ts'
 import { AGENT_TOOL_PATTERN, MCP_OUTPUT_TOKENS, PROXY_SERVER_NAME, STEP_MEND_CALLS, startProxy, type BudgetHit, type ProxyOptions } from '../src/proxy.ts'
-import { PROXY_INSTRUCTIONS, STUDY_CALLS, type RawResult, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { PROXY_INSTRUCTIONS, STUDY_CALLS, ALIGN_CALLS, type RawResult, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const schema = { type: 'object' as const }
 const TOOLS: UpstreamTool[] = [
@@ -612,6 +612,29 @@ test('a reading of the deviation map makes the map first when there is none or t
     await p.call('reverse_feature_add')
     await p.call('scanruler_batch', { calls: [{ tool: 'reverse_body_compare_in_deviation' }, { tool: 'scan_heightmap', arguments: { of: 'deviation' } }] })
     assert.equal(made(), 2, 'a batch that makes its own map is left alone')
+  } finally {
+    await p.close()
+  }
+})
+
+test('an alignment session sets datums and builds nothing; once locked, the frame is refused to every session after', async () => {
+  const p = await setup()
+  try {
+    p.proxy.align(true)
+    assert.equal((await p.call('align_datum')).isError, false, 'the alignment sets the datums')
+    const built = await p.call('reverse_feature_add')
+    assert.match(built.text, /This session is the alignment: reverse_feature_add is for the build[^]*the datums as your message/)
+    for (let i = 1; i < ALIGN_CALLS; i++) await p.call('view_render')
+    assert.match((await p.call('view_render')).text, new RegExp(`has had its ${ALIGN_CALLS} tool calls`))
+    p.proxy.align(false)
+    assert.equal((await p.call('align_datum')).isError, false, 'not locked: the build may still set its frame')
+    p.proxy.lockDatums()
+    const again = await p.call('align_datum')
+    assert.ok(again.isError)
+    assert.match(again.text, /The datums were set in the alignment step and are locked/)
+    assert.ok((await p.call('scanruler_batch', { calls: [{ tool: 'section_cut' }, { tool: 'align_auto' }] })).isError, 'nor inside a batch')
+    assert.equal((await p.call('reverse_feature_add')).isError, false)
+    assert.equal(p.raw.filter(([tool]) => tool === 'align_datum').length, 2, 'the locked call did not reach the app')
   } finally {
     await p.close()
   }

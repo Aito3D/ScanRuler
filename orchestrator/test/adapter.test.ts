@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, buildsModel, studyTask, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, buildsModel, studyTask, alignTask, axisShare, setsDatums, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -228,6 +228,27 @@ test('faces the mesher fails on are read off the body check, in the app\'s words
   assert.deepEqual(await meshFaults(up({ bodies: [{ meshFaults: [{ words: 'The mesher failed on face 203' }] }, { meshFaults: [] }] })), ['The mesher failed on face 203'])
   assert.deepEqual(await meshFaults(up({ bodies: [{}] })), [])
   assert.deepEqual(await meshFaults(up(null)), [])
+})
+
+test('the alignment: its task asks for the datums alone, the study after it is told them, and the frame is scored on the scan\'s flat faces', () => {
+  const task = alignTask('BASE')
+  assert.match(task, /^BASE\n\nTHIS SESSION SETS THE DATUMS ONLY: build nothing/)
+  for (const head of ['PRIMARY:', 'SECONDARY:', 'ORIGIN:', 'SYMMETRY:', 'LEFT OFF THE AXES:']) assert.ok(task.includes(head), head)
+  assert.match(studyTask('BASE', 'PRIMARY: hub foot'), /2\. The datums are set and locked[^\n]*\nPRIMARY: hub foot\n3\./)
+  assert.match(studyTask('BASE'), /2\. Set the datums from function/)
+  assert.deepEqual(['align_datum', 'align_auto', 'align_clear', 'section_cut'].map((t) => setsDatums(t, {})), [true, true, true, false])
+  assert.equal(setsDatums('scanruler_batch', { calls: [{ tool: 'section_cut' }, { tool: 'align_symmetry' }] }), true)
+  const c = Math.cos(Math.PI / 6)
+  const planes = [
+    { id: 'P1', normal: [0, 0, 1], area: 300 },
+    { id: 'P2', normal: [-1, 0, 0], area: 100 },
+    { id: 'P3', normal: [c, 0.5, 0], area: 100 },
+  ]
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  assert.deepEqual(axisShare(planes, I), { pct: 80, off: [{ id: 'P3', area: 100, deg: 30 }] })
+  // Turned 30° about Z, P3 comes onto X and P2 leaves it.
+  assert.deepEqual(axisShare(planes, [c, 0.5, 0, -0.5, c, 0, 0, 0, 1]), { pct: 80, off: [{ id: 'P2', area: 100, deg: 30 }] })
+  assert.deepEqual(axisShare([], I), { pct: null, off: [] })
 })
 
 test('a study task forbids building and asks for the account; the build task that follows carries the study', () => {
