@@ -122,6 +122,53 @@ export function plateWithHole(w: number, d: number, h: number, cx: number, cy: n
   return tris
 }
 
+/** A block from the origin whose two top edges along x are rounded: the one at y = 0 at a radius running evenly from
+ *  `r0` at x = 0 to `r1` at x = w, the one at y = d at `rBack` all along. Each cross-section is the block's rectangle
+ *  with an arc tangent to the top and to the wall at that x's radius — a variable round as CAD draws one, to within
+ *  r·(dr/dx)² of the rolling ball's (0.015 mm here). Sections are a grid of about `step` mm along x with the same
+ *  points in the same order, so the skin is quads between them; the two ends are rings shrinking to their middle. */
+export function blockWithVaryingRound(w: number, d: number, h: number, r0: number, r1: number, rBack: number, step = 1): Tri[] {
+  const arcN = 12
+  const along = (a: [number, number], b: [number, number], n: number): [number, number][] => Array.from({ length: n }, (_, i) => [a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n])
+  // Counter-clockwise seen from +x (y right, z up): bottom, back wall, back arc, top, front arc, front wall.
+  const section = (r: number): [number, number][] => [
+    ...along([0, 0], [d, 0], Math.round(d / step)),
+    ...along([d, 0], [d, h - rBack], Math.round(h / step)),
+    ...Array.from({ length: arcN }, (_, i): [number, number] => [d - rBack + rBack * Math.cos((Math.PI / 2) * (i / arcN)), h - rBack + rBack * Math.sin((Math.PI / 2) * (i / arcN))]),
+    ...along([d - rBack, h], [r, h], Math.round(d / step)),
+    ...Array.from({ length: arcN }, (_, i): [number, number] => [r - r * Math.sin((Math.PI / 2) * (i / arcN)), h - r + r * Math.cos((Math.PI / 2) * (i / arcN))]),
+    ...along([0, h - r], [0, 0], Math.round(h / step)),
+  ]
+  const nx = Math.max(1, Math.round(w / step))
+  const rings = Array.from({ length: nx + 1 }, (_, i) => section(r0 + ((r1 - r0) * i) / nx).map(([y, z]): Vec3 => [(w * i) / nx, y, z]))
+  const tris: Tri[] = []
+  const n = rings[0].length
+  for (let i = 0; i < nx; i++)
+    for (let j = 0; j < n; j++) {
+      const a = rings[i][j], b = rings[i][(j + 1) % n], c = rings[i + 1][(j + 1) % n], e = rings[i + 1][j]
+      tris.push([a, c, e], [a, b, c])
+    }
+  // An end: its outline drawn in towards its middle ring by ring, the last one a fan.
+  const cap = (ring: Vec3[], outward: 1 | -1) => {
+    const mid: Vec3 = [ring[0][0], d / 2, h / 2]
+    const levels = Math.max(2, Math.round(Math.min(d, h) / 2 / step))
+    // The outline's own points on the first ring, to the bit: the skin ends on them.
+    const at = (k: number, j: number): Vec3 => k === 0 ? ring[j % n] : [mid[0], mid[1] + ((ring[j % n][1] - mid[1]) * (levels - k)) / levels, mid[2] + ((ring[j % n][2] - mid[2]) * (levels - k)) / levels]
+    const push = (a: Vec3, b: Vec3, c: Vec3) => tris.push(outward === 1 ? [a, b, c] : [a, c, b])
+    for (let k = 0; k < levels; k++)
+      for (let j = 0; j < n; j++) {
+        if (k === levels - 1) push(at(k, j), at(k, j + 1), mid)
+        else {
+          push(at(k, j), at(k, j + 1), at(k + 1, j + 1))
+          push(at(k, j), at(k + 1, j + 1), at(k + 1, j))
+        }
+      }
+  }
+  cap(rings[nx], 1)
+  cap(rings[0], -1)
+  return tris
+}
+
 export function syntheticFixtures(noise = 0.02): Fixture[] {
   return [
     { name: 'block-40x20x12', nominal: 'block 40 × 20 × 12 from the origin', tris: noisy(block(40, 20, 12), noise) },
@@ -131,6 +178,11 @@ export function syntheticFixtures(noise = 0.02): Fixture[] {
       tris: noisy(revolve([[0, 0], [15, 0], [15, 10], [8, 10], [8, 25], [0, 25]]), noise),
     },
     { name: 'plate-hole', nominal: 'plate 60 × 40 × 8 from the origin, Ø10 through hole at (30, 20)', tris: noisy(plateWithHole(60, 40, 8, 30, 20, 5), noise) },
+    {
+      name: 'block-varying-round',
+      nominal: 'block 80 × 40 × 20 from the origin; top edge at y = 0 rounded R2 at x = 0 running evenly to R6 at x = 80; top edge at y = 40 rounded R4 all along; every other edge sharp',
+      tris: noisy(blockWithVaryingRound(80, 40, 20, 2, 6, 4), noise),
+    },
   ]
 }
 

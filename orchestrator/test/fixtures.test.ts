@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { binaryStl, syntheticFixtures, type Tri } from '../src/fixtures.ts'
+import { binaryStl, blockWithVaryingRound, syntheticFixtures, type Tri } from '../src/fixtures.ts'
 
 /** Every edge used once each way: closed and consistently wound. */
 function edgeBalance(tris: Tri[]): number {
@@ -38,4 +38,17 @@ test('binary STL has the header, count and 50 bytes a triangle', () => {
   const stl = binaryStl(tris)
   assert.equal(stl.length, 84 + 50 * tris.length)
   assert.equal(Buffer.from(stl).readUInt32LE(80), tris.length)
+})
+
+test('the block with a varying round is closed, outward wound, and has lost what its two rounds take', () => {
+  const tris = blockWithVaryingRound(80, 40, 20, 2, 6, 4)
+  assert.equal(edgeBalance(tris), 0, 'watertight')
+  // A round of radius r takes (1 − π/4)·r² off a square corner's section; along x that is r² integrated:
+  // 80·4² for the even one, 80·(2² + 2·6 + 6²)/3 for the one running from 2 to 6.
+  const nominal = 80 * 40 * 20 - (1 - Math.PI / 4) * (80 * 16 + (80 * (4 + 12 + 36)) / 3)
+  assert.ok(Math.abs(volume(tris) / nominal - 1) < 0.001, `volume ${volume(tris)} vs ${nominal}`)
+  // The front round's radius at each end, read off the top face's rim: y of the first top point at x = 0 and x = 80.
+  const top = (x: number) => Math.min(...tris.flat().filter((p) => Math.abs(p[0] - x) < 1e-9 && Math.abs(p[2] - 20) < 1e-9).map((p) => p[1]))
+  assert.ok(Math.abs(top(0) - 2) < 1e-9 && Math.abs(top(80) - 6) < 1e-9, `rim at ${top(0)} and ${top(80)}`)
+  assert.equal(syntheticFixtures().at(-1)!.name, 'block-varying-round')
 })
