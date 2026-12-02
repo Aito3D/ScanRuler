@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, buildsModel, studyTask, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -228,4 +228,19 @@ test('faces the mesher fails on are read off the body check, in the app\'s words
   assert.deepEqual(await meshFaults(up({ bodies: [{ meshFaults: [{ words: 'The mesher failed on face 203' }] }, { meshFaults: [] }] })), ['The mesher failed on face 203'])
   assert.deepEqual(await meshFaults(up({ bodies: [{}] })), [])
   assert.deepEqual(await meshFaults(up(null)), [])
+})
+
+test('a study task forbids building and asks for the account; the build task that follows carries the study', () => {
+  const scan = { triangles: 10, vertices: 5, size: 50, bounds: { min: [0, 0, 0], max: [10, 20, 30] } } as never
+  const criteria = { tolerance: 0.2, minWithinPct: 85, maxDeviation: 0.6, maxVolumeErrorPct: 3 }
+  const base = agentTask(scan, '/s.stl', { graph: {}, plan: { archetype: 'moulded', groups: [] }, criteria })
+  const study = studyTask(base)
+  assert.ok(study.startsWith(base))
+  assert.match(study, /THIS SESSION IS THE STUDY ONLY: build nothing/)
+  for (const head of ['PART:', 'DATUMS:', 'MEMBERS:', 'CONSTRUCTION:', 'ROUNDS:', 'RISKS:', 'OPEN:']) assert.ok(study.includes(head), head)
+  const build = agentTask(scan, '/s.stl', { graph: {}, plan: null, criteria, study: 'ROUNDS: arm underside R3 to R5, runs on round the hub ring' })
+  assert.match(build, /Study of the part, made on the scan before anything was built[^\n]*\nROUNDS: arm underside R3 to R5/)
+  assert.doesNotMatch(base, /Study of the part/)
+  assert.deepEqual(['reverse_feature_add', 'reverse_sketch_edit', 'reverse_parameter_add', 'reverse_plan_set', 'align_datum', 'section_cut', 'element_fit'].map((t) => buildsModel(t, {})), [true, true, true, false, false, false, false])
+  assert.equal(buildsModel('scanruler_batch', { calls: [{ tool: 'section_cut' }, { tool: 'reverse_feature_update' }] }), true)
 })

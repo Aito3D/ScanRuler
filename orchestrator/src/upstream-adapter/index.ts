@@ -633,7 +633,38 @@ export function briefText(brief: string): string {
   return `Brief from the person who sent the scan (what the part is, what is broken or worn, what to do). Follow it where it speaks; where it contradicts the scan, model what it asks and say so with report_progress:\n${brief}`
 }
 
-export function agentTask(scan: ScanInfo, scanPath: string, extra?: { graph: unknown; plan: unknown; criteria: { tolerance: number; minWithinPct: number; maxDeviation: number; maxVolumeErrorPct: number }; edgeBreak?: number }): string {
+/** Tools that build the model, which a study session may not call: it looks, measures, sets datums and the plan's
+ *  regions, and leaves the building to the session after it. */
+const BUILDS = /^reverse_(feature_(add|update|remove|move|suppress|refit|rollback|clear)|sketch_edit|parameter_(add|set|remove|rename)|network_(create|edit)|body_(fillet_try|set))$/
+export const buildsModel = (tool: string, args: Record<string, unknown>): boolean => (tool === BATCH_TOOL ? batchedTools(args).some((t) => BUILDS.test(t)) : BUILDS.test(tool))
+
+/** Tool calls a study may make before it is told to write. */
+export const STUDY_CALLS = 40
+
+/** The task of the session that studies the part before it is built. */
+export function studyTask(base: string): string {
+  return `${base}
+
+THIS SESSION IS THE STUDY ONLY: build nothing. No feature, sketch or parameter (those tools are refused here, and so are checkpoint and finish_job). You look, measure and decide; the session after yours builds from what you write, and every later session rereads it, so what you leave out is lost. The plan above was made blind, from the feature graph alone: correct it.
+
+Do, in this order, in at most ${STUDY_CALLS} tool calls (batch the measuring):
+1. Look at the part: view_render with views from four sides and from above and below, scan_qa, the feature graph above.
+2. Set the datums from function (align_auto, then align_datum): they stay for the build.
+3. Cut the sections that show how the part is made — the plan outline at two or three heights, the long section, one across each member — and read them in numbers (reverse_section_fit); scan_draft on a moulded or cast part; scan_heightmap for floors, pockets and levels.
+4. Read the rounds the scan shows where a section shows one (the arcs of reverse_section_fit, or reverse_section_stack along a wall): where, what radius, whether it runs from one size to another, and what it runs on to.
+5. Classify (process, archetype) and set the plan with reverse_plan_set, every region in it, the small ones too.
+
+Then end your turn with the study as your last message, plain text, no tool call after it, 500 words at most, under these heads:
+PART: what it is, process, archetype, symmetry, T.
+DATUMS: as set, in a line.
+MEMBERS: each member (hub, arm, plate, rib …): its form, its key sizes and where each was read.
+CONSTRUCTION: the order to build in — which members are bodies of their own, which are joined and when, where two outlines must meet on tangent, what goes in a profile instead of a fillet, what is cut last.
+ROUNDS: each round the scan shows: where, its radius or [r1, r2] where it runs, the chain it runs along and what it runs on to, and after which join it is made.
+RISKS: what will be hard for the kernel or easy to get wrong (draft, slivers, a big round turning a small corner), and the way round each.
+OPEN: what the scan could not tell.`
+}
+
+export function agentTask(scan: ScanInfo, scanPath: string, extra?: { graph: unknown; plan: unknown; criteria: { tolerance: number; minWithinPct: number; maxDeviation: number; maxVolumeErrorPct: number }; edgeBreak?: number; study?: string | null }): string {
   const { min, max } = scan.bounds
   const base = `Model this scan as a solid part.
 Scan: ${scanPath} (${scan.triangles} triangles, millimetres).
@@ -648,7 +679,7 @@ Feature graph, read off the scan by Eitri (planes P, cylinders C, axes A; mm): u
 ${JSON.stringify(extra.graph)}
 
 Plan made from it${extra.plan ? '' : ' (none: planning failed, make your own)'}: follow it in order, one feature group at a time, checkpointing after each group; depart from it where the scan says otherwise and say why with report_progress.
-${extra.plan ? JSON.stringify(extra.plan) : ''}`
+${extra.plan ? JSON.stringify(extra.plan) : ''}${extra.study ? `\n\nStudy of the part, made on the scan before anything was built (datums set, sections read): it overrides the plan where they differ. Build in its CONSTRUCTION order and make its ROUNDS as it reads them; depart from it only where a measurement of yours says otherwise, and say so with report_progress.\n${extra.study}` : ''}`
 }
 
 /** The places deep enough to fail the place criterion (deeper than the profile's maxDeviation): upstream already ranks them by mm³. */

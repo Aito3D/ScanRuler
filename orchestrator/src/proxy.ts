@@ -14,7 +14,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { Journal, JobState, NoteState } from './journal.ts'
 import type { Stage, Support } from '../../shared/src/journal.ts'
-import { agentCallLimitMs, agentTools, BODY_REVIEW_TOOL, captureSnapshot, compactArgs, PROXY_INSTRUCTIONS, REPEATABLE_READS, STATIC_READS, FEATURE_LIST_TOOL, PAGE_LOST, refusedInCall, changesModel, deviationMapUse, makeDeviationMap, locateScanPoint, modelFeatureNames, type RawResult, type Snapshot, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
+import { agentCallLimitMs, agentTools, BODY_REVIEW_TOOL, captureSnapshot, compactArgs, PROXY_INSTRUCTIONS, REPEATABLE_READS, STATIC_READS, FEATURE_LIST_TOOL, PAGE_LOST, refusedInCall, changesModel, buildsModel, STUDY_CALLS, deviationMapUse, makeDeviationMap, locateScanPoint, modelFeatureNames, type RawResult, type Snapshot, type Upstream, type UpstreamTool } from './upstream-adapter/index.ts'
 
 export const PROXY_SERVER_NAME = 'eitri'
 /** Claude Code names an MCP server's tools mcp__<server>__<tool>; this allows them all. */
@@ -109,6 +109,8 @@ export interface Proxy {
   /** A new agent session begins (not a switch that carries a conversation on): it gets every open note with its
    *  first call, and its hand-over is checked again. */
   newSession(): void
+  /** While on, the agent studies the part: the tools that build are refused, and after STUDY_CALLS calls it is told to write. */
+  study(on: boolean): void
   /** Once the agent has ended: the snapshot work queued after its last answer done, so the caller may use the app. */
   settle(): Promise<void>
   close(): Promise<void>
@@ -356,6 +358,8 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   let finishChecked = false
   let placesChecked = false
   let stepChecked = false
+  let studying = false
+  let studyCalls = 0
   let mendCalls = 0
   /** The deviation map is of the model as it stands. */
   let mapFresh = false
@@ -378,6 +382,12 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
         }
         const why = live.accepted ? 'The person is satisfied with the model as it stands: it is validated and exported as is.' : 'The person stopped this job.'
         return text(`${why} Do not call any more tools; end your turn now with a one-line summary.${said}`, true)
+      }
+      if (studying) {
+        const own = OWN_TOOLS.some((t) => t.name === tool)
+        if (buildsModel(tool, args) || (own && tool !== 'report_progress' && tool !== 'read_notes' && tool !== 'log_open_question'))
+          return text(`This session is the study: ${tool} is for the build, which comes after it. Nothing was run. Look and measure, then end your turn with the study as your message.`, true)
+        if (++studyCalls > STUDY_CALLS) return text(`The study has had its ${STUDY_CALLS} tool calls. Nothing was run: end your turn now with the study as your message, from what you have read.`, true)
       }
       const hit = o.overBudget?.()
       const mending = Boolean(hit || o.mustHandOver?.()) && !WHILE_OVER_BUDGET.has(tool) && mendCalls-- > 0
@@ -502,6 +512,10 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
   const url = `http://127.0.0.1:${port}/mcp`
   return {
     url,
+    study: (on) => {
+      studying = on
+      studyCalls = 0
+    },
     newSession: () => {
       first = true
       finishChecked = false

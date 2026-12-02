@@ -32,6 +32,7 @@ import {
   bodyCount,
   groupTask,
   exportStep,
+  studyTask,
   meshFaults,
   loadProjectForModelling,
   openScanForModelling,
@@ -529,7 +530,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       const graphAt = events.findLastIndex((e) => e.type === 'analysis.created')
       const graph = events[graphAt] as JournalEvent<'analysis.created'> | undefined
       const plan = events.slice(graphAt + 1).findLast((e): e is JournalEvent<'plan.created'> => e.type === 'plan.created')
-      return agentTask(info, scan, graph ? { graph: graph.data.graph, plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak } : undefined)
+      return agentTask(info, scan, graph ? { graph: graph.data.graph, plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak, study: plan?.data.study ?? null } : undefined)
     }
 
     /** One agent session through the proxy; returns how it ended. A change of model or billing
@@ -643,6 +644,23 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
 
     // Queued again with its model but no note to apply (its API credit ran out mid-build): the build is carried on.
     if (mode === 'correction' && !live.notes.some((n) => n.status === 'pending' || n.status === 'read')) task = continuedTask(partTask(), await soFar())
+    // The study: an agent looks at the scan and measures it before anything is built, and what it writes goes to
+    // every session after it (the plan is made blind, from a list of planes and cylinders; on a real handle it
+    // described a flat plate with a boss the part does not have, and each run improvised its own construction).
+    if (mode === 'fresh' && !recovering && o.agent === 'claude' && cfg.agent.study !== false && !live.stopRequested && !creditExhausted) {
+      const t0 = Date.now()
+      journal.append('progress.reported', { stage: 'plan', message: 'studying the part on the scan before building: views, datums, sections, rounds' })
+      proxy!.study(true)
+      const studied = await session(studyTask(task)).finally(() => proxy!.study(false))
+      const study = studied.summary.trim()
+      // A study cut short (a stop, a budget, an error) says little: the build then goes by the plan alone.
+      if (studied.ok && study.length > 200) {
+        const last = journal.events().findLast((e): e is JournalEvent<'plan.created'> => e.type === 'plan.created')
+        if (last) journal.append('plan.created', { plan: last.data.plan, by: 'study', ms: Date.now() - t0, study })
+        task = partTask()
+        if (split) split = { ...split, base: task }
+      } else journal.append('progress.reported', { stage: 'plan', message: 'the study gave no account: building from the plan alone' })
+    }
     journal.append('stage.started', { stage: 'build' })
     log(`agent (${o.agent}) modelling…`)
     // Stopped already (during the plan, or before a recovery): no agent is started only to be told to stop.

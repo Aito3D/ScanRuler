@@ -18,9 +18,11 @@ export interface Config {
   auth: { mode: AuthMode; queueMode: AuthMode | null; onCreditExhausted: 'pause_queue' | 'fallback_subscription' }
   /** models: what the pilot window offers to choose from, by the id the claude CLI takes. */
   /** sessionPerGroup: a fresh agent session per plan group (false: one session for the whole build, to compare). */
+  /** study: an agent session that looks at the scan and measures it before anything is built, its account read by
+   *  every session after it (false: build from the blind plan alone, to compare). */
   /** effort: the claude CLI's --effort for the modelling agent (null: its default). Output is ~45 % of a job's cost on
    *  the largest model: compare levels with regress --compare before keeping one. */
-  agent: { model: string | null; planModel: string | null; models: { id: string; label: string }[]; sessionPerGroup?: boolean; effort?: string | null }
+  agent: { model: string | null; planModel: string | null; models: { id: string; label: string }[]; sessionPerGroup?: boolean; effort?: string | null; study?: boolean }
   defaultProfile: string
   profiles: Record<string, Profile>
   budgets: Budgets

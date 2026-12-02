@@ -119,7 +119,8 @@ export interface EventMap {
   /** What the person who sent the scan says about it (what the part is, what is broken, what to do); empty clears it. */
   'job.brief_set': { text: string; rid?: string }
   'analysis.created': { graph: FeatureGraph; ms: number }
-  'plan.created': { plan: Plan; by: string; usage?: Usage; ms: number }
+  /** study: what an agent wrote of the part after looking at the scan and measuring it, before anything was built. */
+  'plan.created': { plan: Plan; by: string; usage?: Usage; ms: number; study?: string }
   /** A budget ran out: the agent is told to hand over what it has. */
   'budget.exceeded': { what: 'turns' | 'tokens' | 'wall_clock' | 'corrections'; used: number; limit: number }
   /** A numeric correction made by the orchestrator without the LLM, kept or undone. */

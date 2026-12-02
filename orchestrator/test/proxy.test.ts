@@ -12,7 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Journal, applyEvent, jobState, type JournalEvent } from '../src/journal.ts'
 import { AGENT_TOOL_PATTERN, MCP_OUTPUT_TOKENS, PROXY_SERVER_NAME, STEP_MEND_CALLS, startProxy, type BudgetHit, type ProxyOptions } from '../src/proxy.ts'
-import { PROXY_INSTRUCTIONS, type RawResult, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { PROXY_INSTRUCTIONS, STUDY_CALLS, type RawResult, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const schema = { type: 'object' as const }
 const TOOLS: UpstreamTool[] = [
@@ -612,6 +612,28 @@ test('a reading of the deviation map makes the map first when there is none or t
     await p.call('reverse_feature_add')
     await p.call('scanruler_batch', { calls: [{ tool: 'reverse_body_compare_in_deviation' }, { tool: 'scan_heightmap', arguments: { of: 'deviation' } }] })
     assert.equal(made(), 2, 'a batch that makes its own map is left alone')
+  } finally {
+    await p.close()
+  }
+})
+
+test('a study session reads and measures but builds nothing, and is told to write once it has had its calls', async () => {
+  const p = await setup()
+  try {
+    p.proxy.study(true)
+    assert.equal((await p.call('reverse_feature_list')).isError, false, 'a read goes through')
+    const built = await p.call('reverse_feature_add')
+    assert.ok(built.isError)
+    assert.match(built.text, /This session is the study: reverse_feature_add is for the build/)
+    assert.ok((await p.call('scanruler_batch', { calls: [{ tool: 'reverse_feature_list' }, { tool: 'reverse_feature_add' }] })).isError, 'nor inside a batch')
+    for (const own of ['checkpoint', 'finish_job']) assert.ok((await p.call(own)).isError, `${own} is the build's`)
+    assert.equal((await p.call('report_progress', { message: 'reading sections' })).isError, false)
+    assert.deepEqual(p.raw.map(([tool]) => tool), ['reverse_feature_list'], 'nothing refused reached the app')
+    // The one read and the progress line were counted; the rest of its calls, then it is told to write.
+    for (let i = 2; i < STUDY_CALLS; i++) await p.call('scan_heightmap')
+    assert.match((await p.call('scan_heightmap')).text, new RegExp(`has had its ${STUDY_CALLS} tool calls`))
+    p.proxy.study(false)
+    assert.equal((await p.call('reverse_feature_add')).isError, false, 'the build after it builds')
   } finally {
     await p.close()
   }
