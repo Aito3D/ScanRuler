@@ -8,7 +8,7 @@ import { emptyJobState, type JobState } from '../../shared/src/jobState.ts'
 import { render, text } from './testRender.ts'
 import { clock } from './util.ts'
 
-const { StageBar, stageProgress, stageRows } = await import('./Stages.tsx')
+const { StageBar, planOf, stageProgress, stageRows } = await import('./Stages.tsx')
 
 const T0 = Date.UTC(2026, 0, 1, 10)
 let seq = 0
@@ -85,4 +85,18 @@ test('progress counts the stages done or skipped, and half of the one under way'
   const row = (status: 'todo' | 'active' | 'done' | 'skipped') => ({ stage: 'ingest' as const, status, ms: 0 })
   assert.equal(stageProgress([row('done'), row('skipped'), row('active'), row('todo')]), 2.5 / 4)
   assert.equal(stageProgress([row('todo'), row('todo')]), 0)
+})
+
+test('the Plan stage opens the plan once there is one: the study of this run, and the plan\'s groups', () => {
+  const plan = { archetype: 'moulded', groups: [{ name: 'Base body', features: [{ kind: 'extrude', purpose: 'hub cone', basis: 'C3', values: {} }] }], assumptions: [] }
+  const started = ev(0, 'job.started', { mode: 'fresh', attempt: 1 })
+  assert.equal(planOf([started]), null)
+  assert.doesNotMatch(bar([started], 'running', 1), /stg-open/, 'no plan yet: the stage is a name')
+  const blind = ev(5, 'plan.created', { plan, by: 'claude-fable-5-2', ms: 1 })
+  const studied = ev(9, 'plan.created', { plan, by: 'study', ms: 2, study: 'PART: a latch handle' })
+  assert.deepEqual(planOf([started, blind]), { study: null, by: 'claude-fable-5-2', groups: [{ name: 'Base body', features: ['extrude: hub cone'] }] })
+  assert.equal(planOf([started, blind, studied])?.study, 'PART: a latch handle')
+  // A part started again has not been studied yet: the earlier run's study is not shown as this one's.
+  assert.equal(planOf([started, blind, studied, ev(20, 'job.started', { mode: 'fresh', attempt: 2 })]), null)
+  assert.match(bar([started, blind, studied], 'running', 10), /<button class="stg-name stg-open" title="Read the plan and the study of the part">Plan<\/button>/)
 })

@@ -119,6 +119,10 @@ input[type='checkbox'] { accent-color: var(--accent); }
 /* Stage bar */
 .stagebar { display: flex; margin: 0; padding: 6px 14px; list-style: none; gap: 0; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
 .stg { display: flex; align-items: center; gap: 7px; padding: 2px 12px 2px 0; color: var(--muted); white-space: nowrap; }
+.stg-open { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.stg-open:hover { color: var(--text); }
+.plan-text { white-space: pre-wrap; font: inherit; line-height: 1.5; margin: 0 0 12px; max-height: 60vh; overflow: auto; }
+.plan-groups ul { margin: 2px 0 8px; padding-left: 18px; }
 .stg + .stg::before { content: ''; width: 22px; height: 1px; background: var(--line); margin-right: 10px; }
 .stg-dot { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid #4a525c; }
 .stg-time { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }

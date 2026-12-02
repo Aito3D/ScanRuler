@@ -2,10 +2,11 @@
 // The run's stages in order: done ones with their time, the current one live,
 // the ones not reached greyed, the ones the run went past without entering
 // marked skipped.
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type { JournalEvent, Stage } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
 import { t } from './locale.ts'
+import { Modal } from './Modal.tsx'
 import { useNow } from './util.ts'
 
 export const STAGES: Stage[] = ['ingest', 'analyze', 'plan', 'build', 'validate', 'correct', 'export']
@@ -51,23 +52,71 @@ export function stageRows(events: JournalEvent[], live: boolean, now: number): S
 export const stageProgress = (rows: StageRow[]): number =>
   rows.reduce((a, r) => a + (r.status === 'done' || r.status === 'skipped' ? 1 : r.status === 'active' ? 0.5 : 0), 0) / rows.length
 
+/** The current run's plan as a person reads it: the study an agent wrote of the part on the scan, when there is one,
+ *  and the groups of features the plan lists. Null before the plan is made. */
+export function planOf(events: JournalEvent[]): { study: string | null; by: string; groups: { name: string; features: string[] }[] } | null {
+  let from = 0
+  events.forEach((e, i) => (e.type === 'job.started' || e.type === 'job.recovered') && (from = i))
+  const plans = events.slice(from).filter((e): e is JournalEvent<'plan.created'> => e.type === 'plan.created')
+  const last = plans.at(-1)
+  if (!last) return null
+  return {
+    study: last.data.study ?? null,
+    by: last.data.by,
+    groups: (last.data.plan?.groups ?? []).map((g) => ({ name: g.name, features: g.features.map((f) => `${f.kind}: ${f.purpose}`) })),
+  }
+}
+
 /** `now` is for tests; left out, the bar keeps its own clock, so the tick redraws it alone. */
 export function StageBar({ events, state, now, clock }: { events: JournalEvent[]; state: JobState; now?: number; clock: (ms: number) => string }) {
   const live = state.status === 'running' || state.status === 'paused'
   const ticking = useNow(live && now === undefined)
   const at = now ?? ticking
   const rows = useMemo(() => stageRows(events, live, at), [events, live, at])
+  const plan = useMemo(() => planOf(events), [events])
+  const [open, setOpen] = useState(false)
   // Drawn before any stage too: a queued job shows the stages to come, and the page grid keeps its rows.
   return (
+    <>
     <ol className="stagebar" aria-label={t.stagesTitle}>
       {rows.map((r) => (
         <li key={r.stage} className={`stg stg-${r.status}${state.status === 'paused' && r.status === 'active' ? ' stg-paused' : ''}`} title={t.stageStatus[r.status]}>
           <span className="stg-dot" aria-hidden="true" />
-          <span className="stg-name">{t.stage[r.stage]}</span>
+          {r.stage === 'plan' && plan ? (
+            <button className="stg-name stg-open" onClick={() => setOpen(true)} title={t.plan.open}>
+              {t.stage[r.stage]}
+            </button>
+          ) : (
+            <span className="stg-name">{t.stage[r.stage]}</span>
+          )}
           {r.ms > 0 && <span className="stg-time">{clock(r.ms)}</span>}
           {r.status === 'skipped' && <span className="stg-time">{t.stageStatus.skipped}</span>}
         </li>
       ))}
     </ol>
+      {open && plan && (
+        <Modal labelledBy="plan-title" onClose={() => setOpen(false)} wide>
+          <h2 id="plan-title">{plan.study ? t.plan.study : t.plan.title}</h2>
+          <p className="muted small">{plan.study ? t.plan.studyHint : t.plan.blindHint}</p>
+          {plan.study && <pre className="plan-text">{plan.study}</pre>}
+          {plan.groups.length > 0 && (
+            <>
+              {plan.study && <h3>{t.plan.title}</h3>}
+              <ol className="plan-groups small">
+                {plan.groups.map((g, i) => (
+                  <li key={i}>
+                    <b>{g.name}</b>
+                    <ul>{g.features.map((f, k) => <li key={k}>{f}</li>)}</ul>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+          <div className="modal-actions">
+            <button onClick={() => setOpen(false)}>{t.plan.close}</button>
+          </div>
+        </Modal>
+      )}
+    </>
   )
 }
