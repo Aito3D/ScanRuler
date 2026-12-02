@@ -39,7 +39,7 @@ test('queued jobs come first in run order, then the rest as listed', () => {
   // The first can't go up, the last queued can't go down; queued jobs cancel, ended ones re-queue or delete.
   assert.match(rowOf(html, 'a'), /<button disabled="" title="Move up" aria-label="Move up">↑<\/button><button title="Move down" aria-label="Move down">↓<\/button><button title="Keep it in the queue[^"]*">Hold<\/button><button>Cancel<\/button>/)
   assert.match(rowOf(html, 'b'), /<button title="Move up" aria-label="Move up">↑<\/button><button disabled="" title="Move down" aria-label="Move down">↓<\/button>/)
-  assert.match(rowOf(html, 'd'), /<button>Re-queue<\/button><button class="" title="Deletes the job, its STEP, report and project, and the scan the queue took">Delete<\/button>/)
+  assert.match(rowOf(html, 'd'), /<button>Re-queue<\/button><button class="hold danger" style="--hold:1000ms" title="Deletes the job, its STEP, report and project, and the scan the queue took — hold for a second">Delete<\/button>/)
   assert.doesNotMatch(rowOf(html, 'd'), /Cancel|↑/)
 })
 

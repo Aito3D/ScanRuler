@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The header's job controls: run time and usage, the job's agent and profile, pause/stop and the review.
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AuthMode, JournalEvent } from '../../shared/src/journal.ts'
 import type { JobState } from '../../shared/src/jobState.ts'
+import { HoldButton } from './HoldButton.tsx'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { useBilling, useServerInfo, type AgentInfo } from './server.ts'
@@ -143,16 +144,13 @@ const SHOWN = { pause: 'job.paused', resume: 'job.resumed', stop: 'job.stop_requ
 
 /** `children` (the restart) sits with the run buttons, before the good part, which ends the header. */
 export function Controls({ jobId, state, children }: { jobId: string; state: JobState; children?: ReactNode }) {
-  const [confirming, setConfirming] = useState<'stop' | 'accept' | null>(null)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const live = state.status === 'running' || state.status === 'paused'
-  useEffect(() => setConfirming(null), [state.status, state.stopRequested])
   if (!live) return null
   // Accepted: nothing left to ask, but the run still validates and exports; say so rather than go blank.
   if (state.accepted) return <div className="controls"><span className="control-state">{t.controls.accepted}</span></div>
   const act = async (type: Control) => {
-    setConfirming(null)
     setSending(true)
     setError(await sendToJob(jobId, 'control', { type }, SHOWN[type], (rid) => ({ rid, ...(type === 'accept' ? { accepted: true } : {}) })))
     setSending(false)
@@ -165,21 +163,6 @@ export function Controls({ jobId, state, children }: { jobId: string; state: Job
           {t.controls.waitingSlot}
         </span>
       )}
-      {confirming === 'accept' ? (
-        <>
-          <button className="good" disabled={sending} onClick={() => act('accept')} title={t.controls.acceptHint}>
-            {t.controls.confirmAccept}
-          </button>
-          <button onClick={() => setConfirming(null)}>{t.controls.cancel}</button>
-        </>
-      ) : confirming === 'stop' ? (
-        <>
-          <button className="danger" disabled={sending} onClick={() => act('stop')} title={t.controls.stopHint}>
-            {t.controls.confirmStop}
-          </button>
-          <button onClick={() => setConfirming(null)}>{t.controls.cancel}</button>
-        </>
-      ) : (
         <>
           {!state.stopRequested &&
             (state.status === 'running' ? (
@@ -194,18 +177,17 @@ export function Controls({ jobId, state, children }: { jobId: string; state: Job
               )
             ))}
           {!state.stopRequested && (
-            <button className="icon-btn" disabled={sending} onClick={() => setConfirming('stop')} title={t.controls.stop} aria-label={t.controls.stop}>
+            <HoldButton className="icon-btn danger" disabled={sending} onHold={() => act('stop')} title={t.controls.stopHint} label={t.controls.stop}>
               <Icon name="stop" />
-            </button>
+            </HoldButton>
           )}
           {children}
           <span className="vr" />
-          <button className="good big" disabled={sending} onClick={() => setConfirming('accept')} title={t.controls.acceptHint}>
+          <HoldButton className="good big" disabled={sending} onHold={() => act('accept')} title={t.controls.acceptHint}>
             <Icon name="check" />
             {t.controls.accept}
-          </button>
+          </HoldButton>
         </>
-      )}
       {error && <span className="warn">{t.sendFailed(error)}</span>}
     </div>
   )
@@ -246,32 +228,20 @@ export function Review({ jobId, openNotes, onHold }: { jobId: string; openNotes:
 /** A failed run whose model is right all the same (the export failed, say): the snapshot on show becomes the
  *  job's result and the job is done, as Set as the final part does from the timeline. */
 export function Rescue({ n, usable, later, serving, onChoose }: { n: number; usable: boolean; later: number; serving: boolean; onChoose: (n: number) => Promise<string | null> }) {
-  const [confirming, setConfirming] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => setConfirming(false), [n])
   const blocked = !usable ? t.chooseResult.noStep : !serving ? t.chooseResult.needsServe : null
   const go = async () => {
     setSending(true)
     setError(await onChoose(n))
     setSending(false)
-    setConfirming(false)
   }
   return (
     <div className="controls">
-      {confirming ? (
-        <>
-          <button className="good" disabled={sending} onClick={go} title={t.chooseResult.confirmText(n, later)}>
-            {t.rescue.confirm(n)}
-          </button>
-          <button onClick={() => setConfirming(false)}>{t.controls.cancel}</button>
-        </>
-      ) : (
-        <button className="good big" disabled={Boolean(blocked)} onClick={() => setConfirming(true)} title={blocked ?? t.rescue.hint(n)}>
-          <Icon name="check" />
-          {t.controls.accept}
-        </button>
-      )}
+      <HoldButton className="good big" disabled={Boolean(blocked) || sending} onHold={go} title={blocked ?? `${t.rescue.hint(n)} ${t.chooseResult.confirmText(n, later)}`}>
+        <Icon name="check" />
+        {t.controls.accept}
+      </HoldButton>
       {error && <span className="warn">{t.sendFailed(error)}</span>}
     </div>
   )
@@ -310,44 +280,15 @@ export function MoreMenu({ children }: { children: ReactNode }) {
   )
 }
 
-/** The ⋯ menu's last line. Deleting cannot be undone: the button is held for a second, its fill showing how long is left. */
-export const HOLD_MS = 1000
+/** The ⋯ menu's last line. Deleting cannot be undone: the button is held. */
 export function DeleteJob({ jobId, serving }: { jobId: string; serving: boolean }) {
-  const [holding, setHolding] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const stop = () => {
-    if (timer.current) clearTimeout(timer.current)
-    timer.current = null
-    setHolding(false)
-  }
-  const start = () => {
-    if (timer.current) return
-    setHolding(true)
-    timer.current = setTimeout(async () => {
-      timer.current = null
-      setHolding(false)
-      setError(await post(null, 'queue', { action: 'delete', jobId }))
-    }, HOLD_MS)
-  }
-  useEffect(() => stop, [])
   return (
     <>
-      <button
-        className={`menu-item hold-delete${holding ? ' holding' : ''}`}
-        style={{ '--hold': `${HOLD_MS}ms` } as CSSProperties}
-        disabled={!serving}
-        title={serving ? t.queue.deleteHint : t.queue.deleteNeedsServe}
-        onPointerDown={(e) => e.button === 0 && start()}
-        onPointerUp={stop}
-        onPointerLeave={stop}
-        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && !e.repeat && (e.preventDefault(), start())}
-        onKeyUp={stop}
-        onBlur={stop}
-      >
+      <HoldButton className="menu-item danger" disabled={!serving} title={serving ? t.queue.deleteHint : t.queue.deleteNeedsServe} onHold={async () => setError(await post(null, 'queue', { action: 'delete', jobId }))}>
         <Icon name="trash" />
-        {holding ? t.queue.holdingDelete : t.queue.holdDelete}
-      </button>
+        {t.queue.holdDelete}
+      </HoldButton>
       {error && <span className="warn small">{t.sendFailed(error)}</span>}
     </>
   )

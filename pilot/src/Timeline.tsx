@@ -4,6 +4,7 @@
 // as ticks. Clicking or dragging over the curve picks a snapshot.
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type { JournalEvent, Stage } from '../../shared/src/journal.ts'
+import { HoldButton } from './HoldButton.tsx'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { featureChange, snapAtOrAfter, time } from './util.ts'
@@ -50,7 +51,7 @@ export function Timeline({
   const svg = useRef<SVGSVGElement>(null)
   const [hover, setHover] = useState<number | null>(null)
   /** The right-click menu: on which snapshot, where on the page, whether it asks to confirm, and its error. */
-  const [menu, setMenu] = useState<{ i: number; x: number; y: number; confirm: boolean; error: string | null; sending?: boolean } | null>(null)
+  const [menu, setMenu] = useState<{ i: number; x: number; y: number; error: string | null; sending?: boolean } | null>(null)
   useEffect(() => {
     if (!menu) return
     const close = (e: Event) => (e.type !== 'keydown' || (e as KeyboardEvent).key === 'Escape') && setMenu(null)
@@ -117,7 +118,7 @@ export function Timeline({
     e.preventDefault()
     const i = pickAt(e.clientX)
     choose(i)
-    setMenu({ i, x: e.clientX, y: e.clientY, confirm: false, error: null })
+    setMenu({ i, x: e.clientX, y: e.clientY, error: null })
   }
   const menuSnap = menu ? snaps[menu.i] : null
   // A snapshot with its STEP can be the result; one whose project was not kept has it made again on the server.
@@ -227,23 +228,20 @@ export function Timeline({
         // Inside the menu a press is the menu's own: it does not close it.
         <div className="tl-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(e) => e.stopPropagation()}>
           <div className="muted small">{t.snapshot(menuSnap.data.n, last)}</div>
-          {menu.confirm ? (
+          {chooseBlocked || unusable || menuSnap.data.n === chosen ? (
+            <button role="menuitem" disabled>
+              {t.chooseResult.action}
+            </button>
+          ) : (
             <>
               <p className="small">{t.chooseResult.confirmText(menuSnap.data.n, snaps.filter((x) => x.data.n > menuSnap.data.n).length)}</p>
               {rebuilds && <p className="muted small">{t.chooseResult.rebuild}</p>}
-              <div className="row">
-                <button className="good" role="menuitem" onClick={takeIt} disabled={menu.sending}>
-                  {t.chooseResult.confirm}
-                </button>
-                <button onClick={() => setMenu(null)}>{t.controls.cancel}</button>
-              </div>
+              <HoldButton className="good" role="menuitem" onHold={takeIt} disabled={menu.sending} title={t.chooseResult.action}>
+                {t.chooseResult.action}
+              </HoldButton>
             </>
-          ) : (
-            <button role="menuitem" disabled={Boolean(chooseBlocked || unusable) || menuSnap.data.n === chosen} title={chooseBlocked ?? unusable ?? undefined} onClick={() => setMenu({ ...menu, confirm: true })}>
-              {t.chooseResult.action}
-            </button>
           )}
-          {(chooseBlocked || unusable) && !menu.confirm && <p className="muted small">{chooseBlocked ?? unusable}</p>}
+          {(chooseBlocked || unusable) && <p className="muted small">{chooseBlocked ?? unusable}</p>}
           {menu.error && <p className="warn small">{t.sendFailed(menu.error)}</p>}
         </div>
       )}

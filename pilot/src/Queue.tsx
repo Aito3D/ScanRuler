@@ -3,6 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BillingChip } from './Billing.tsx'
+import { HoldButton } from './HoldButton.tsx'
 import { t } from './locale.ts'
 import { useServerInfo } from './server.ts'
 import { changeJobs, queueChange, type JobSummary, type QueueAction } from './useJournal.ts'
@@ -25,7 +26,6 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
     setError(err)
   }
   // Deleting cannot be undone: the first click arms it, the second deletes.
-  const [deleting, setDeleting] = useState<string | null>(null)
   // Queued jobs first in run order, then the rest newest first (the server lists newest first).
   const rows = [...jobs.filter((j) => j.position !== null).sort((a, b) => a.position! - b.position!), ...jobs.filter((j) => j.position === null)]
   // A row that changes place glides there from where it was (measured before and after, then eased back to none).
@@ -155,18 +155,9 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                     {(j.status === 'queued' || (live && j.control !== 'stopping' && j.control !== 'accepted')) && <button onClick={() => act({ action: 'cancel', jobId: j.jobId })}>{t.queue.cancel}</button>}
                     {!live && j.status !== 'queued' && <button onClick={() => act({ action: 'requeue', jobId: j.jobId })}>{t.queue.requeue}</button>}
                     {!live && j.status !== 'queued' && (
-                      <button
-                        className={deleting === j.jobId ? 'danger' : ''}
-                        title={t.queue.deleteHint}
-                        onBlur={() => setDeleting(null)}
-                        onClick={() => {
-                          if (deleting !== j.jobId) return setDeleting(j.jobId)
-                          setDeleting(null)
-                          act({ action: 'delete', jobId: j.jobId })
-                        }}
-                      >
-                        {deleting === j.jobId ? t.queue.confirmDelete : t.queue.delete}
-                      </button>
+                      <HoldButton className="danger" title={t.queue.deleteHint} onHold={() => act({ action: 'delete', jobId: j.jobId })}>
+                        {t.queue.delete}
+                      </HoldButton>
                     )}
                     </div>
                   </td>

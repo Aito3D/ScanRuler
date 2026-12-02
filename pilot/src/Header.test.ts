@@ -10,6 +10,7 @@ import { render, text } from './testRender.ts'
 import { usageOf } from './util.ts'
 
 const Header = await import('./Header.tsx')
+const { HOLD_MS } = await import('./HoldButton.tsx')
 const { Elapsed, RunUsage, AgentPicker, Controls, Review, Rescue, DeleteJob } = Header
 
 const state = (o: Partial<JobState> = {}): JobState => ({ ...emptyJobState(), jobId: 'j1', ...o })
@@ -53,7 +54,7 @@ test('the controls show only while the job runs and until the part is accepted',
   const controls = (o: Partial<JobState>) => render(h(Controls, { jobId: 'j1', state: state(o) }))
   for (const status of ['queued', 'done', 'needs_review', 'failed'] as const) assert.equal(controls({ status }), '', status)
   const running = controls({ status: 'running' })
-  assert.match(running, /<button class="icon-btn" title="The agent halts at its next tool call[^"]*" aria-label="Pause"><svg[^]*?<\/button><button class="icon-btn" title="Stop" aria-label="Stop"><svg[^]*?<\/button><span class="vr"><\/span><button class="good big" title="The model is good as it stands[^"]*"><svg[^>]*><path d="[^"]*"><\/path><\/svg>Good part<\/button>/)
+  assert.match(running, /<button class="icon-btn" title="The agent halts at its next tool call[^"]*" aria-label="Pause"><svg[^]*?<\/button><button class="hold icon-btn danger" style="--hold:1000ms" title="The agent halts at its next tool call[^"]* — hold for a second" aria-label="Stop"><svg[^]*?<\/button><span class="vr"><\/span><button class="hold good big" style="--hold:1000ms" title="The model is good as it stands[^"]* — hold for a second"><svg[^>]*><path d="[^"]*"><\/path><\/svg>Good part<\/button>/)
   // The restart rides with the run buttons, before the good part that ends the header.
   assert.match(render(h(Controls, { jobId: 'j1', state: state({ status: 'running' }) }, h('i', { id: 'restart' }))), /aria-label="Stop">[^]*?<\/button><i id="restart"><\/i><span class="vr">/)
   assert.equal(text(controls({ status: 'paused' })), 'Good part')
@@ -82,10 +83,10 @@ test('who pays by default follows the billing the server sent', async () => {
 test('a failed job offers its snapshot on show as the good part, when it can be one', () => {
   const rescue = (o: { usable?: boolean; serving?: boolean } = {}) =>
     render(h(Rescue, { n: 95, usable: o.usable ?? true, later: 0, serving: o.serving ?? true, onChoose: async () => null }))
-  assert.match(rescue(), /<button class="good big" title="The model of snapshot 95 is right[^"]*"><svg[^>]*><path d="[^"]*"><\/path><\/svg>Good part<\/button>/)
+  assert.match(rescue(), /<button class="hold good big" style="--hold:1000ms" title="The model of snapshot 95 is right[^"]*Snapshot 95 becomes the job&#x27;s result[^"]* — hold for a second"><svg[^>]*><path d="[^"]*"><\/path><\/svg>Good part<\/button>/)
   // No STEP saved with it, or no queue to write the choice: said, and the button is off.
-  assert.match(rescue({ usable: false }), /<button class="good big" disabled="" title="No STEP was saved with this snapshot[^"]*">/)
-  assert.match(rescue({ serving: false }), /<button class="good big" disabled="" title="Choosing a final part needs the queue[^"]*">/)
+  assert.match(rescue({ usable: false }), /<button class="hold good big" style="--hold:1000ms" disabled="" title="No STEP was saved with this snapshot[^"]*">/)
+  assert.match(rescue({ serving: false }), /<button class="hold good big" style="--hold:1000ms" disabled="" title="Choosing a final part needs the queue[^"]*">/)
 })
 
 test('the agent fields: the default model named, API credits offered only with a key', () => {
@@ -98,7 +99,7 @@ test('the agent fields: the default model named, API credits offered only with a
 })
 
 test('deleting a job from the menu is held for a second, and needs the queue', () => {
-  assert.equal(Header.HOLD_MS, 1000)
-  assert.match(render(h(DeleteJob, { jobId: 'j1', serving: true })), /<button class="menu-item hold-delete" style="--hold:1000ms" title="Deletes the job[^"]*">[^]*Hold to delete this job<\/button>/)
-  assert.match(render(h(DeleteJob, { jobId: 'j1', serving: false })), /<button class="menu-item hold-delete" style="--hold:1000ms" disabled="" title="Deleting a job needs the queue[^"]*">/)
+  assert.equal(HOLD_MS, 1000)
+  assert.match(render(h(DeleteJob, { jobId: 'j1', serving: true })), /<button class="hold menu-item danger" style="--hold:1000ms" title="Deletes the job[^"]* — hold for a second">[^]*Hold to delete this job<\/button>/)
+  assert.match(render(h(DeleteJob, { jobId: 'j1', serving: false })), /<button class="hold menu-item danger" style="--hold:1000ms" disabled="" title="Deleting a job needs the queue[^"]*">/)
 })

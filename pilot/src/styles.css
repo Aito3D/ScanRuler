@@ -739,12 +739,19 @@ a.button.primary { border-color: var(--accent); background: var(--accent-soft); 
 .more-pop .job-pick { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
 .more-pop a.button, .more-pop .menu-item { display: flex; align-items: center; gap: 8px; text-align: left; }
 .more-pop .menu-item { color: #ffb3a8; }
-/* Hold to delete: the fill grows across the button while it is held, and runs back when let go. */
-.hold-delete { position: relative; overflow: hidden; isolation: isolate; user-select: none; -webkit-user-select: none; touch-action: none; }
-.hold-delete::before { content: ''; position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--err) 45%, transparent); transform: scaleX(0); transform-origin: left; transition: transform 200ms var(--ease-out); }
-.hold-delete.holding { border-color: var(--err); color: #ffe1dc; }
-.hold-delete.holding::before { transform: scaleX(1); transition: transform var(--hold) linear; }
-.hold-delete:active { transform: none; }
+/* Hold to act: the outline lights up from the top centre round both sides while the button is held, and runs back when let go. */
+@property --held { syntax: '<number>'; inherits: false; initial-value: 0; }
+.hold { position: relative; user-select: none; -webkit-user-select: none; touch-action: none; --hold-color: var(--accent); }
+.hold.danger { --hold-color: var(--err); }
+.hold.good { --hold-color: var(--ok); }
+.hold::after {
+  content: ''; position: absolute; inset: -2px; border-radius: 7px; padding: 2px; pointer-events: none; --held: 0;
+  background: conic-gradient(from 0deg, var(--hold-color) calc(var(--held) * 180deg), transparent 0 calc(360deg - var(--held) * 180deg), var(--hold-color) 0);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  filter: drop-shadow(0 0 3px var(--hold-color)); transition: --held 200ms var(--ease-out);
+}
+.hold.holding::after { --held: 1; transition: --held var(--hold) linear; }
+.hold:active { transform: none; }
 .top .progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; pointer-events: none; }
 .top .progress i { position: relative; display: block; height: 100%; background: var(--st, var(--muted)); transition: width 400ms var(--ease-out); overflow: hidden; }
 .top.st-running .progress i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent); animation: sweep 1.8s linear infinite; }

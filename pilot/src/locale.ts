@@ -276,11 +276,9 @@ export const t = {
   },
   rescue: {
     hint: (n: number) => `The model of snapshot ${n} is right: it becomes the job's result (its STEP and project) and the job is marked done. Scrub the timeline to pick another snapshot.`,
-    confirm: (n: number) => `Validate snapshot ${n}`,
   },
   chooseResult: {
     action: 'Set as the final part',
-    confirm: 'Set as final',
     confirmText: (n: number, later: number) =>
       `Snapshot ${n} becomes the job's result: its STEP and project, and the job is approved. A correction pass starts from it.${later ? ` The ${later === 1 ? 'snapshot' : `${later} snapshots`} after it ${later === 1 ? 'is' : 'are'} deleted from the history, for good.` : ''}`,
     final: 'final part',
@@ -359,14 +357,13 @@ export const t = {
   tokensIn: 'in',
   tokensOut: 'out',
 
+  holdTo: (what: string) => `${what} — hold for a second`,
   controls: {
     pause: 'Pause',
     resume: 'Resume',
     stop: 'Stop',
-    confirmStop: 'Confirm stop',
     cancel: 'Cancel',
     accept: 'Good part',
-    confirmAccept: 'Validate as is',
     acceptHint: 'The model is good as it stands: the agent stops, the model is validated and exported without corrections, and the job ends approved',
     pauseHint: 'The agent halts at its next tool call and waits; the run time does not count while paused',
     stopHint: 'The agent halts at its next tool call (within a minute at most); what is built is validated and exported for review',
@@ -506,10 +503,8 @@ export const t = {
     releaseHint: 'Let the queue start it in its turn',
     held: 'on hold',
     delete: 'Delete',
-    confirmDelete: 'Delete for good?',
     deleteHint: 'Deletes the job, its STEP, report and project, and the scan the queue took',
     holdDelete: 'Hold to delete this job',
-    holdingDelete: 'Keep holding to delete…',
     deleteNeedsServe: 'Deleting a job needs the queue: start Eitri with eitri serve.',
     open: 'Open',
     correction: 'correction',
