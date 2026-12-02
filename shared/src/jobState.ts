@@ -45,7 +45,7 @@ export interface JobState {
   /** The latest end: why a run failed, was cancelled or needs review. */
   endReason: string | null
   /** What the job was before it was last queued: a cancelled correction pass puts it back (job.unqueued). */
-  beforeQueued: { status: JobStatus; endReason: string | null } | null
+  beforeQueued: { status: JobStatus; endReason: string | null; notes: NoteState[] } | null
   /** The tolerance profile the job is judged by; null: the default one. */
   profile: string | null
   lastValidation: EventMap['validation.result'] | null
@@ -133,7 +133,11 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.runModel = e.data.model
       break
     case 'job.queued':
-      s.beforeQueued = { status: s.status, endReason: s.endReason }
+      s.beforeQueued = { status: s.status, endReason: s.endReason, notes: s.notes }
+      // A part started again from the scan is modelled from the scan alone: the notes on its earlier model are not
+      // carried over (kept as applied, they excused places of a model that no longer had them, and a later session
+      // put their ribs back on a part whose scan has none). A note left before the first run is still to come.
+      if (e.data.mode === 'fresh' && s.attempts > 0) s.notes = []
       s.status = 'queued'
       s.mode = e.data.mode
       s.stopRequested = false
@@ -142,7 +146,8 @@ export function applyEvent(s: JobState, e: JournalEvent): JobState {
       s.resumeWaiting = false
       break
     case 'job.unqueued':
-      if (s.beforeQueued) Object.assign(s, s.beforeQueued)
+      // Notes left while it waited stay, after those the queueing had set aside.
+      if (s.beforeQueued) Object.assign(s, s.beforeQueued, { notes: s.notes === s.beforeQueued.notes ? s.notes : [...s.beforeQueued.notes, ...s.notes] })
       break
     case 'job.restart_requested':
       s.restartRequested = e.data

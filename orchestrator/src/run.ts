@@ -518,7 +518,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       return {
         features: listed?.features ?? listed ?? [],
         progress: live.progress,
-        questions: events.filter((e): e is JournalEvent<'question.opened'> => e.type === 'question.opened').map((e) => `${e.data.question} → assumed: ${e.data.assumption}`),
+        // This run's own questions: an earlier run's were about a model that is gone.
+        questions: events.slice(events.map((e) => e.type === 'job.started' && e.data.mode === 'fresh').lastIndexOf(true) + 1).filter((e): e is JournalEvent<'question.opened'> => e.type === 'question.opened').map((e) => `${e.data.question} → assumed: ${e.data.assumption}`),
         metrics: checked?.data.metrics ?? null,
       }
     }
