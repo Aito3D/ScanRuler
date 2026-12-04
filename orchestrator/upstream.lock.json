@@ -1,7 +1,7 @@
 {
   "upstream": "CNCKitchen/ScanRuler",
-  "commit": "72bdd57b6d787338af6a71d42d380a8a51823791",
-  "appVersion": "0.12.2",
+  "commit": "ccb942336b8295d41dd96fe2b9d19fb54676fe1f",
+  "appVersion": "0.12.3",
   "mcpVersion": "0.6.4",
-  "pinnedOn": "2026-12-02"
+  "pinnedOn": "2026-12-04"
 }
