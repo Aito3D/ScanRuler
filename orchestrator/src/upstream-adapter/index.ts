@@ -13,6 +13,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import puppeteer, { type Browser } from 'puppeteer-core'
 import type { ScanReadings } from '../core/feature-graph.ts'
+import { chooseKind, fitBand, type Fit } from '../core/regions.ts'
 
 export const REPO = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const MCP_BIN = join(REPO, 'mcp/bin/scanruler-mcp.js')
@@ -473,15 +474,64 @@ export function readingsFrom(scan: ScanInfo, qa: any, segment: any): ScanReading
     noise: typeof qa?.noise?.median === 'number' ? qa.noise.median : null,
     notes: [...(Array.isArray(qa?.notes) ? qa.notes : []), ...(qa?.rims?.count ? [`${qa.rims.count} open rims, ${qa.rims.total} mm in all`] : [])],
     regions: (segment?.regions ?? []).map((g: any) => ({ id: g.id, normal: g.normal, point: g.point, sigma: g.sigma, area: g.area, box: g.box, curved: Boolean(g.curved) })),
-    curvedRuns: (segment?.curvedRuns ?? []).map((c: any) => ({ regions: c.regions, area: c.area, ...(c.cylinder ? { cylinder: c.cylinder } : {}) })),
+    curvedRuns: (segment?.curvedRuns ?? []).map((c: any) => ({ regions: c.regions, area: c.area, ...(c.cylinder ? { cylinder: c.cylinder } : {}), ...(Array.isArray(c.along) ? { along: c.along } : {}) })),
   }
 }
 
-/** Reads the open scan for the feature graph: read-only calls, nothing changes. */
+/** How many curved runs are fitted, the largest first: three fits a run, and a knurled or organic part has hundreds. */
+export const TYPED_RUNS_MAX = 30
+
+/** An element_fit_marked answer as a fit; null when it carries no numbers to judge it by. */
+function fitOf(kind: Fit['kind'], a: any): { id: unknown; fit: Fit | null } {
+  const f = a?.element?.fit
+  const radius = kind === 'torus' ? f?.majorRadius : f?.radius
+  if (typeof f?.sigma !== 'number' || typeof radius !== 'number' || !Array.isArray(f.center)) return { id: a?.element?.id, fit: null }
+  const base = { kind, sigma: f.sigma, radius }
+  if (kind === 'sphere') return { id: a.element.id, fit: { ...base, point: f.center } }
+  if (kind === 'torus') return { id: a.element.id, fit: { ...base, minor: f.minorRadius, point: f.center, axis: f.axis } }
+  // Upstream's centre is on the axis at the middle of the surface, its axis the way the radius grows: the apex lies back along it.
+  const back = radius / Math.tan((f.halfAngle * Math.PI) / 180)
+  return { id: a.element.id, fit: { ...base, point: f.center.map((v: number, k: number) => v - f.axis[k] * back), axis: f.axis, halfAngleDeg: f.halfAngle } }
+}
+
+/** Tells each curved run upstream left unnamed a cone, a sphere or a torus (run.fit), by having upstream fit each on
+ *  the run's points; none holds: left as it is, freeform. The elements made are taken back. Never throws: a run
+ *  that cannot be typed is no reason for a job to fail. */
+export async function typeRuns(up: Upstream, readings: ScanReadings): Promise<void> {
+  const band = fitBand(readings.noise)
+  const diagonal = Math.hypot(...readings.bounds.max.map((v, k) => v - readings.bounds.min[k]))
+  const open = readings.curvedRuns.filter((r) => !r.cylinder && !r.along).sort((a, b) => b.area - a.area).slice(0, TYPED_RUNS_MAX)
+  for (const run of open) {
+    try {
+      // One checkpoint a run: a restore is refused once the history dropped old steps.
+      const mark = await up.call('history_checkpoint')
+      await up.call('scan_segment', { mark: run.regions, limit: 1 })
+      const fits: Fit[] = []
+      const made: unknown[] = []
+      for (const kind of ['cone', 'sphere', 'torus'] as const) {
+        const a = await up.call('element_fit_marked', { kind, marked: true }).then((x) => fitOf(kind, x), () => null)
+        if (a?.id !== undefined) made.push(a.id)
+        if (a?.fit) fits.push(a.fit)
+      }
+      // Left in the session, the elements would turn up in the agent's project.
+      await up.call('history_restore', { checkpoint: mark?.checkpoint }).catch(async () => {
+        for (const element of made) await up.call('element_remove', { element }).catch(() => null)
+      })
+      const fit = chooseKind(fits, band, diagonal)
+      if (fit) run.fit = fit
+    } catch {
+      // No such tool, a tab that hangs: the run stays freeform.
+    }
+  }
+}
+
+/** Reads the open scan for the feature graph; the elements fitted to type its curved runs are taken back. */
 export async function readScan(up: Upstream, scan: ScanInfo): Promise<ScanReadings> {
   const qa = await up.call('scan_qa').catch(() => null)
   const segment = await up.call('scan_segment', { limit: 200 })
-  return readingsFrom(scan, qa, segment)
+  const readings = readingsFrom(scan, qa, segment)
+  await typeRuns(up, readings)
+  return readings
 }
 
 /** The alignment the app applied to the scan (p' = R p + t), or null. */

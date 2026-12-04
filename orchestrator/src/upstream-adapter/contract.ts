@@ -18,7 +18,9 @@ export const TOOLS_USED: Record<string, string[]> = {
   project_load: ['path', 'discard'],
   project_save: ['path', 'overwrite'],
   scan_qa: [],
-  scan_segment: ['limit'],
+  scan_segment: ['limit', 'mark'],
+  element_fit_marked: ['kind', 'marked'],
+  element_remove: ['element'],
   reverse_build: ['features'],
   reverse_feature_list: ['detail'],
   reverse_feature_add: ['feature', 'features', 'detail'],
@@ -102,7 +104,7 @@ export async function checkAnswers(up: Upstream, scanPath: string, outDir: strin
   const topics = guides?.guides?.map((g) => g.topic) ?? []
   for (const g of GUIDES_USED) out.push({ item: `guide ${g}`, ok: topics.includes(g) })
   await expect('answer scan_qa', () => up.call('scan_qa'), ['noise.median'])
-  await expect('answer scan_segment', () => up.call('scan_segment', { limit: 200 }), ['regions.0.normal', 'regions.0.point', 'regions.0.sigma', 'regions.0.area', 'regions.0.box', 'curvedRuns.0.regions', 'curvedRuns.0.cylinder.radius', 'curvedRuns.0.cylinder.axis'])
+  const segmented = await expect('answer scan_segment', () => up.call('scan_segment', { limit: 200 }), ['regions.0.normal', 'regions.0.point', 'regions.0.sigma', 'regions.0.area', 'regions.0.box', 'curvedRuns.0.regions', 'curvedRuns.0.cylinder.radius', 'curvedRuns.0.cylinder.axis'])
   await expect(
     'answer reverse_feature_add',
     () =>
@@ -122,6 +124,10 @@ export async function checkAnswers(up: Upstream, scanPath: string, outDir: strin
   await expect('answer reverse_body_probe', () => up.call('reverse_body_probe', { points: [[30, 20, 8.3]] }), ['points.0.face.madeBy.name', 'points.0.body.name'])
   const mark = (await expect('answer history_checkpoint', () => up.call('history_checkpoint'), ['checkpoint'])) as { checkpoint?: string } | null
   await expect('answer reverse_feature_refit', () => up.call('reverse_feature_refit', { feature: 'C plate', fields: ['extent.to'], detail: 'none' }), ['fitted'])
+  // The typing of curved runs (typeRuns): a run's points marked, a cone fitted on them, the fields a fit is judged by.
+  const runRegions = ((segmented as any)?.curvedRuns?.[0]?.regions ?? []) as number[]
+  await expect('answer scan_segment mark', () => up.call('scan_segment', { mark: runRegions, limit: 1 }), ['marked.points'])
+  await expect('answer element_fit_marked', () => up.call('element_fit_marked', { kind: 'cone', marked: true }), ['element.id', 'element.fit.sigma', 'element.fit.center', 'element.fit.axis', 'element.fit.halfAngle', 'element.fit.radius'])
   if (mark?.checkpoint) await expect('answer history_restore', () => up.call('history_restore', { checkpoint: mark.checkpoint }), [])
   // Inside the server's output folder: it writes nowhere else but the scan's folder.
   const dir = outDir

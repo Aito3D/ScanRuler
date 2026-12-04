@@ -231,7 +231,7 @@ function killLeftovers(runtimePath: string) {
 }
 
 /** Bumped when what readScan asks upstream for changes: readings cached before are then read again. */
-const ANALYZE_CACHE_VERSION = 2
+const ANALYZE_CACHE_VERSION = 3
 
 /** The scan's readings (scan_qa, scan_segment), cached by the scan's content and the app's build in
  *  jobs/.cache/analyze: a restart or a new job on the same scan skips them. The graph is made from them each

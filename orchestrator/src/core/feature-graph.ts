@@ -5,6 +5,7 @@
 // compact JSON the planner reads in place of the mesh. Pure geometry: the
 // readings come in already taken off the scan (the adapter takes them).
 import type { FeatureGraph } from '../../../shared/src/journal.ts'
+import type { Fit } from './regions.ts'
 
 type V = number[]
 export interface Region {
@@ -20,6 +21,10 @@ export interface CurvedRun {
   regions: number[]
   area: number
   cylinder?: { radius: number; axis: V; sigma: number }
+  /** The direction upstream says to extrude the run's profile along. */
+  along?: V
+  /** The cone, sphere or torus Eitri found the run to be (core/regions.ts); absent: none, or not looked for. */
+  fit?: Fit
 }
 export interface ScanReadings {
   bounds: { min: V; max: V }
