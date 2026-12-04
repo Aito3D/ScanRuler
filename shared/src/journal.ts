@@ -99,6 +99,31 @@ export interface FeatureGraph {
   notes: string[]
 }
 
+export type RegionType = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus' | 'freeform'
+/** One region of the scan, in the scan's frame as analysed (jobs/<id>/regions.json). */
+export interface ScanRegion {
+  /** 1…, its value in regions.bin. */
+  id: number
+  type: RegionType
+  sigma: number
+  area: number
+  box: { min: number[]; max: number[] }
+  /** Upstream's region ids. */
+  from: number[]
+  /** plane: a point on it; cylinder: a point on the axis; cone: the apex; torus, sphere: the centre. */
+  point?: number[]
+  /** plane: its normal; cylinder, cone, torus: the axis. */
+  axis?: number[]
+  /** cylinder, sphere; torus: the major radius. */
+  radius?: number
+  /** torus. */
+  minor?: number
+  /** cone. */
+  halfAngleDeg?: number
+  /** freeform: the direction upstream says to extrude along. */
+  along?: number[]
+}
+
 export interface PlanGroup {
   name: string
   features: { kind: string; purpose: string; basis?: string; values?: Record<string, unknown> }[]
