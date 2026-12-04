@@ -15,7 +15,7 @@ import { loadConfig, saveSettings } from '../src/config.ts'
 const NO_LOCAL = '/nonexistent/eitri/config.local.json'
 import { startPilotServer } from '../src/pilot-server.ts'
 import { limiter } from '../src/mesh-worker.ts'
-import { CREDIT_EXHAUSTED } from '../src/agent.ts'
+import { CREDIT_EXHAUSTED, outOfQuota } from '../src/agent.ts'
 import { creditsLeft, writeBilling } from '../src/billing.ts'
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), `eitri-${p}-`))
@@ -151,6 +151,15 @@ test('the limiter runs at most n tasks at once, all of them in the end', async (
 test('credit exhausted: the API words only, not any mention of billing', () => {
   assert.ok(CREDIT_EXHAUSTED.test('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing'))
   assert.ok(!CREDIT_EXHAUSTED.test('Modelled the billing-machine bracket as asked.'))
+})
+
+test('a usage limit is out of quota under either billing, a dry key only under the key', () => {
+  const limit = "You've hit your Fable limit · resets 2pm (Pacific/Tahiti). Switch to another model, or manage usage credits"
+  assert.ok(outOfQuota(limit, 'subscription'))
+  assert.ok(outOfQuota(limit, 'api_key'))
+  assert.ok(outOfQuota('Your credit balance is too low', 'api_key'))
+  assert.ok(!outOfQuota('Your credit balance is too low', 'subscription'))
+  assert.ok(!outOfQuota('The hole hit its depth limit at 12 mm.', 'subscription'))
 })
 
 test('API spend follows a journal that grows, cached between asks', () => {

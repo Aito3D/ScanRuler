@@ -165,7 +165,7 @@ export async function startPilotServer({
   /** The settings page: read, and save (throws a message for the window). */
   settings?: { get(): Settings; set(raw: unknown): Settings }
   /** The brief's intake: drafts a brief and its questions from a scan and the person's line. */
-  intake?: (scan: string, line: string, profile: string | null) => Promise<BriefDraft>
+  intake?: (scan: string, line: string, profile: string | null, auth: 'subscription' | 'api_key' | null) => Promise<BriefDraft>
   /** The note's assistant: drafts a note from the person's line, the view they see and the job's journal. */
   assist?: (events: JournalEvent[], request: AssistRequest) => Promise<AssistDraft>
 }): Promise<PilotServer> {
@@ -203,6 +203,9 @@ export async function startPilotServer({
   const summarize = (jobId: string, events: JournalEvent[]): Omit<JobSummary, 'position' | 'held'> => {
     const s = jobState(events)
     const metrics = keptSnapshots(events).filter((e) => e.data.metrics?.withinPct !== undefined).at(-1)?.data.metrics
+    // A job that ended is told by the figure that decided it, the final validation's; not when its result was then picked by hand.
+    const v = s.lastValidation
+    const final = s.status !== 'running' && s.status !== 'paused' && s.chosenSnapshot === null && v?.phase === 'final' && v.metrics.withinPct !== undefined ? v : null
     const usage = events.filter((e): e is JournalEvent<'usage.recorded'> => e.type === 'usage.recorded' && Boolean(e.data.total))
     return {
       jobId,
@@ -214,8 +217,8 @@ export async function startPilotServer({
       mode: s.mode,
       attempts: s.attempts,
       endReason: s.endReason,
-      withinPct: metrics?.withinPct ?? null,
-      tolerance: metrics?.tolerance ?? null,
+      withinPct: final?.metrics.withinPct ?? metrics?.withinPct ?? null,
+      tolerance: final ? final.criteria.tolerance : (metrics?.tolerance ?? null),
       turns: usage.reduce((n, e) => n + e.data.turn, 0),
       criteriaMet: s.lastValidation?.phase === 'final' ? s.lastValidation.met : null,
       profile: s.profile,
@@ -390,7 +393,7 @@ export async function startPilotServer({
         }
         return send(res, 202, '{}')
       }
-      // POST /api/intake?name=<file>&line=<text>[&profile=<p>], the scan's bytes as the body: a draft brief, no job.
+      // POST /api/intake?name=<file>&line=<text>[&profile=<p>][&auth=<billing>], the scan's bytes as the body: a draft brief, no job.
       // Or ?job=<id>, no body: from that job's own scan, for its restart.
       if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'intake' && parts.length === 2) {
         // As a scan's upload: raw bytes from our own Origin only.
@@ -399,6 +402,9 @@ export async function startPilotServer({
         if (!intake) return send(res, 503, '{"error":"no intake: start Eitri with eitri serve"}')
         const profile = url.searchParams.get('profile') || null
         if (profile && !profiles.some((p) => p.name === profile)) return send(res, 400, JSON.stringify({ error: `no profile ${profile}` }))
+        // The billing chosen in the dialog pays for the draft too, not only for the job.
+        const auth = (url.searchParams.get('auth') || null) as 'subscription' | 'api_key' | null
+        if (auth !== null && auth !== 'subscription' && auth !== 'api_key') return send(res, 400, '{"error":"auth: subscription or api_key"}')
         const line = (url.searchParams.get('line') ?? '').trim()
         if (line.length > NOTE_TEXT_MAX) return send(res, 400, JSON.stringify({ error: `line: up to ${NOTE_TEXT_MAX} characters` }))
         const jobId = url.searchParams.get('job')
@@ -407,7 +413,7 @@ export async function startPilotServer({
           const scan = dir && existsSync(dir) ? jobState(eventsOf(dir)).scan : null
           if (!scan || !existsSync(scan)) return send(res, 404, JSON.stringify({ error: `no scan for job ${jobId}` }))
           try {
-            return send(res, 200, JSON.stringify(await oneDraft(req, () => intake(scan, line, profile))))
+            return send(res, 200, JSON.stringify(await oneDraft(req, () => intake(scan, line, profile, auth))))
           } catch (e) {
             return send(res, 502, JSON.stringify({ error: `intake: ${e instanceof Error ? e.message : String(e)}` }))
           }
@@ -420,7 +426,7 @@ export async function startPilotServer({
         try {
           const refused = await receiveScan(req, join(dir, name))
           if (refused) return send(res, 400, JSON.stringify({ error: refused }))
-          return send(res, 200, JSON.stringify(await oneDraft(req, () => intake(join(dir, name), line, profile))))
+          return send(res, 200, JSON.stringify(await oneDraft(req, () => intake(join(dir, name), line, profile, auth))))
         } catch (e) {
           return send(res, 502, JSON.stringify({ error: `intake: ${e instanceof Error ? e.message : String(e)}` }))
         } finally {

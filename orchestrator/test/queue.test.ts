@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Queue, queueOrder, settledFiles } from '../src/queue.ts'
+import { Queue, queueOrder, settledFiles, USAGE_LIMIT_PAUSE } from '../src/queue.ts'
 import { loadConfig, saveSettings } from '../src/config.ts'
 /** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
 const NO_LOCAL = '/nonexistent/eitri/config.local.json'
@@ -212,6 +212,8 @@ test('a queue paused for API credit still starts a job billed to the subscriptio
   assert.deepEqual(['key', 'sub', 'default'].map(billable), [true, true, true], 'not paused: all')
   q.pause('API credit exhausted')
   assert.deepEqual(['key', 'sub', 'default'].map(billable), [false, true, false], 'the key ran dry: only the subscription job')
+  q.pause(USAGE_LIMIT_PAUSE)
+  assert.deepEqual(['key', 'sub', 'default'].map(billable), [false, false, false], 'the subscription reached its limit: none')
 })
 
 test('at start the queue sweeps what a crash left in inbox/taken/ that no job names', async () => {

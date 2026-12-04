@@ -36,11 +36,49 @@ export const minPlaceMm3 = (maxDeviation: number) => (2 * maxDeviation) ** 3
 /** Whether a place is large enough to be held against the model (no volume read: held). */
 export const placeCounts = (p: { mm3?: number }, maxDeviation: number) => p.mm3 === undefined || p.mm3 >= minPlaceMm3(maxDeviation)
 
+/** Whether every place still held over the limit is one the agent explains (the scan or this one part is not the
+ *  design there): a correction pass then has nothing to model. On real jobs such passes changed no geometry, or bent
+ *  the design toward the defect, at $1 to $10 each. */
+export function onlyExplainedLeft(held: { mm3?: number; maxDepth?: number; at?: number[] }[], explained: { at?: number[] }[] | undefined, maxDeviation: number): boolean {
+  const over = held.filter((p) => (p.maxDepth === undefined || p.maxDepth > maxDeviation) && placeCounts(p, maxDeviation))
+  return over.length > 0 && over.every((p) => p.at && explained?.some((x) => String(x.at) === String(p.at)))
+}
+
+/** Which scan vertices (scan frame, posed as upstream aligned it) lie outside every box of the part frame. */
+export function outsideBoxes(scan: Float32Array, pose: { r: number[]; t: number[] } | null, boxes: { min: number[]; max: number[] }[]): Uint8Array {
+  const keep = new Uint8Array(scan.length / 3)
+  for (let i = 0; i < keep.length; i++) {
+    const s = [scan[3 * i], scan[3 * i + 1], scan[3 * i + 2]]
+    const p = pose ? [0, 1, 2].map((k) => pose.r[3 * k] * s[0] + pose.r[3 * k + 1] * s[1] + pose.r[3 * k + 2] * s[2] + pose.t[k]) : s
+    keep[i] = boxes.some((b) => p.every((v, k) => v >= b.min[k] && v <= b.max[k])) ? 0 : 1
+  }
+  return keep
+}
+
+/** The share within and the deviations read where the model is held to the scan: the vertices inside excused places
+ *  are left out (a logo the brief says to omit held half a part's vertices, and no model could meet the criteria).
+ *  `withinPct` stays upstream's reading, less those vertices as Eitri's own map counts them. */
+export function leaveOut(d: Float32Array, keep: Uint8Array, tolerance: number, withinPct?: number): { d: Float32Array; withinPct?: number } {
+  const kept = d.filter((_, i) => keep[i] === 1)
+  if (!kept.length || kept.length === d.length) return { d, withinPct }
+  const within = (a: Float32Array) => a.reduce((n, v) => n + (Math.abs(v) <= tolerance ? 1 : 0), 0)
+  const less = withinPct === undefined ? undefined : (((withinPct / 100) * d.length - (within(d) - within(kept))) / kept.length) * 100
+  return { d: kept, withinPct: less === undefined ? undefined : Math.round(Math.min(100, Math.max(0, less)) * 100) / 100 }
+}
+
 /** Whether an agent pass moved the model enough to be worth another: on 29 real jobs the passes after the first
  *  gained under a point of the share within 9 times in 10, each ~4 min and ~3 M tokens of context. */
-export function passGained(before: Metrics, after: Metrics): boolean {
+export function passGained(before: Metrics, after: Metrics, failing?: Failed['criterion'][]): boolean {
   const tenthLess = (b?: number, a?: number) => b !== undefined && a !== undefined && a <= b * 0.9
-  return (after.withinPct ?? 0) - (before.withinPct ?? 0) >= 1 || tenthLess(before.p99, after.p99) || tenthLess(before.worstPlace, after.worstPlace) || tenthLess(before.volumeErrorPct, after.volumeErrorPct)
+  // `failing`: only the measures of those criteria count. On 57 real passes the worst place or the volume moved a
+  // tenth by chance while the criterion that failed stood still, and another pass followed (40 gained under a point).
+  const counts = (c: Failed['criterion']) => !failing || failing.includes(c)
+  return (
+    (counts('within') && (after.withinPct ?? 0) - (before.withinPct ?? 0) >= 1) ||
+    (counts('deviation') && tenthLess(before.p99, after.p99)) ||
+    (counts('place') && tenthLess(before.worstPlace, after.worstPlace)) ||
+    (counts('volume') && tenthLess(before.volumeErrorPct, after.volumeErrorPct))
+  )
 }
 
 /** Checkpoints in a row without gain on the best before the agent is told to hand over: on real sessions the best

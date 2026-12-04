@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { betterModel, evaluate, passGained, quantileAbs, trackStall } from '../src/core/criteria.ts'
+import { betterModel, evaluate, leaveOut, onlyExplainedLeft, outsideBoxes, passGained, quantileAbs, trackStall } from '../src/core/criteria.ts'
 import { parsePlan, planFromGraph } from '../src/core/plan.ts'
 import { checkConfig, loadConfig, profileOf } from '../src/config.ts'
 /** No config.local.json: the tests judge by the repository's defaults, not the developer's own settings. */
@@ -159,4 +159,38 @@ test('the scan readings are read once per scan content and app build, then taken
   assert.equal((await cachedReadings(root, scan, '0.12.0-abc', read)).cached, false, 'another scan under the same name reads again')
   assert.equal((await cachedReadings(root, scan, null, read)).cached, false, 'no build id: nothing cached')
   assert.equal(reads, 4)
+})
+
+test('a pass gains only on a criterion that failed, when told which', () => {
+  const before = { withinPct: 94.5, worstPlace: 1.28, volumeErrorPct: 9.9 }
+  const after = { withinPct: 94.5, worstPlace: 1.15, volumeErrorPct: 9.7 }
+  assert.equal(passGained(before, after), true, 'untold: the worst place a tenth shallower')
+  assert.equal(passGained(before, after, ['volume']), false, 'the volume that failed stood still')
+  assert.equal(passGained(before, after, ['volume', 'place']), true)
+  assert.equal(passGained({ withinPct: 77 }, { withinPct: 78.2 }, ['within']), true)
+})
+
+test('corrections have nothing to model once every place over the limit is explained', () => {
+  const leg = { kind: 'off', mm3: 20, maxDepth: 1.17, at: [3, 0, -25] }
+  const hole = { kind: 'excess', mm3: 30, maxDepth: 2, at: [0, 5, 0] }
+  const shallow = { kind: 'off', mm3: 50, maxDepth: 0.4, at: [9, 9, 9] }
+  assert.equal(onlyExplainedLeft([leg, shallow], [{ at: [3, 0, -25] }], 1), true)
+  assert.equal(onlyExplainedLeft([leg, hole], [{ at: [3, 0, -25] }], 1), false, 'a hole not cut is still to model')
+  assert.equal(onlyExplainedLeft([leg], undefined, 1), false)
+  assert.equal(onlyExplainedLeft([shallow], [], 1), false, 'no place over the limit: other criteria decide')
+})
+
+test('vertices inside an excused place are left out of the share within and the deviations', () => {
+  // Four vertices along X, the scan frame 10 mm under the part frame in Z; the box holds the last two.
+  const scan = new Float32Array([0, 0, -10, 1, 0, -10, 2, 0, -10, 3, 0, -10])
+  const pose = { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 10] }
+  const keep = outsideBoxes(scan, pose, [{ min: [1.5, -1, -1], max: [3.5, 1, 1] }])
+  assert.deepEqual([...keep], [1, 1, 0, 0])
+  assert.deepEqual([...outsideBoxes(scan, null, [{ min: [1.5, -1, -1], max: [3.5, 1, 1] }])], [1, 1, 1, 1], 'unposed, the scan lies under the box')
+  const d = new Float32Array([0.05, -0.25, 1.5, 0.1])
+  const read = leaveOut(d, keep, 0.2, 50)
+  assert.deepEqual([...read.d].map((v) => +v.toFixed(2)), [0.05, -0.25])
+  assert.equal(read.withinPct, 50, '2 of 4 within, less the one within inside the box: 1 of 2')
+  assert.equal(leaveOut(d, new Uint8Array([1, 1, 1, 1]), 0.2, 50).d, d, 'nothing excused: as read')
+  assert.equal(leaveOut(d, new Uint8Array(4), 0.2, 50).d, d, 'everything excused: nothing would be measured, so as read')
 })

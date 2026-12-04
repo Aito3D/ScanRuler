@@ -10,14 +10,14 @@ import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
-import { CONTEXT_RENEW_TOKENS, contextTokens, CREDIT_EXHAUSTED, forgetSession, runAgent, runPlanner, weightedTokens, type AgentResult, type AuthMode } from './agent.ts'
+import { CONTEXT_RENEW_TOKENS, contextTokens, forgetSession, outOfQuota, runAgent, runPlanner, weightedTokens, type AgentResult, type AuthMode } from './agent.ts'
 import { costOf, loadConfig, profileOf, type Config, type Pricing } from './config.ts'
 import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
 import { validate, type Validation } from './validate.ts'
 import { pruneJob } from './prune.ts'
-import { betterModel, evaluate, excusePlaces, FAR_FROM_LIMIT_PCT, farFromLimit, passGained, STALL_CHECKPOINTS, STALL_HAND_OVER, trackStall, type Excuses } from './core/criteria.ts'
+import { betterModel, evaluate, excusePlaces, FAR_FROM_LIMIT_PCT, farFromLimit, onlyExplainedLeft, passGained, STALL_CHECKPOINTS, STALL_HAND_OVER, trackStall, type Excuses } from './core/criteria.ts'
 import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
 import { Journal, JOB_ID, applyEvent, jobState, readJournal, type JournalEvent } from './journal.ts'
@@ -432,7 +432,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         journal.append('stage.finished', { stage: 'plan', ok: true })
       } catch (e) {
         // The key ran dry already: the build agent would fail the same way, the queue decides what next.
-        if (o.auth === 'api_key' && CREDIT_EXHAUSTED.test(e instanceof Error ? e.message : String(e))) creditExhausted = true
+        if (outOfQuota(e instanceof Error ? e.message : String(e), o.auth)) creditExhausted = true
         // Without a plan the build agent plans for itself, as upstream's guides teach it.
         journal.append('stage.finished', { stage: 'plan', ok: false, info: { error: e instanceof Error ? e.message : String(e) } })
       }
@@ -769,6 +769,11 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     while (mayGoOn() && iteration < budgets.maxCorrectionIterations && !overBudget()) {
       // Far under the share within, a pass on what is off does not get there (23 real passes, 164 min, one part
       // passed): the part is built again from the scan at once, or, where it cannot be, left for review.
+      if (v.failed.every((f) => f.criterion !== 'bodies' && f.criterion !== 'step' && f.criterion !== 'parts') && onlyExplainedLeft(v.review.places, v.metrics.explained, criteria().maxDeviation)) {
+        stopped = true
+        journal.append('progress.reported', { stage: 'correct', message: 'every place still off is one the agent explains (the scan is not the design there): no correction pass, the model is left for review' })
+        break
+      }
       if (!stalled && farFromLimit(v.metrics, criteria())) {
         if (rebuilt) {
           stopped = true
@@ -792,7 +797,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           v = await check('final', iteration, `final-${iteration}`)
         }
         // Judged only where another pass could follow: past the budget, the budget is what ends them.
-        if (!v.met && iteration < budgets.maxCorrectionIterations && !passGained(before.metrics, v.metrics)) {
+        if (!v.met && iteration < budgets.maxCorrectionIterations && !passGained(before.metrics, v.metrics, before.failed.map((f) => f.criterion))) {
           if (rebuilt || v.failed.every((f) => f.criterion === 'place')) {
             stopped = true
             journal.append('progress.reported', { stage: 'correct', message: 'the last pass gained too little to be worth another: corrections stop here' })

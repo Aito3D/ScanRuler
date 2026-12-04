@@ -17,6 +17,9 @@ import type { Config } from './config.ts'
 import { readBilling } from './billing.ts'
 import { pruneJob } from './prune.ts'
 
+/** Why the queue is paused when the subscription's usage limit is reached, as the pilot window shows it. */
+export const USAGE_LIMIT_PAUSE = 'usage limit reached'
+
 /** Scans Eitri can measure (mesh.ts reads them for the deviation): no 3MF, which needs a DOM parser in Node. */
 export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj']
 /** A file in the inbox is taken once its size has held still this long: a scan still being copied is left alone. */
@@ -482,9 +485,10 @@ export class Queue {
     return true
   }
 
-  /** The pause is the API key's (its credit ran out): a job billed to the subscription needs none, so it still starts. */
+  /** The pause is the API key's (its credit ran out): a job billed to the subscription needs none, so it still starts,
+   *  unless it is the subscription's own limit that was reached. */
   private billable(id: string) {
-    return !this.paused || (this.stateOf(id).agentAuth ?? this.defaultAuth()) === 'subscription'
+    return !this.paused || (this.paused !== USAGE_LIMIT_PAUSE && (this.stateOf(id).agentAuth ?? this.defaultAuth()) === 'subscription')
   }
 
   /** The billing a job that chose none takes now: the window's choice, else the config's. */
@@ -505,15 +509,17 @@ export class Queue {
       if (r.creditExhausted) {
         // The job goes back to the front: it is not the part's fault the key ran dry. A correction pass stays one,
         // and a run that exported a model carries on from it (a real job paid 158 turns, then started over from the scan).
-        this.requeue(next, creditRequeueMode(this.stateOf(next).mode, Boolean(r.step)), 'API credit exhausted')
+        // On the subscription there is nothing to fall back to: its usage limit pauses the queue for every job.
+        const why = (this.authOverride ?? this.stateOf(next).agentAuth ?? defaultAuth()) === 'subscription' ? USAGE_LIMIT_PAUSE : 'API credit exhausted'
+        this.requeue(next, creditRequeueMode(this.stateOf(next).mode, Boolean(r.step)), why)
         this.save([next, ...this.order().filter((id) => id !== next)])
-        if (this.o.config.auth.onCreditExhausted === 'fallback_subscription') {
+        if (why !== USAGE_LIMIT_PAUSE && this.o.config.auth.onCreditExhausted === 'fallback_subscription') {
           this.authOverride = 'subscription'
           this.o.log?.('API credit exhausted: the queue goes on with the subscription')
         } else if (!this.paused) {
           // Jobs running beside it go on; each that runs dry comes back to the queue the same way.
-          this.pause('API credit exhausted')
-          this.o.log?.('API credit exhausted: the queue is paused until resumed from the pilot window')
+          this.pause(why)
+          this.o.log?.(`${why}: the queue is paused until resumed from the pilot window`)
         }
       } else if (this.restartIfAsked(next)) {
         // Queued afresh, as the person asked while it ran.

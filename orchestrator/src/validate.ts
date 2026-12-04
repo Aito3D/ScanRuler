@@ -5,7 +5,8 @@
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Criteria, Failed, Metrics } from '../../shared/src/journal.ts'
-import { DEVIATION_REACH, evaluate, excusePlaces, placeCounts, quantileAbs, type Excuses } from './core/criteria.ts'
+import { DEVIATION_REACH, evaluate, excusePlaces, leaveOut, outsideBoxes, placeCounts, quantileAbs, type Excuses } from './core/criteria.ts'
+import { decodeMesh } from './mesh.ts'
 import { made } from './mesh-worker.ts'
 import { exportModelMesh, reviewModel, scanPoseOf, type ModelReview, type Upstream } from './upstream-adapter/index.ts'
 
@@ -41,9 +42,14 @@ export async function validate(up: Upstream, o: { jobDir: string; scanPath: stri
     if (model) {
       try {
         const scanMeshPath = await made(join(o.jobDir, 'scan-mesh.bin'), { kind: 'scan', scanPath: o.scanPath })
-        const dev = await made(join(dir, 'deviation.bin'), { kind: 'deviation', scanMeshPath, modelPath: model, pose: await scanPoseOf(up) })
+        const pose = await scanPoseOf(up)
+        const dev = await made(join(dir, 'deviation.bin'), { kind: 'deviation', scanMeshPath, modelPath: model, pose })
         const b = readFileSync(dev)
-        metrics.p99 = quantileAbs(new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4), 0.99)
+        const boxes = excused.flatMap((p) => (p.box ? [p.box] : []))
+        const all = new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4)
+        const read = boxes.length ? leaveOut(all, outsideBoxes(decodeMesh(readFileSync(scanMeshPath)).positions, pose, boxes), o.criteria.tolerance, metrics.withinPct) : { d: all, withinPct: metrics.withinPct }
+        metrics.withinPct = read.withinPct
+        metrics.p99 = quantileAbs(read.d, 0.99)
         // Read once: kept, 82 runs held 7 GB of them.
         rmSync(dir, { recursive: true, force: true })
       } catch {

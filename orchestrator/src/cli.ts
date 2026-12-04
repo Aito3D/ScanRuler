@@ -16,7 +16,7 @@ import { startPilotServer, type PilotServer } from './pilot-server.ts'
 import { recoverJob, runJob, type RunOptions } from './run.ts'
 import { Queue, readJobs } from './queue.ts'
 import { loadConfig, saveSettings, settingsOf } from './config.ts'
-import { apiKeyConfigured } from './agent.ts'
+import { apiKeyConfigured, type AuthMode } from './agent.ts'
 import { benchFromJob, compareRegress, regress, regressTable, saveRegress } from './regress.ts'
 import { pinUpstream } from './sync-check.ts'
 import { draftBrief } from './intake.ts'
@@ -97,7 +97,7 @@ async function pilot(queue?: Queue): Promise<PilotServer> {
           settings: { get: () => settingsOf(config), set: (raw: unknown) => saveSettings(config, raw) },
           // Paid as a job added now would be: the credit fallback, else the window's billing, else the config's.
           // shortcut: a draft's cost (one planner call) is journalled nowhere, so the credit left does not count it; give drafts a journal if they come to matter.
-          intake: (scan: string, line: string, profile: string | null) => draftBrief(scan, line, { root: values.root, config, auth: queue.authOverride ?? queue.defaultAuth(), profile }),
+          intake: (scan: string, line: string, profile: string | null, auth: AuthMode | null) => draftBrief(scan, line, { root: values.root, config, auth: queue.authOverride ?? auth ?? queue.defaultAuth(), profile }),
           // Paid as the job is: its chosen (or last used) model and billing.
           assist: (events: JournalEvent[], request: AssistRequest) => {
             const job = jobState(events)

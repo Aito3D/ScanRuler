@@ -264,9 +264,9 @@ test('the live socket sends the job list, the queue and the billing, then each c
 })
 
 test('the intake drafts a brief from the uploaded scan and the line, and keeps no copy of the scan', async () => {
-  const seen: { scan?: string; bytes?: string; line?: string; profile?: string | null } = {}
-  const intake = async (scan: string, line: string, profile: string | null) => {
-    Object.assign(seen, { scan, bytes: readFileSync(scan, 'utf8'), line, profile })
+  const seen: { scan?: string; bytes?: string; line?: string; profile?: string | null; auth?: string | null } = {}
+  const intake = async (scan: string, line: string, profile: string | null, auth: string | null) => {
+    Object.assign(seen, { scan, bytes: readFileSync(scan, 'utf8'), line, profile, auth })
     return { brief: 'Cache de pompe.', questions: [{ question: 'Symétrique en X = 0 ?', options: ['oui', 'non'], answer: 'oui' }], views: null }
   }
   const pilot = await startPilotServer({ root, port: 0, intake, profiles: [{ name: 'usine', label: 'Usinée', tolerance: 0.1, minWithinPct: 90, maxDeviation: 0.3, maxVolumeErrorPct: 2 }] })
@@ -281,17 +281,38 @@ test('the intake drafts a brief from the uploaded scan and the line, and keeps n
     assert.equal(await post(port, '/api/intake?name=pompe.stl', 'x', { ...bin, origin: 'http://evil.example' }), 403)
     assert.equal(await post(port, '/api/intake?name=pompe.txt', 'x', bin), 400)
     assert.equal(await post(port, '/api/intake?name=pompe.stl&profile=nope', 'x', bin), 400)
+    assert.equal(await post(port, '/api/intake?name=pompe.stl&auth=free', 'x', bin), 400)
     assert.equal(await post(port, '/api/intake?name=pompe.stl', '', bin), 400, 'an empty scan')
     // A restart drafts from the job's own scan, read where it is: nothing is sent, nothing is copied.
     const scan = join(root, 'kept.stl')
     writeFileSync(scan, 'solid kept')
     new Journal(join(root, 'jobs', 'restarted', 'journal.jsonl')).append('job.created', { jobId: 'restarted', scan, units: 'mm' })
-    assert.equal(await post(port, '/api/intake?job=restarted&line=again', '', bin), 200)
-    assert.deepEqual([seen.scan, seen.bytes, seen.line], [scan, 'solid kept', 'again'])
+    assert.equal(await post(port, '/api/intake?job=restarted&line=again&auth=subscription', '', bin), 200)
+    assert.deepEqual([seen.scan, seen.bytes, seen.line, seen.auth], [scan, 'solid kept', 'again', 'subscription'])
     assert.ok(existsSync(scan), 'the job keeps its scan')
     assert.equal(await post(port, '/api/intake?job=waiting', '', bin), 404, 'a job whose scan is not there')
     assert.equal(await post(port, '/api/intake?job=..', '', bin), 404)
     assert.equal(await post(port, '/api/intake?job=restarted', '', { origin: `http://127.0.0.1:${port}` }), 403, 'without the type that needs a preflight')
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('an ended job is told by its final validation, a running one by its last snapshot', async () => {
+  const j = new Journal(join(root, 'jobs', 'fit', 'journal.jsonl'))
+  j.append('job.created', { jobId: 'fit', scan: '/s.stl', units: 'mm' })
+  j.append('job.started', { mode: 'fresh', attempt: 1 })
+  j.append('snapshot.created', { n: 1, afterTool: 't', dir: '', model: null, project: null, features: [], metrics: { withinPct: 74.3, tolerance: 0.2 }, scanPose: null })
+  j.append('validation.result', { metrics: { withinPct: 70.5 }, met: false, failed: [], profile: 'p', criteria: { tolerance: 0.1, minWithinPct: 90, maxDeviation: 0.3, maxVolumeErrorPct: 2 }, phase: 'final', iteration: 0 })
+  const pilot = await startPilotServer({ root, port: 0 })
+  const fit = async () => {
+    const s = ((await (await fetch(`${pilot.url}api/jobs`)).json()) as { jobId: string; withinPct: number | null; tolerance: number | null }[]).find((x) => x.jobId === 'fit')!
+    return [s.withinPct, s.tolerance]
+  }
+  try {
+    assert.deepEqual(await fit(), [74.3, 0.2])
+    j.append('job.finished', { status: 'needs_review', step: 'm.step', project: 'p.json', durationMs: 1, criteriaMet: false })
+    assert.deepEqual(await fit(), [70.5, 0.1])
   } finally {
     await pilot.close()
   }

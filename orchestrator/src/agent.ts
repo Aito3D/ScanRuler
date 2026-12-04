@@ -60,6 +60,11 @@ export const weightedTokens = (u: { input_tokens?: number; output_tokens?: numbe
 
 /** How the API says an account has no credit left: its own words only, not any mention of billing (a part's brief, a tool's answer). */
 export const CREDIT_EXHAUSTED = /credit balance is too low|insufficient (credit|balance)/i
+/** How the CLI says the account's usage limit is reached ("You've hit your Fable limit · resets 2pm"): on real jobs it
+ *  went unread, five sessions ended on it within 23 s and the job failed for want of a solid. */
+export const USAGE_LIMIT = /you've hit your [\w. ]{0,30}limit/i
+/** Whether an agent's error says nothing more can be paid for: a key without credit, or a usage limit under either billing. */
+export const outOfQuota = (text: string, auth: AuthMode) => USAGE_LIMIT.test(text) || (auth === 'api_key' && CREDIT_EXHAUSTED.test(text))
 
 /** How long a process told to end (SIGTERM) has before it is killed: a CLI stuck in a hook or a hung request ignores the polite signal. */
 export const KILL_GRACE_MS = 10_000
@@ -254,7 +259,7 @@ export function runAgent(o: AgentOptions): Promise<AgentResult> {
         usage: last?.usage ?? { input_tokens: 0, output_tokens: 0 },
         costUsd: last?.total_cost_usd,
         // The result's text only when it is an error: otherwise it is the agent's own summary.
-        creditExhausted: o.auth === 'api_key' && ((last?.is_error === true && CREDIT_EXHAUSTED.test(String(last.result ?? ''))) || CREDIT_EXHAUSTED.test(stderrTail)),
+        creditExhausted: (last?.is_error === true && outOfQuota(String(last.result ?? ''), o.auth)) || outOfQuota(stderrTail, o.auth),
       })
     })
   })
