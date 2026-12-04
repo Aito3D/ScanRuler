@@ -123,6 +123,15 @@ export function thicknessColor(v: number, min: number, top: number, out: THREE.C
   return out.copy(THICK_MID).lerp(LOW, Math.min(1, (v - min) / Math.max(1e-9, top - min)))
 }
 
+/** One hue per type of region (0…1), so a glance tells a plane from a cone. */
+const REGION_HUE = { plane: 0.6, cylinder: 0.36, cone: 0.08, sphere: 0.8, torus: 0.5, freeform: 0.95 }
+export const regionHue = (type: keyof typeof REGION_HUE) => REGION_HUE[type]
+
+/** A region's colour: its type's hue, in one of five shades by its id so neighbours of one type tell apart; grey for no region. */
+export function regionColor(region: { id: number; type: keyof typeof REGION_HUE } | undefined, out: THREE.Color): THREE.Color {
+  return region ? out.setHSL(REGION_HUE[region.type], 0.55, 0.42 + 0.045 * ((region.id * 3) % 5)) : out.copy(GREY)
+}
+
 /** Frees what an object and its children hold on the GPU. */
 export function disposeTree(o: THREE.Object3D) {
   o.traverse((c) => {

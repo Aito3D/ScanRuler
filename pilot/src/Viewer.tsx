@@ -14,13 +14,14 @@ import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { applyLighting, applyLook, DEFAULT_LOOK, STYLES, type Look } from './look.ts'
 import { angleAt, readOne, relate, type Geo, type Measured, type Reading, type Vec } from './measure.ts'
-import { deviationColor, disposeTree, findHotspots, findThickness, GREY, loadScan, meshStep, niceStep, QUIET, thicknessColor } from './scene.ts'
+import { deviationColor, disposeTree, findHotspots, findThickness, GREY, loadScan, meshStep, niceStep, QUIET, regionColor, thicknessColor } from './scene.ts'
 import { thicknessStats } from './thickness.ts'
 import { litFace, modelGroup, originGroup, pinsGroup, thickEdge } from './layers.ts'
 import { sectionSegments } from './section.ts'
 import { SectionProfile, type Profile } from './SectionProfile.tsx'
 import { typing, useSaved } from './util.ts'
-import { ColorMenu, KeysHelp, Legend, LookMenu, MeasurePanel, SectionBar, ThicknessLegend, type Clip, type ScanColor } from './ViewerPanels.tsx'
+import { ColorMenu, KeysHelp, Legend, LookMenu, MeasurePanel, regionLine, RegionsLegend, SectionBar, ThicknessLegend, type Clip, type ScanColor } from './ViewerPanels.tsx'
+import type { ScanRegion } from '../../shared/src/journal.ts'
 import { createWorld, type Cast, type Click, type CompareMode, type World } from './world.ts'
 
 export type { CompareMode }
@@ -57,6 +58,8 @@ export interface Shown {
   notes: boolean
   /** The scan coloured by its wall thickness instead of its deviation. */
   thickness: boolean
+  /** The scan coloured by the regions it was read as (absent in a view saved before them). */
+  regions?: boolean
 }
 
 /** What the deviation map of the shown snapshot says, for the side column. */
@@ -227,11 +230,17 @@ export const Viewer = memo(function Viewer({
 
   const [shown, setShown] = useSaved<Shown>('eitri.view.shown', { scan: true, model: true, deviation: true, notes: true, thickness: false })
   // The scan is coloured by one map at a time, or none: the menu at the end of the layers chooses it.
-  const color: ScanColor = shown.deviation ? 'deviation' : shown.thickness ? 'thickness' : 'none'
+  /** The scan's regions as Analyze left them, for the job they are of; `ids`, the region of each scan vertex, once the colouring was asked for. */
+  const [regions, setRegions] = useState<{ job: string; list: ScanRegion[]; ids: Uint16Array | null; failed?: boolean } | null>(null)
+  const jobRegions = regions?.job === jobId ? regions : null
+  const regionsRef = useRef(jobRegions)
+  regionsRef.current = jobRegions
+  // A job made before regions were read, or not analysed yet, has none: the colouring is then not offered, and one saved as shown shows nothing.
+  const color: ScanColor = shown.deviation ? 'deviation' : shown.thickness ? 'thickness' : shown.regions && jobRegions ? 'regions' : 'none'
   /** The map last shown, what the menu's button turns back on. */
   const [lastColor, setLastColor] = useSaved<Exclude<ScanColor, 'none'>>('eitri.view.lastColor', 'deviation')
   const setColor = (c: ScanColor) => {
-    setShown({ ...shown, deviation: c === 'deviation', thickness: c === 'thickness' })
+    setShown({ ...shown, deviation: c === 'deviation', thickness: c === 'thickness', regions: c === 'regions' })
     if (c !== 'none') setLastColor(c)
   }
   const [minWall, setMinWall] = useSaved('eitri.view.minWall', 1)
@@ -348,7 +357,7 @@ export const Viewer = memo(function Viewer({
   toolRef.current = tool
   /** The points picked by the distance and angle tools. */
   const [points, setPoints] = useState<THREE.Vector3[]>([])
-  const [probe, setProbe] = useState<{ point: THREE.Vector3; d: number | null; on: 'scan' | 'model' } | null>(null)
+  const [probe, setProbe] = useState<{ point: THREE.Vector3; d: number | null; on: 'scan' | 'model'; region?: ScanRegion | null } | null>(null)
   const [picks, setPicks] = useState<FeaturePick[]>([])
   const [hoverLit, setHoverLit] = useState<FeaturePick['lit']>(null)
   /** The distance or angle points were picked in the model's picture of two: their label goes there. */
@@ -420,15 +429,19 @@ export const Viewer = memo(function Viewer({
     if (toolRef.current === 'angle') setPoints((m) => (m.length >= 3 ? [hit.point.clone()] : [...m, hit.point.clone()]))
     else {
       let d: number | null = null
-      if (hit.object === mesh && hit.face && snapshotN.current !== null) {
+      let region: ScanRegion | null | undefined
+      if (hit.object === mesh && hit.face) {
         // The reading of the scan vertex nearest the click, where the map has been made.
         const local = mesh.worldToLocal(hit.point.clone())
         const pos = mesh.geometry.getAttribute('position')
         const nearest = [hit.face.a, hit.face.b, hit.face.c].reduce((best, i) => (new THREE.Vector3().fromBufferAttribute(pos, i).distanceTo(local) < new THREE.Vector3().fromBufferAttribute(pos, best).distanceTo(local) ? i : best))
-        const map = deviations.current.get(snapshotN.current)
+        const map = snapshotN.current === null ? undefined : deviations.current.get(snapshotN.current)
         d = map && Number.isFinite(map[nearest]) ? map[nearest] : null
+        // The region the place was read as, once the regions' map has been made; null: a place read as none.
+        const read = regionsRef.current
+        if (read?.ids) region = read.list.find((g) => g.id === read.ids![nearest]) ?? null
       }
-      setProbe({ point: hit.point.clone(), d, on: hit.object === mesh ? 'scan' : 'model' })
+      setProbe({ point: hit.point.clone(), d, on: hit.object === mesh ? 'scan' : 'model', region })
     }
   }
 
@@ -709,7 +722,13 @@ export const Viewer = memo(function Viewer({
     const colors = mesh.geometry.getAttribute('color') as THREE.BufferAttribute
     const paint = (d: Float32Array | null, h: Histogram | null) => {
       const c = new THREE.Color()
-      if (shown.thickness) {
+      if (color === 'regions') {
+        // Still grey while the map is on its way, and if it is of another scan than the one drawn.
+        const ids = jobRegions?.ids?.length === colors.count ? jobRegions.ids : null
+        const byId = new Map(jobRegions?.list.map((g) => [g.id, g]))
+        for (let i = 0; i < colors.count; i++) regionColor(ids ? byId.get(ids[i]) : undefined, c).toArray(colors.array, i * 3)
+        setHist(null)
+      } else if (shown.thickness) {
         const tk = thick?.of === scanReady ? thick.t : null
         for (let i = 0; i < colors.count; i++) (tk && thickStats ? thicknessColor(tk[i], minWall, thickStats.top, c) : GREY).toArray(colors.array, i * 3)
         setHist(null)
@@ -775,7 +794,33 @@ export const Viewer = memo(function Viewer({
       stopped = true
       clearTimeout(timer)
     }
-  }, [jobId, snapshot?.n, snapshot?.hasModel, shown.deviation, shown.thickness, thick, thickStats, minWall, outOnly, range, tol, scanReady])
+  }, [jobId, snapshot?.n, snapshot?.hasModel, shown.deviation, shown.thickness, color, jobRegions, thick, thickStats, minWall, outOnly, range, tol, scanReady])
+
+  // The regions of the job: the list as soon as Analyze left it (asked again as the job moves on, until it is there),
+  // the region of each vertex the first time the colouring is chosen.
+  useEffect(() => {
+    if (jobRegions) return
+    let stopped = false
+    fetch(`/api/jobs/${encodeURIComponent(jobId)}/regions.json`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((list: ScanRegion[]) => !stopped && setRegions({ job: jobId, list, ids: null }))
+      .catch(() => {})
+    return () => {
+      stopped = true
+    }
+  }, [jobId, snapshot?.n, jobRegions])
+  useEffect(() => {
+    if (color !== 'regions' || !jobRegions || jobRegions.ids || jobRegions.failed) return
+    let stopped = false
+    const got = (ids: Uint16Array | null) => !stopped && setRegions((cur) => (cur?.job === jobId ? { ...cur, ids, failed: !ids } : cur))
+    fetch(`/api/jobs/${encodeURIComponent(jobId)}/regions.bin`)
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+      .then((buf) => got(new Uint16Array(buf)))
+      .catch(() => got(null))
+    return () => {
+      stopped = true
+    }
+  }, [color, jobId, jobRegions])
 
   // The wall thickness, worked out once per scan, the first time it is asked for.
   useEffect(() => {
@@ -1033,6 +1078,7 @@ export const Viewer = memo(function Viewer({
       n: () => setShown({ ...shown, notes: !shown.notes }),
       e: () => setColor(color === 'deviation' ? 'none' : 'deviation'),
       t: () => setColor(color === 'thickness' ? 'none' : 'thickness'),
+      u: () => jobRegions && setColor(color === 'regions' ? 'none' : 'regions'),
       h: () => setOutOnly(!outOnly),
       v: () => setMode(mode === 'overlay' ? 'curtain' : mode === 'curtain' ? 'side' : 'overlay'),
       i: savePicture,
@@ -1094,7 +1140,7 @@ export const Viewer = memo(function Viewer({
       : angle !== null
         ? { names: t.tools.name.angle, lines: [`${angle.toFixed(2)}°`] }
         : tool === 'probe' && probe
-          ? { names: t.tools.name.probe, lines: [`(${xyz(probe.point)})`, ...(probe.d === null ? [] : [`${t.tools.reading.deviation} ${probe.d >= 0 ? '+' : ''}${mm(probe.d)} ${t.mm}`])] }
+          ? { names: t.tools.name.probe, lines: [`(${xyz(probe.point)})`, ...(probe.d === null ? [] : [`${t.tools.reading.deviation} ${probe.d >= 0 ? '+' : ''}${mm(probe.d)} ${t.mm}`]), ...(color !== 'regions' || probe.region === undefined ? [] : [probe.region ? regionLine(probe.region) : t.regions.none])] }
           : null
   const two = mode !== 'overlay' && shown.scan && shown.model && snapshot?.hasModel
   return (
@@ -1143,7 +1189,7 @@ export const Viewer = memo(function Viewer({
               {t.show[k]}
             </button>
           ))}
-          <ColorMenu color={color} last={lastColor} set={setColor} />
+          <ColorMenu color={color} last={lastColor} set={setColor} regions={Boolean(jobRegions)} />
         </div>
         <div className="seg" role="group" aria-label={t.display.compare}>
           {(['overlay', 'curtain', 'side'] as const).map((m) => (
@@ -1260,6 +1306,7 @@ export const Viewer = memo(function Viewer({
           {fromCad ? t.cad.fromStep : t.cad.fromMesh}
         </div>
       )}
+      {color === 'regions' && jobRegions && <RegionsLegend regions={jobRegions.list} failed={jobRegions.failed} />}
       {shown.thickness && <ThicknessLegend stats={thickStats} failed={thick?.of === scanReady && !thick.t} minWall={minWall} setMinWall={setMinWall} />}
       {shown.deviation && snapshot?.hasModel && (
         <Legend hist={hist} outOnly={outOnly} setOutOnly={setOutOnly} tol={tol} range={range} rangeSet={rangeSet !== null} setRange={setRangeSet} />
