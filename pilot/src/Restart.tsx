@@ -12,6 +12,7 @@ import { Modal } from './Modal.tsx'
 import { ScanPreview } from './ScanPreview.tsx'
 import { useServerInfo } from './server.ts'
 import { post } from './util.ts'
+import { Dictate } from './Dictate.tsx'
 
 export function Restart({ jobId, state, serving }: { jobId: string; state: JobState; serving: boolean }) {
   const { profiles, defaultProfile, agent } = useServerInfo()
@@ -40,7 +41,7 @@ export function Restart({ jobId, state, serving }: { jobId: string; state: JobSt
     setOpen(false)
   }
   /** The intake reads the job's own scan, already on the server. */
-  const draft = () => intake.draft({ job: jobId, line: brief.trim(), ...(profile ? { profile } : {}) })
+  const draft = () => intake.draft({ job: jobId, line: brief.trim(), ...(profile ? { profile } : {}), ...(auth ? { auth } : {}) })
   const send = async () => {
     setSending(true)
     const err = await post(null, 'queue', { action: 'restart', jobId, brief: briefOf(brief, intake.questions), ...(profile ? { profile } : {}), model: model || null, auth: auth || null })
@@ -67,7 +68,10 @@ export function Restart({ jobId, state, serving }: { jobId: string; state: JobSt
           <div className="add-scan-form">
           <label className="field">
             <span>{t.brief.label}</span>
-            <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={5} maxLength={4000} placeholder={t.brief.placeholder} disabled={busy} autoFocus />
+            <span className="dictate-field">
+              <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={5} maxLength={4000} placeholder={t.brief.placeholder} disabled={busy} autoFocus />
+              <Dictate value={brief} onText={setBrief} disabled={busy} />
+            </span>
           </label>
           <IntakeFields intake={intake} onDraft={draft} disabled={sending} />
           <label className="field">

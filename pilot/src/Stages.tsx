@@ -87,10 +87,15 @@ export function StageBar({ events, state, now, clock }: { events: JournalEvent[]
   return (
     <>
     <ol className="stagebar" aria-label={t.stagesTitle}>
-      {rows.map((r) => (
-        <li key={r.stage} className={`stg stg-${r.status}${state.status === 'paused' && r.status === 'active' ? ' stg-paused' : ''}`} title={t.stageStatus[r.status]}>
+      {rows.map((r) => {
+        // A stage passed over is only its dot, named in the hint: the bar's room goes to the stages that ran.
+        const folded = r.status === 'skipped' && !(r.stage === 'plan' && plan)
+        return (
+        <li key={r.stage} className={`stg stg-${r.status}${state.status === 'paused' && r.status === 'active' ? ' stg-paused' : ''}`} title={folded ? `${t.stage[r.stage]} · ${t.stageStatus.skipped}` : t.stageStatus[r.status]}>
           <span className="stg-dot" aria-hidden="true" />
-          {r.stage === 'plan' && plan ? (
+          {folded ? (
+            <span className="sr-only">{t.stage[r.stage]}</span>
+          ) : r.stage === 'plan' && plan ? (
             <button className="stg-name stg-open" onClick={() => setOpen(true)} title={t.plan.open}>
               {t.stage[r.stage]}
             </button>
@@ -98,9 +103,10 @@ export function StageBar({ events, state, now, clock }: { events: JournalEvent[]
             <span className="stg-name">{t.stage[r.stage]}</span>
           )}
           {r.ms > 0 && <span className="stg-time">{clock(r.ms)}</span>}
-          {r.status === 'skipped' && <span className="stg-time">{t.stageStatus.skipped}</span>}
+          {r.status === 'skipped' && !folded && <span className="stg-time">{t.stageStatus.skipped}</span>}
         </li>
-      ))}
+        )
+      })}
     </ol>
       {open && plan && (
         <Modal labelledBy="plan-title" onClose={() => setOpen(false)} wide>

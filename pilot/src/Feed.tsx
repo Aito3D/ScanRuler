@@ -2,7 +2,7 @@
 // The activity feed: what the agent says and what happens, newest first. Runs
 // of tool calls fold into one line that opens on a click, so the agent's own
 // words stand out; filters keep only the kinds wanted.
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { JournalEvent } from '../../shared/src/journal.ts'
 import { t } from './locale.ts'
 import { fmt, time } from './util.ts'
@@ -11,11 +11,39 @@ type Kind = 'agent' | 'tools' | 'snaps' | 'errors' | 'system'
 const KINDS: Kind[] = ['agent', 'tools', 'snaps', 'errors', 'system']
 const KIND_OF: Record<string, Kind> = { agent: 'agent', progress: 'agent', tool: 'tools', snap: 'snaps', err: 'errors', stage: 'system', sys: 'system' }
 
-/** The agent writes Markdown; the feed shows it as plain text. */
+/** Markdown as plain text, for the lines cut short. */
 const plain = (md: string) => md.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/^#+\s*/gm, '')
 
+const inline = (s: string): ReactNode[] =>
+  s.split(/(\*\*.+?\*\*|`[^`]+`)/g).map((p, i) => (p.length > 4 && p.startsWith('**') ? <b key={i}>{p.slice(2, -2)}</b> : p.length > 2 && p.startsWith('`') ? <code key={i}>{p.slice(1, -1)}</code> : p))
+
+/** The agent's own words keep the little Markdown it writes in: bullet lists, bold, code and headings. Anything else stays as typed. */
+function Md({ text }: { text: string }) {
+  const blocks: { list: boolean; lines: string[] }[] = []
+  for (const line of text.split('\n')) {
+    const item = /^\s*[-*]\s+(.*)$/.exec(line)
+    const last = blocks.at(-1)
+    if (last && last.list === Boolean(item)) last.lines.push(item ? item[1] : line)
+    else blocks.push({ list: Boolean(item), lines: [item ? item[1] : line] })
+  }
+  return (
+    <div className="md">
+      {blocks.map((b, i) => {
+        if (b.list) return <ul key={i}>{b.lines.map((l, k) => <li key={k}>{inline(l)}</li>)}</ul>
+        // The blank lines round a list are the list's own margins.
+        const lines = b.lines.join('\n').replace(/^\n+|\n+$/g, '').split('\n')
+        if (lines.length === 1 && !lines[0]) return null
+        return lines.map((l, k) => {
+          const head = /^#+\s*(.*)$/.exec(l)
+          return <Fragment key={`${i}.${k}`}>{k > 0 && '\n'}{head ? <b>{head[1]}</b> : inline(l)}</Fragment>
+        })
+      })}
+    </div>
+  )
+}
+
 /** One line per event worth a person's attention. */
-function feedLine(e: JournalEvent): { cls: string; text: string; snap?: number } | null {
+function feedLine(e: JournalEvent): { cls: string; text: string; snap?: number; md?: boolean } | null {
   switch (e.type) {
     case 'job.created':
       return { cls: 'sys', text: t.feed.created }
@@ -36,7 +64,7 @@ function feedLine(e: JournalEvent): { cls: string; text: string; snap?: number }
     case 'stage.finished':
       return e.data.ok ? null : { cls: 'err', text: t.feed.stageFailed(t.stage[e.data.stage]) }
     case 'agent.message':
-      return { cls: 'agent', text: plain(e.data.text) }
+      return { cls: 'agent', text: e.data.text, md: true }
     case 'progress.reported':
       return { cls: 'progress', text: e.data.message }
     case 'tool.called':
@@ -73,7 +101,7 @@ function feedLine(e: JournalEvent): { cls: string; text: string; snap?: number }
   }
 }
 
-type Item = { key: number; ts: string; cls: string; text: string; snap?: number } | { key: number; ts: string; tools: string[] }
+type Item = { key: number; ts: string; cls: string; text: string; snap?: number; md?: boolean } | { key: number; ts: string; tools: string[] }
 
 export function Feed({ events, onSnap }: { events: JournalEvent[]; onSnap: (n: number) => void }) {
   const [on, setOn] = useState<Record<Kind, boolean>>({ agent: true, tools: true, snaps: true, errors: true, system: true })
@@ -136,6 +164,8 @@ export function Feed({ events, onSnap }: { events: JournalEvent[]; onSnap: (n: n
                 <button className="link feed-snap-link" onClick={() => onSnap(it.snap!)} title={t.showSnapshot}>
                   {it.text}
                 </button>
+              ) : it.md ? (
+                <Md text={it.text} />
               ) : (
                 <span>{it.text}</span>
               )}

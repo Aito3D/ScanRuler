@@ -9,6 +9,7 @@ import { t } from './locale.ts'
 import { useQueueInfo, useServerInfo } from './server.ts'
 import { fmt, money, sendToJob, tokens, useNow, type Snap, type Usage } from './util.ts'
 import type { ViewStats } from './Viewer.tsx'
+import { Dictate } from './Dictate.tsx'
 
 /** What the person said about the part when sending it; it can change until the job runs. */
 export function BriefCard({ jobId, state }: { jobId: string; state: JobState }) {
@@ -36,7 +37,10 @@ export function BriefCard({ jobId, state }: { jobId: string; state: JobState }) 
       </div>
       {editing !== null ? (
         <div className="note-form">
-          <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} autoFocus />
+          <span className="dictate-field">
+            <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} autoFocus />
+            <Dictate value={editing} onText={setEditing} />
+          </span>
           <div className="anchor-row">
             <button className="primary" onClick={save}>
               {t.brief.save}
@@ -61,28 +65,34 @@ export function VerdictCard({ snaps, index, state }: { snaps: Snap[]; index: num
   const s = snaps[index]
   const m: Metrics | null = s?.data.metrics ?? null
   const target = state.lastValidation?.criteria.minWithinPct ?? null
-  const pct = m?.withinPct
+  const quick = m?.withinPct
+  // Only the live end of the timeline marks what is new: scrubbing back through old snapshots stays still.
+  const latest = index === snaps.length - 1
+  // The job over, the figure that decided it is the final validation's: the headline, the snapshot's quick compare beside it.
+  // Not when a snapshot was set as the result by hand: that validation was of another model.
+  const v = state.lastValidation
+  const final = latest && s && state.status !== 'running' && state.status !== 'paused' && state.chosenSnapshot === null && v?.phase === 'final' && v.metrics.withinPct !== undefined ? v : null
+  const pct = final ? final.metrics.withinPct : quick
   // The nearest earlier snapshot with a reading.
   const prev = snaps
     .slice(0, Math.max(0, index))
     .reverse()
     .find((x) => x.data.metrics?.withinPct !== undefined)?.data.metrics?.withinPct
-  const delta = pct !== undefined && prev !== undefined ? pct - prev : null
-  const best = Math.max(...snaps.map((x) => x.data.metrics?.withinPct ?? -1))
+  const delta = !final && quick !== undefined && prev !== undefined ? quick - prev : null
+  const best = final ? -1 : Math.max(...snaps.map((x) => x.data.metrics?.withinPct ?? -1))
   const tone = pct === undefined ? '' : target === null ? 'neutral' : pct >= target ? 'good' : pct >= target - 10 ? 'near' : 'far'
-  // Only the live end of the timeline marks what is new: scrubbing back through old snapshots stays still.
-  const latest = index === snaps.length - 1
   const crossed = latest && tone === 'good' && prev !== undefined && target !== null && prev < target
   return (
     <div className={`card verdict verdict-${tone}`}>
       <div className="card-head">
         <h2>{t.verdict.title}</h2>
-        {s && <small className="muted">{t.verdict.source(s.data.n)}</small>}
+        {s && <small className="muted">{final ? t.verdict.sourceFinal : t.verdict.source(s.data.n)}</small>}
       </div>
       <div className="verdict-main">
         <b className={`verdict-pct${crossed ? ' crossed' : ''}`}>{pct === undefined ? '—' : `${pct.toFixed(1)}%`}</b>
         <div className="verdict-side">
-          <span>{t.within(fmt(m?.tolerance, 2))}</span>
+          <span>{t.within(fmt(final ? final.criteria.tolerance : m?.tolerance, 2))}</span>
+          {final && quick !== undefined && <span title={t.criteriaVsSnapshot}>{t.verdict.quick(s.data.n, quick.toFixed(1))}</span>}
           {delta !== null && Math.abs(delta) >= 0.05 && (
             <span key={s?.data.n} className={`${delta > 0 ? 'up' : 'down'}${latest ? ' arrived' : ''}`} title={t.verdict.deltaHint}>
               {delta > 0 ? '▲' : '▼'} {t.verdict.delta(Math.abs(delta).toFixed(1))}
@@ -324,7 +334,7 @@ export function Questions({ events }: { events: JournalEvent[] }) {
   const open = events.filter((e): e is JournalEvent<'question.opened'> => e.type === 'question.opened' && !answered.has(e.data.questionId))
   if (!open.length) return null
   return (
-    <div className="card">
+    <div className="card questions-card">
       <h2>
         {t.questions} <small className="muted">{open.length}</small>
       </h2>

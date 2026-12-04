@@ -17,8 +17,15 @@ export interface Clip {
 }
 
 export function LookMenu({ look, set, open, setOpen }: { look: Look; set: (l: Look) => void; open: boolean; setOpen: (o: boolean) => void }) {
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (e: PointerEvent) => !root.current?.contains(e.target as Node) && setOpen(false)
+    window.addEventListener('pointerdown', away)
+    return () => window.removeEventListener('pointerdown', away)
+  }, [open, setOpen])
   return (
-    <div className="look-menu">
+    <div className="look-menu" ref={root}>
       <button className={`look-btn${open ? ' active' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open} aria-haspopup="true" title={`${t.look.title} (K)`}>
         <span className={`look-swatch mat-${look.material}`} style={look.color ? { background: COLORS[look.color] } : undefined} />
         {t.look.style[look.style]}
@@ -122,7 +129,7 @@ export function Legend({
       <div className={`legend-bar${outOnly ? ' out-only' : ''}`} style={{ ['--tol' as string]: `${(tol / range) * 50}%` }} />
       <div className="legend-ends">
         <span>−{range.toFixed(2)}</span>
-        <small>{hist ? t.legendWithin(((100 * hist.within) / Math.max(1, hist.total)).toFixed(1), tol.toFixed(2)) : t.legend(range.toFixed(2))}</small>
+        <small title={hist ? t.legendWithinHint : undefined}>{hist ? t.legendWithin(((100 * hist.within) / Math.max(1, hist.total)).toFixed(1), tol.toFixed(2)) : t.legend(range.toFixed(2))}</small>
         <span>+{range.toFixed(2)}</span>
       </div>
       <div className="legend-controls">

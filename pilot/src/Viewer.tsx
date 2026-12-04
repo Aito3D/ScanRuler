@@ -80,10 +80,9 @@ const LOAD_DELAY_MS = 150
 /** Faces meeting at more than this are an edge of the part; less, the facets of one curved face. */
 const CREASE_DEG = 30
 const ISO = new THREE.Vector3(1, -1.4, 0.9)
-/** Standard views, as the direction the camera looks from; z is up. Straight down
- *  is a hair off the axis: the orbit controls cannot turn about a pole. */
+/** Standard views, as the direction the camera looks from; z is up. */
 const VIEWS = [
-  { key: 'top', dir: new THREE.Vector3(0, -1e-4, 1), shortcut: '7' },
+  { key: 'top', dir: new THREE.Vector3(0, 0, 1), shortcut: '7' },
   { key: 'front', dir: new THREE.Vector3(0, -1, 0), shortcut: '1' },
   { key: 'right', dir: new THREE.Vector3(1, 0, 0), shortcut: '3' },
   { key: 'iso', dir: new THREE.Vector3(1, -1, 1), shortcut: '0' },
@@ -242,7 +241,15 @@ export const Viewer = memo(function Viewer({
   const thickStats = useMemo(() => (thickNow ? thicknessStats(thickNow, minWall) : null), [thickNow, minWall])
   const [mode, setMode] = useSaved<CompareMode>('eitri.view.mode', 'overlay')
   const [split, setSplit] = useSaved('eitri.view.split', 0.5)
-  const [scanOpacity, setScanOpacity] = useSaved('eitri.view.scanOpacity', 1)
+  /** Overlay: 0 shows the scan with the model's edges, 1 the model alone. The model fades in under the
+   *  opaque scan, then the scan fades out over the opaque model: never both see-through, since two
+   *  see-through bodies draw in an order that flips with the view. */
+  const [blend, setBlend] = useSaved('eitri.view.blend', 0)
+  const blending = mode === 'overlay' && shown.scan && shown.model && !!snapshot?.hasModel
+  const scanOpacity = blending ? Math.min(1, 2 * (1 - blend)) : 1
+  const modelOpacity = blending ? Math.min(1, 2 * blend) : 1
+  const modelOpacityRef = useRef(modelOpacity)
+  modelOpacityRef.current = modelOpacity
   const [outOnly, setOutOnly] = useSaved('eitri.view.outOnly', false)
   const [rangeSet, setRangeSet] = useState<number | null>(null)
   const [showGrid, setShowGrid] = useSaved('eitri.view.grid', true)
@@ -330,8 +337,6 @@ export const Viewer = memo(function Viewer({
     const cam = w.active()
     const d = cam.position.distanceTo(w.controls.target)
     const v = dir.clone().normalize()
-    // Straight down or up is a hair off the axis: the orbit controls cannot turn about a pole.
-    if (Math.abs(v.z) > 0.9999) v.set(0, -1e-4, Math.sign(v.z)).normalize()
     w.glide(w.controls.target.clone().add(v.multiplyScalar(d)), w.controls.target.clone(), ms)
   }
   const lookRef = useRef(look)
@@ -455,7 +460,7 @@ export const Viewer = memo(function Viewer({
       model: () => model.current,
       pass: () => pass.current,
       overlay: () => overlay.current,
-      solid: (m, on) => applyLook(m, appearanceRef.current, on || solidWanted.current),
+      solid: (m, on) => applyLook(m, appearanceRef.current, on || solidWanted.current, modelOpacityRef.current),
       look: (dir) => lookRef.current(dir, 250),
       click: (c) => click.current(c),
       hover: (c) => hover.current(c),
@@ -604,15 +609,17 @@ export const Viewer = memo(function Viewer({
   useEffect(() => {
     const w = world.current!
     const mesh = scan.current
-    const seeThrough = mode === 'overlay' && scanOpacity < 1
+    const seeThrough = scanOpacity < 1
     if (model.current) {
       model.current.visible = shown.model
-      solidWanted.current = !shown.scan || seeThrough
-      applyLook(model.current, appearance, solidWanted.current)
+      solidWanted.current = !shown.scan || (blending && blend > 0)
+      applyLook(model.current, appearance, solidWanted.current, modelOpacity)
     }
     if (grid.current) grid.current.visible = showGrid
     if (!mesh) return w.render()
-    mesh.visible = shown.scan
+    mesh.visible = shown.scan && scanOpacity > 0
+    // After the model when both are see-through (its transparent style): the same order from every side.
+    mesh.renderOrder = 1
     const mat = mesh.material as THREE.MeshStandardMaterial
     mat.transparent = seeThrough
     mat.opacity = seeThrough ? scanOpacity : 1
@@ -635,7 +642,7 @@ export const Viewer = memo(function Viewer({
     model.current?.traverse((o) => (o as THREE.Mesh).material && mats.push((o as THREE.Mesh).material as THREE.Material))
     for (const m of mats) m.clippingPlanes = planes
     w.render()
-  }, [snapshot, shown, mode, scanOpacity, clip, showGrid, scanReady, modelReady, appearance])
+  }, [snapshot, shown, mode, blend, blending, clip, showGrid, scanReady, modelReady, appearance])
 
   // The section's outline in its plane: the scan's and the model's, drawn over everything, and flat for the profile.
   useEffect(() => {
@@ -1145,10 +1152,11 @@ export const Viewer = memo(function Viewer({
             </button>
           ))}
         </div>
-        {mode === 'overlay' && shown.scan && shown.model && snapshot?.hasModel && (
-          <label className="opacity" title={t.display.opacityHint}>
-            {t.display.opacity}
-            <input type="range" min={0.15} max={1} step={0.05} value={scanOpacity} onChange={(e) => setScanOpacity(Number(e.target.value))} />
+        {blending && (
+          <label className="opacity" title={t.display.blendHint}>
+            {t.display.blendScan}
+            <input type="range" min={0} max={1} step={0.05} value={blend} onChange={(e) => setBlend(Number(e.target.value))} aria-label={t.display.blendHint} />
+            {t.display.blendModel}
           </label>
         )}
       </div>

@@ -27,10 +27,12 @@ export function RunUsage({ usage: u, job }: { usage: Usage; job?: Usage }) {
   if (!u.turns && !u.input) return null
   // Earlier runs of the part are said in the hint, not added to this run's figures.
   const earlier = job && job.input + job.output > u.input + u.output
+  const hint = earlier ? t.agent.usageRunHint(tokens(job.input + job.output), job.cost ? `${job.estimated ? '≈ ' : ''}${money(job.cost)}` : null) : t.agent.usageHint
+  const detail = `${tokens(u.input + u.output)} ${t.tokensTotal} · ${u.turns} ${t.turns}`
+  // The cost alone when there is one, tokens and turns in the hint (the usage card has them too).
   return (
-    <span className="run-usage" title={earlier ? t.agent.usageRunHint(tokens(job.input + job.output), job.cost ? `${job.estimated ? '≈ ' : ''}${money(job.cost)}` : null) : t.agent.usageHint}>
-      {tokens(u.input + u.output)} {t.tokensTotal} · {u.turns} {t.turns}
-      {u.cost && <> · {u.estimated ? '≈ ' : ''}{money(u.cost)}</>}
+    <span className="run-usage" title={u.cost ? `${detail}\n${hint}` : hint}>
+      {u.cost ? `${u.estimated ? '≈ ' : ''}${money(u.cost)}` : detail}
     </span>
   )
 }

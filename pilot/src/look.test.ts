@@ -56,6 +56,14 @@ test('see-through faces neither hide nor write depth; solid ones do', () => {
   assert.equal(x.hidden.material.color.getHexString(), 'c9ced4')
 })
 
+test('the model opacity fades the faces, on top of the see-through style', () => {
+  const x = model()
+  applyLook(x.m, look({ style: 'shaded' }), true, 0.5)
+  assert.deepEqual([x.solid.material.transparent, x.solid.material.opacity, x.solid.material.depthWrite], [true, 0.5, false])
+  applyLook(x.m, look({ style: 'transparent' }), true, 0.5)
+  assert.equal(x.solid.material.opacity, 0.175)
+})
+
 test('a material preset sets its physical values; a colour paints over its own and darkens the edge', () => {
   for (const [name, p] of Object.entries(MATERIALS)) {
     const x = model()

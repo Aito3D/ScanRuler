@@ -101,6 +101,8 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
   key.position.set(1, 1, 2)
   persp.add(key)
   const controls = new OrbitControls(camera, renderer.domElement)
+  // The controls pan and zoom; turning is ours (orbit below), since theirs stops at the poles.
+  controls.enableRotate = false
   let aspect = 1
   let orthoHeight = 50
   const setOrthoHeight = (h: number) => {
@@ -134,18 +136,16 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
     }
   }
   let gliding = 0
-  /** Turns the camera about the point looked at: across, about the world's Z; up and down, about the screen's horizontal. */
-  const orbit = (dx: number, dy: number) => {
+  /** Turns the camera about the point looked at, about the screen's own axes: no fixed up, so no pole
+   *  to stop at. The camera's up turns with it, so the controls' lookAt keeps the same tilt. */
+  const orbit = (dx: number, dy: number, perPixel = 0.012) => {
     cancelAnimationFrame(gliding)
-    const target = controls.target
-    const offset = camera.position.clone().sub(target)
-    offset.applyAxisAngle(new THREE.Vector3(0, 0, 1), -dx * 0.012)
-    const right = new THREE.Vector3().crossVectors(offset, new THREE.Vector3(0, 0, 1)).normalize()
-    const tilted = offset.clone().applyAxisAngle(right, dy * 0.012)
-    // Stop short of the poles, where the orbit controls cannot turn.
-    const fromUp = tilted.angleTo(new THREE.Vector3(0, 0, 1))
-    if (fromUp > 0.01 && fromUp < Math.PI - 0.01) offset.copy(tilted)
-    camera.position.copy(target).add(offset)
+    camera.updateMatrixWorld()
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
+    const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1)
+    const q = new THREE.Quaternion().setFromAxisAngle(up, -dx * perPixel).premultiply(new THREE.Quaternion().setFromAxisAngle(right, -dy * perPixel))
+    camera.position.sub(controls.target).applyQuaternion(q).add(controls.target)
+    camera.up.applyQuaternion(q)
     controls.update()
     render()
   }
@@ -239,12 +239,14 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
       const d = persp.position.distanceTo(target)
       ortho.position.copy(persp.position)
       ortho.quaternion.copy(persp.quaternion)
+      ortho.up.copy(persp.up)
       ortho.zoom = 1
       setOrthoHeight(d * half)
       camera = ortho
     } else if (mode === 'perspective' && camera !== persp) {
       const d = orthoHeight / ortho.zoom / half
       persp.position.copy(target).add(ortho.position.clone().sub(target).normalize().multiplyScalar(d))
+      persp.up.copy(ortho.up)
       camera = persp
     } else return
     camera.add(key)
@@ -252,24 +254,29 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
     controls.update()
     render()
   }
+  /** Glides to look at `target` from `pos`, ending upright: z up, or y up when looking along z. */
   const glide = (pos: THREE.Vector3, target: THREE.Vector3, ms: number, zoom?: number) => {
     const cam = camera
     cancelAnimationFrame(gliding)
     const t0 = controls.target.clone()
-    const o0 = cam.position.clone().sub(t0)
-    const o1 = pos.clone().sub(target)
+    const d0 = cam.position.distanceTo(t0)
+    const d1 = pos.distanceTo(target)
     const z0 = cam.zoom
     const z1 = zoom ?? z0
-    const turn = new THREE.Quaternion().setFromUnitVectors(o0.clone().normalize(), o1.clone().normalize())
+    const along = pos.clone().sub(target).normalize().z
+    const up1 = Math.abs(along) > 0.9999 ? new THREE.Vector3(0, Math.sign(along), 0) : new THREE.Vector3(0, 0, 1)
+    const q0 = cam.quaternion.clone()
+    const q1 = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(pos, target, up1))
     const instant = !ms || matchMedia('(prefers-reduced-motion: reduce)').matches
     const start = performance.now()
     const step = () => {
       const k = instant ? 1 : Math.min(1, (performance.now() - start) / ms)
       // A strong ease-out, close to the CSS --ease-out curve: quick to answer, gentle to land.
       const e = 1 - (1 - k) ** 4
+      const q = q0.clone().slerp(q1, e)
       controls.target.lerpVectors(t0, target, e)
-      const dir = o0.clone().normalize().applyQuaternion(new THREE.Quaternion().slerp(turn, e))
-      cam.position.copy(controls.target).addScaledVector(dir, THREE.MathUtils.lerp(o0.length(), o1.length(), e))
+      cam.up.set(0, 1, 0).applyQuaternion(q)
+      cam.position.copy(controls.target).addScaledVector(new THREE.Vector3(0, 0, 1).applyQuaternion(q), THREE.MathUtils.lerp(d0, d1, e))
       cam.zoom = THREE.MathUtils.lerp(z0, z1, e)
       cam.updateProjectionMatrix()
       controls.update()
@@ -280,7 +287,20 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
   }
   // A click that did not move the view.
   let down: { x: number; y: number } | null = null
-  const onDown = (e: PointerEvent) => (down = { x: e.clientX, y: e.clientY })
+  let turning: { x: number; y: number } | null = null
+  const onDown = (e: PointerEvent) => {
+    down = { x: e.clientX, y: e.clientY }
+    if (e.button === 0) turning = { ...down }
+  }
+  const onTurn = (e: PointerEvent) => {
+    if (!turning || !(e.buttons & 1)) {
+      turning = null
+      return
+    }
+    // A full drag across the view's height is one turn, as the orbit controls had it.
+    orbit(e.clientX - turning.x, e.clientY - turning.y, (2 * Math.PI) / Math.max(1, renderer.domElement.clientHeight))
+    turning = { x: e.clientX, y: e.clientY }
+  }
   const onUp = (e: PointerEvent) => {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
     hooks.click({ event: e, ...cast(e) })
@@ -320,6 +340,7 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
   renderer.domElement.addEventListener('pointerdown', onDown)
   renderer.domElement.addEventListener('pointerup', onUp)
   renderer.domElement.addEventListener('pointermove', onMove)
+  renderer.domElement.addEventListener('pointermove', onTurn)
   renderer.domElement.addEventListener('pointerleave', onLeave)
   const resize = () => {
     const { clientWidth: w, clientHeight: h } = el

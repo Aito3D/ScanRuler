@@ -41,9 +41,9 @@ test('a running job: done stages with their time, the current one ticking, one p
   assert.deepEqual(items(html), [
     'stg stg-done | Done | Ingest0:10',
     'stg stg-done | Done | Analyze1:05',
-    'stg stg-skipped | skipped | Planskipped',
-    'stg stg-skipped | skipped | Alignskipped',
-    'stg stg-skipped | skipped | Studyskipped',
+    'stg stg-skipped | Plan · skipped | Plan',
+    'stg stg-skipped | Align · skipped | Align',
+    'stg stg-skipped | Study · skipped | Study',
     'stg stg-active | Running | Build0:05',
     'stg stg-todo | To come | Validate',
     'stg stg-todo | To come | Correct',

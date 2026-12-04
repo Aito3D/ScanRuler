@@ -20,7 +20,7 @@ test('an empty journal shows the five filters, all on, and no lines', () => {
   assert.match(html, /<ol class="feed"><\/ol>/)
 })
 
-test('events read as one line each, newest first, tool runs folded, markdown shown plain', () => {
+test('events read as one line each, newest first, tool runs folded, the agent’s markdown read without its marks', () => {
   const html = feed([
     ev(1, 'job.created', { jobId: 'j', scan: 's.stl', units: 'mm' }),
     ev(2, 'stage.started', { stage: 'build' }),
@@ -57,7 +57,7 @@ test('a long journal keeps the newest 400 lines', () => {
   const events = Array.from({ length: 1000 }, (_, i) => ev(i, 'agent.message', { text: `m${i}` }))
   const html = feed(events)
   assert.equal(html.match(/<li class="feed-agent">/g)?.length, 400)
-  assert.match(html, /<li class="feed-agent"><time>[^<]+<\/time><span>m999<\/span>/)
+  assert.match(html, /<li class="feed-agent"><time>[^<]+<\/time><div class="md">m999<\/div>/)
   assert.doesNotMatch(html, /<span>m599<\/span>/)
 })
 
@@ -90,4 +90,9 @@ test('newest first by time, even when an older event arrives last', () => {
     lines(html).map((l) => l[1].slice(0, 8)),
     ['10:00:02', '10:00:01', '09:00:00'],
   )
+})
+
+test('the agent’s words keep their bullet lists, bold, code and headings', () => {
+  const html = feed([ev(1, 'agent.message', { text: '# Done\nThe **base** is a `box`.\n\n- one\n- two **kept**\n\nAfter 2 * 3 - 1.' })])
+  assert.match(html, /<div class="md"><b>Done<\/b>\nThe <b>base<\/b> is a <code>box<\/code>\.<ul><li>one<\/li><li>two <b>kept<\/b><\/li><\/ul>After 2 \* 3 - 1\.<\/div>/)
 })

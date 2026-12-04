@@ -12,6 +12,7 @@ import { useServerInfo } from './server.ts'
 import type { ScanCheck } from './scanCheck.ts'
 import type { CheckReply } from './scanCheckWorker.ts'
 import { refreshJobs, showJobs, type JobSummary } from './useJournal.ts'
+import { Dictate } from './Dictate.tsx'
 
 export const SCAN_EXTENSIONS = ['.stl', '.ply', '.obj']
 const isScan = (f: File) => SCAN_EXTENSIONS.some((x) => f.name.toLowerCase().endsWith(x))
@@ -267,7 +268,7 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
     intake.reset()
   }
   /** The intake looks at the one scan and the line written so far, and puts its draft in the brief. */
-  const draft = () => intake.draft({ name: files[0].name, line: brief.trim(), ...(profile ? { profile } : {}) }, files[0])
+  const draft = () => intake.draft({ name: files[0].name, line: brief.trim(), ...(profile ? { profile } : {}), ...(auth ? { auth } : {}) }, files[0])
   // Optimistic: the dialog closes and every scan shows in the queue at once. A refused one
   // takes its row and the unsent ones' rows away and reopens the dialog with them.
   const send = async () => {
@@ -354,7 +355,10 @@ export function AddScan({ serving, onAdded }: { serving: boolean; onAdded: (jobI
           </ul>
           <label className="field">
             <span>{t.brief.label}</span>
-            <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} disabled={Boolean(sending || drafting)} />
+            <span className="dictate-field">
+              <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4} maxLength={4000} placeholder={t.brief.placeholder} disabled={Boolean(sending || drafting)} />
+              <Dictate value={brief} onText={setBrief} disabled={Boolean(sending || drafting)} />
+            </span>
           </label>
           {files.length === 1 && <IntakeFields intake={intake} onDraft={draft} disabled={Boolean(sending)} />}
           <label className="field">

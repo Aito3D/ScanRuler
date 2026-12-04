@@ -28,11 +28,11 @@ test('the run time: nothing before a run, ticking while it runs, fixed once it e
   assert.equal(text(render(h(Elapsed, { state: state({ runStarted: '2026-01-01T10:01:20Z' }), now }))), '⏱ 0:00')
 })
 
-test('the run usage: tokens and turns, the cost when the CLI gave it', () => {
+test('the run usage: the cost when the CLI gave it, tokens and turns in its hint; else tokens and turns', () => {
   assert.equal(render(h(RunUsage, { usage: use([]) })), '')
   const html = render(h(RunUsage, { usage: use([usage(1000, 500, { usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 2000 }, total: true, turn: 5, costUsd: 0.123 })]) }))
-  assert.match(html, /^<span class="run-usage" title="Tokens and agent turns of this job">/)
-  assert.equal(text(html), '3.5 k tokens · 5 turns · $0.12')
+  assert.match(html, /^<span class="run-usage" title="3\.5 k tokens · 5 turns\nTokens and agent turns of this job">/)
+  assert.equal(text(html), '$0.12')
   // No price known: no cost.
   assert.equal(text(render(h(RunUsage, { usage: use([usage(400, 100)]) }))), '500 tokens · 1 turns')
 })

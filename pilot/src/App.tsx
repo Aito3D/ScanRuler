@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { jobState, keptSnapshots } from '../../shared/src/jobState.ts'
 import { AddScan } from './AddScan.tsx'
 import { SettingsView } from './Settings.tsx'
-import { JobPicker } from './JobPicker.tsx'
+import { dotOf, JobPicker } from './JobPicker.tsx'
 import { BriefCard, CriteriaCard, FeaturesCard, HotspotsCard, Questions, UsageCard, VerdictCard } from './Cards.tsx'
 import { Feed } from './Feed.tsx'
 import { AgentPicker, Controls, DeleteJob, Elapsed, MoreMenu, Rescue, Review, RunUsage } from './Header.tsx'
@@ -278,6 +278,7 @@ export function App() {
             return (
               <button key={k} className={`icon-btn ghost${tab === k ? ' on' : ''}`} onClick={() => setTab(k)} title={label} aria-label={label} aria-current={tab === k ? 'page' : undefined}>
                 <Icon name={k === 'job' ? 'ortho' : k === 'queue' ? 'list' : 'gear'} />
+                <span className="nav-label">{k === 'queue' ? t.queue.title : label}</span>
                 {k === 'queue' && queued > 0 && <span className="nav-badge">{queued}</span>}
               </button>
             )
@@ -296,7 +297,7 @@ export function App() {
           {jobId && (
             <div className="status-line">
               <span key={landed} className={`st-name${landed ? ' landed' : ''}`}>
-                <span className={`jp-dot dot-${state.status}`} aria-hidden="true" />
+                <span className={dotOf(state)} aria-hidden="true" />
                 {state.endReason === 'approved' ? (state.criteriaMet === false ? t.review.approvedNotMet : t.review.approved) : t.status[state.status]}
               </span>
               {running && state.stage && <span>{t.stage[state.stage]}</span>}

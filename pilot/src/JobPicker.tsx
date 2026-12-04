@@ -27,6 +27,10 @@ export function jobGroups(jobs: JobSummary[]): { key: GroupKey; jobs: JobSummary
 /** A job id is <time>-<scan name>: the name is what a person recognises. */
 export const jobName = (jobId: string) => jobId.replace(/^\d{8}T\d{6}-/, '').replace(/_/g, ' ')
 
+/** The dot of a job's status; a part approved though its criteria were not met is not the green of one that met them. */
+export const dotOf = (j: { status: string; held?: boolean; endReason: string | null; criteriaMet: boolean | null }) =>
+  `jp-dot dot-${j.held ? 'held' : j.endReason === 'approved' && j.criteriaMet === false ? 'unmet' : j.status}`
+
 function detail(j: JobSummary): string {
   if (j.status === 'running' || j.status === 'paused') return j.stage ? t.stage[j.stage as keyof typeof t.stage] ?? j.stage : ''
   if (j.status === 'queued') return j.held ? t.queue.held : j.position !== null ? `#${j.position + 1}` : ''
@@ -94,7 +98,7 @@ export function JobPicker({ jobs, value, onPick }: { jobs: JobSummary[]; value: 
       >
         {current ? (
           <>
-            <span className={`jp-dot dot-${current.held ? 'held' : current.status}`} aria-hidden="true" />
+            <span className={dotOf(current)} aria-hidden="true" />
             <span className="jp-name">{jobName(current.jobId)}</span>
           </>
         ) : (
@@ -134,7 +138,7 @@ export function JobPicker({ jobs, value, onPick }: { jobs: JobSummary[]; value: 
                     onClick={() => pick(j.jobId)}
                     title={j.jobId}
                   >
-                    <span className={`jp-dot dot-${j.held ? 'held' : j.status}`} aria-hidden="true" />
+                    <span className={dotOf(j)} aria-hidden="true" />
                     <span className="jp-name">{jobName(j.jobId)}</span>
                     <small className="jp-detail">{detail(j)}</small>
                   </div>

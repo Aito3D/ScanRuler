@@ -14,8 +14,8 @@ const job = (jobId: string, o: Partial<JobSummary> = {}): JobSummary => ({
 })
 const queue = (jobs: JobSummary[], paused: string | null = null) => render(h(QueueView, { jobs, paused, onOpen: () => {} }))
 /** Each row's cells, as text. */
-const rows = (html: string) => [...html.matchAll(/<tr>(<td[\s\S]*?)<\/tr>/g)].map((m) => [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => text(c[1]).trim()))
-const rowOf = (html: string, jobId: string) => html.match(new RegExp(`<tr>(?:(?!</tr>).)*>${jobId}<(?:(?!</tr>).)*</tr>`))?.[0] ?? ''
+const rows = (html: string) => [...html.matchAll(/<tr[^>]*>(<td[\s\S]*?)<\/tr>/g)].map((m) => [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => text(c[1]).trim()))
+const rowOf = (html: string, jobId: string) => html.match(new RegExp(`<tr[^>]*>(?:(?!</tr>).)*>${jobId}<(?:(?!</tr>).)*</tr>`))?.[0] ?? ''
 
 test('no jobs: the empty message, no table', () => {
   const html = queue([])
@@ -115,4 +115,11 @@ test('a live row says what the run is carrying out, and offers only what still m
   assert.doesNotMatch(rowOf(html, 'w'), />Resume</)
   assert.match(rowOf(html, 'w'), />Cancel</)
   assert.match(rowOf(html, 'r'), />Pause<\/button><button>Cancel</)
+})
+
+test('a job is named as in the picker, its date beside it; the rank column only while jobs wait', () => {
+  const html = queue([job('20261203T000705-STL_Fox_base', { status: 'done' })])
+  assert.match(html, /<table class="no-rank">/)
+  assert.match(html, /<button class="link" title="20261203T000705-STL_Fox_base">STL Fox base<\/button><small> 2026-12-03 00:07<\/small>/)
+  assert.doesNotMatch(queue([job('a', { position: 0 })]), /no-rank|<small> \d{4}-/)
 })

@@ -54,7 +54,22 @@ test('the verdict: the share, its change, the target and the best so far', () =>
   assert.match(later, /<span class="down arrived" title="Since the previous snapshot">▼ 7\.0 pt<\/span>/)
   assert.match(later, /<div class="gauge-best" style="left:92%" title="best 92\.0%"><\/div>/)
   assert.match(render(h(VerdictCard, { snaps, index: 0, state: state({ lastValidation: validation() }) })), /verdict-far/)
-  assert.match(render(h(VerdictCard, { snaps: [snap(1, { withinPct: 99 })], index: 0, state: state({ lastValidation: validation() }) })), /verdict-good/)
+  assert.match(render(h(VerdictCard, { snaps: [snap(1, { withinPct: 99 })], index: 0, state: state({ status: 'running', lastValidation: validation() }) })), /verdict-good/)
+})
+
+test('the verdict of a job that ended: the final validation in the headline, the quick compare beside it', () => {
+  const snaps = [snap(1, { withinPct: 80 }), snap(2, { withinPct: 99, tolerance: 0.2 })]
+  const ended = state({ status: 'needs_review', lastValidation: validation() })
+  const html = render(h(VerdictCard, { snaps, index: 1, state: ended }))
+  assert.match(html, /^<div class="card verdict verdict-near">/)
+  assert.match(html, /<small class="muted">final validation · full review<\/small>/)
+  assert.match(html, /<b class="verdict-pct">91\.3%<\/b>/)
+  assert.match(text(html), /within ±0\.10 mmsnapshot 2 quick compare 99\.0%/)
+  assert.doesNotMatch(html, /Since the previous snapshot|gauge-best|best \d/)
+  // Scrubbed back, a checkpoint validation, or a final part set by hand: the snapshot's own reading.
+  assert.match(render(h(VerdictCard, { snaps, index: 0, state: ended })), /<b class="verdict-pct">80\.0%<\/b>/)
+  assert.match(render(h(VerdictCard, { snaps, index: 1, state: state({ status: 'done', lastValidation: validation({ phase: 'checkpoint' }) }) })), /<b class="verdict-pct crossed">99\.0%<\/b>/)
+  assert.match(render(h(VerdictCard, { snaps, index: 1, state: state({ status: 'done', chosenSnapshot: 2, lastValidation: validation() }) })), /<b class="verdict-pct crossed">99\.0%<\/b>/)
 })
 
 test('the criteria: pending, then each row against its limit', () => {

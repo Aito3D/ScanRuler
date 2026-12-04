@@ -66,8 +66,9 @@ export function applyLighting(scene: THREE.Scene, hemi: THREE.HemisphereLight, k
 }
 
 /** Draws the model group (its `solid`, `edges` and `hiddenEdges`) in a style and material.
- *  `solidWanted`: whether the view wants the faces at all (over the scan, only the edges show). */
-export function applyLook(model: THREE.Object3D, look: Look, solidWanted: boolean): void {
+ *  `solidWanted`: whether the view wants the faces at all (over the scan, only the edges show).
+ *  `opacity`: the user's model opacity, on top of the style's own. */
+export function applyLook(model: THREE.Object3D, look: Look, solidWanted: boolean, opacity = 1): void {
   const solid = model.getObjectByName('solid') as THREE.Mesh | undefined
   const edges = model.getObjectByName('edges') as THREE.LineSegments | undefined
   const hidden = model.getObjectByName('hiddenEdges') as THREE.LineSegments | undefined
@@ -79,9 +80,9 @@ export function applyLook(model: THREE.Object3D, look: Look, solidWanted: boolea
   mat.metalness = m.metalness
   mat.roughness = m.roughness
   mat.clearcoat = m.clearcoat
-  const see = look.style === 'transparent'
+  const see = look.style === 'transparent' || opacity < 1
   mat.transparent = see
-  mat.opacity = see ? 0.35 : 1
+  mat.opacity = (look.style === 'transparent' ? 0.35 : 1) * opacity
   mat.depthWrite = !see
   mat.needsUpdate = true
   const faces = solidWanted && look.style !== 'wireframe'

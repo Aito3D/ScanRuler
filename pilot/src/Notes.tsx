@@ -7,6 +7,7 @@ import type { JobState } from '../../shared/src/jobState.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { sendToJob } from './util.ts'
+import { Dictate } from './Dictate.tsx'
 
 export type Vec3 = [number, number, number]
 /** A note being written; a region note can point at several places, all with one radius. */
@@ -86,7 +87,8 @@ export function QuickNote({ jobId, at, draft, setDraft, onClose }: { jobId: stri
   const style = { left: Math.min(at.x, window.innerWidth - 400), top: Math.min(at.y, window.innerHeight - 260) }
   return (
     <div className="quick-note composer glass" style={style} role="dialog" aria-label={t.quickNote}>
-      <textarea
+      <span className="dictate-field">
+        <textarea
         autoFocus
         value={draft.text}
         placeholder={t.noteText}
@@ -100,6 +102,8 @@ export function QuickNote({ jobId, at, draft, setDraft, onClose }: { jobId: stri
           }
         }}
       />
+        <Dictate value={draft.text} onText={(text) => setDraft({ ...draft, text })} />
+      </span>
       <div className="composer-row">
         <label className="muted">
           {t.radius}{' '}
@@ -225,7 +229,7 @@ export function NotesPanel({
         </div>
       )}
       <ol className="thread" ref={thread}>
-        {state.notes.length === 0 && (
+        {state.notes.every((n) => hideDone && isDone(n)) && (
           <li className="thread-empty">
             <b>{t.notesEmptyTitle}</b>
             <span>{t.notesEmptyHint}</span>
@@ -266,7 +270,8 @@ export function NotesPanel({
       <div className="composer">
         {state.status === 'queued' && <p className="muted small">{t.notesBefore}</p>}
         {(state.status === 'done' || state.status === 'needs_review' || state.status === 'failed') && <p className="muted small">{t.notesAfter}</p>}
-        <textarea
+        <span className="dictate-field">
+          <textarea
           id="note-text"
           value={draft.text}
           placeholder={t.noteText}
@@ -281,6 +286,8 @@ export function NotesPanel({
             }
           }}
         />
+          <Dictate value={draft.text} onText={(text) => setDraft({ ...draft, text })} disabled={Boolean(drafting)} />
+        </span>
         <div className="composer-row">
           <button onClick={drafting ? () => drafting.abort() : askAssistant} disabled={!drafting && !draft.text.trim()} title={t.assistHint}>
             {drafting ? t.assistStop : t.assist}

@@ -4,10 +4,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BillingChip } from './Billing.tsx'
 import { HoldButton } from './HoldButton.tsx'
+import { jobName } from './JobPicker.tsx'
 import { t } from './locale.ts'
 import { useServerInfo } from './server.ts'
 import { changeJobs, queueChange, type JobSummary, type QueueAction } from './useJournal.ts'
 import { clock, fmt, modelLabel, money, post, sendToJob, tokens, useNow } from './util.ts'
+
+/** The status chips above the table: the jobs still to end as one group, then each way of having ended. */
+const GROUPS = { active: ['sending', 'queued', 'running', 'paused'], needs_review: ['needs_review'], done: ['done'], failed: ['failed'] } as const
+type Group = keyof typeof GROUPS
+const groupOf = (j: JobSummary) => (Object.keys(GROUPS) as Group[]).find((g) => (GROUPS[g] as readonly string[]).includes(j.status))
 
 export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused: string | null; onOpen: (jobId: string) => void }) {
   const [error, setError] = useState<string | null>(null)
@@ -27,7 +33,12 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
   }
   // Deleting cannot be undone: the first click arms it, the second deletes.
   // Queued jobs first in run order, then the rest newest first (the server lists newest first).
-  const rows = [...jobs.filter((j) => j.position !== null).sort((a, b) => a.position! - b.position!), ...jobs.filter((j) => j.position === null)]
+  const all = [...jobs.filter((j) => j.position !== null).sort((a, b) => a.position! - b.position!), ...jobs.filter((j) => j.position === null)]
+  const [picked, setPicked] = useState<Group | null>(null)
+  const count = (g: Group) => all.filter((j) => groupOf(j) === g).length
+  // A group emptied under the filter (its last job ended or was deleted) shows every job again.
+  const only = picked && count(picked) ? picked : null
+  const rows = only ? all.filter((j) => groupOf(j) === only) : all
   // A row that changes place glides there from where it was (measured before and after, then eased back to none).
   const body = useRef<HTMLTableSectionElement>(null)
   const tops = useRef(new Map<string, number>())
@@ -64,11 +75,22 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
     }
     tops.current = next
   }, [order])
-  const queued = rows.filter((j) => j.position !== null).length
+  const queued = all.filter((j) => j.position !== null).length
   const now = useNow(jobs.some((j) => j.status === 'running' || j.status === 'paused'))
   return (
     <section className="queue">
       <div className="queue-defaults">
+        <div className="filters" role="group" aria-label={t.queue.filters}>
+          {(Object.keys(GROUPS) as Group[]).map((g) => {
+            const n = count(g)
+            return n ? (
+              <button key={g} className={`filter${only === g ? ' on' : ''}`} aria-pressed={only === g} onClick={() => setPicked(only === g ? null : g)}>
+                {g === 'active' ? t.queue.active : t.status[g]} {n}
+              </button>
+            ) : null
+          })}
+        </div>
+        <span className="spacer" />
         <BillingChip />
       </div>
       {paused && !resumed && (
@@ -77,10 +99,10 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
         </p>
       )}
       {error && <p className="warn">{t.sendFailed(error.includes('eitri serve') ? t.queue.noQueue : error)}</p>}
-      {rows.length === 0 ? (
+      {all.length === 0 ? (
         <p className="muted">{t.queue.empty}</p>
       ) : (
-        <table>
+        <table className={queued ? undefined : 'no-rank'}>
           <thead>
             <tr>
               <th>{t.queue.position}</th>
@@ -101,15 +123,19 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
               // A scan still being sent (shown before the server has it) has no job yet to open or act on.
               const sending = j.status === 'sending'
               return (
-                <tr key={j.jobId}>
+                <tr key={j.jobId} className={!live && !sending && j.status !== 'queued' ? 'ended' : undefined}>
                   <td>{j.position === null ? '' : j.position + 1}</td>
                   <td>
                     {sending ? (
                       j.scan
                     ) : (
-                      <button className="link" onClick={() => onOpen(j.jobId)}>
-                        {j.jobId}
+                      <button className="link" onClick={() => onOpen(j.jobId)} title={j.jobId}>
+                        {jobName(j.jobId)}
                       </button>
+                    )}
+                    {/* The id's own date and time: what tells two jobs of the same scan apart. */}
+                    {!sending && /^\d{8}T\d{6}-/.test(j.jobId) && (
+                      <small> {j.jobId.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d).*$/, '$1-$2-$3 $4:$5')}</small>
                     )}
                     {j.status === 'queued' && j.mode === 'correction' && <small> · {t.queue.correction}</small>}
                   </td>
@@ -120,7 +146,14 @@ export function QueueView({ jobs, paused, onOpen }: { jobs: JobSummary[]; paused
                     {live && j.control && <small className="muted"> · {t.queue.control[j.control]}</small>}
                     {j.endReason && !live && (j.status !== 'done' || j.endReason === 'approved') && <small className="muted"> {t.reasons[j.endReason] ?? j.endReason}</small>}
                   </td>
-                  <td>{j.withinPct === null ? '—' : `${j.withinPct.toFixed(1)}% ${t.within(fmt(j.tolerance ?? undefined, 2))}`}</td>
+                  <td>
+                    {j.withinPct === null ? '—' : (
+                      <span className={`fit${j.criteriaMet ? ' fit-good' : ''}`}>
+                        <span className="fit-bar"><span style={{ width: `${Math.max(0, Math.min(100, j.withinPct))}%` }} /></span>
+                        {`${j.withinPct.toFixed(1)}% ${t.within(fmt(j.tolerance ?? undefined, 2))}`}
+                      </span>
+                    )}
+                  </td>
                   <td>{j.attempts}</td>
                   <td className={j.criteriaMet === false ? 'warn' : j.criteriaMet ? 'ok' : ''}>{j.criteriaMet === null ? '—' : j.criteriaMet ? `✓ ${t.met}` : `✗ ${t.notMet}`}</td>
                   <td>{j.runStarted ? clock((j.runEnded ? Date.parse(j.runEnded) : now) - Date.parse(j.runStarted)) : '—'}</td>

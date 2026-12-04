@@ -33,6 +33,7 @@ const PATHS = {
   pause: 'M8 5v14M16 5v14',
   stop: 'M6 6h12v12H6z',
   restart: 'M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4',
+  mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4M9 21h6',
   profile: 'M3 17c3 0 3-8 6-8s3 6 6 6 3-4 6-4M3 21h18',
 } as const
 
