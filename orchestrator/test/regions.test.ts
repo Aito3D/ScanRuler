@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import type { ScanReadings } from '../src/core/feature-graph.ts'
-import { chooseKind, fitBand, type Fit } from '../src/core/regions.ts'
+import { writeRegions } from '../src/run.ts'
+import { buildFeatureGraph, type ScanReadings } from '../src/core/feature-graph.ts'
+import { chooseKind, fitBand, regionsOf, type Fit } from '../src/core/regions.ts'
 import { readingsFrom, TYPED_RUNS_MAX, typeRuns, type Upstream } from '../src/upstream-adapter/index.ts'
 
 const f = (kind: Fit['kind'], sigma: number, radius = 10): Fit => ({ kind, sigma, radius })
@@ -107,6 +111,84 @@ test('only the 30 largest runs are fitted', async () => {
   await typeRuns(up, r)
   assert.equal(calls.filter((c) => c.tool === 'history_checkpoint').length, 30)
   assert.deepEqual(r.curvedRuns.map((c) => Boolean(c.fit)), Array.from({ length: 35 }, (_, i) => i >= 5), 'the five smallest are left')
+})
+
+// ---- The regions of a job, and the graph ------------------------------------
+
+const box = (x: number) => ({ min: [x, 0, 0], max: [x + 1, 1, 1] })
+const flat = (id: number, curved = false) => ({ id, normal: [0, 0, 1], point: [id, 0, 0], sigma: 0.01, area: 10, box: box(id), curved })
+const cone: Fit = { kind: 'cone', sigma: 0.02, radius: 4, point: [0, 0, 6], axis: [0, 0, 1], halfAngleDeg: 45 }
+const torus = (z: number): Fit => ({ kind: 'torus', sigma: 0.01, radius: 6, minor: 2, point: [0, 0, z], axis: [0, 0, 1] })
+/** A flat face, a hole upstream names (strips 2, 3 round the z axis at [10, 10]), a cone, an extruded profile, a run nothing fits. */
+const part = (): ScanReadings => ({
+  bounds: { min: [0, 0, 0], max: [60, 80, 0] },
+  noise: 0.01,
+  notes: [],
+  regions: [
+    flat(1),
+    { id: 2, normal: [-1, 0, 0], point: [15, 10, 0], sigma: 0.04, area: 5, box: { min: [14, 8, 0], max: [15, 12, 8] }, curved: true },
+    { id: 3, normal: [1, 0, 0], point: [5, 10, 0], sigma: 0.04, area: 5, box: { min: [5, 8, 0], max: [6, 12, 8] }, curved: true },
+    ...[4, 5, 6, 7, 8].map((id) => flat(id, true)),
+    flat(9, true),
+  ],
+  curvedRuns: [
+    { regions: [2, 3], area: 50, cylinder: { radius: 5, axis: [0, 0, 1], sigma: 0.01 } },
+    { regions: [4, 5], area: 40, fit: cone },
+    { regions: [6, 7], area: 30, along: [0, 0, 1] },
+    { regions: [8], area: 20 },
+  ],
+})
+
+test('regions: each flat face a plane, each run one region of its type; a stray strip is none', () => {
+  const r = part()
+  const regions = regionsOf(r, buildFeatureGraph(r))
+  assert.deepEqual(regions.map((g) => [g.id, g.type, g.from]), [[1, 'plane', [1]], [2, 'cylinder', [2, 3]], [3, 'cone', [4, 5]], [4, 'freeform', [6, 7]], [5, 'freeform', [8]]])
+  assert.deepEqual([regions[0].point, regions[0].axis], [[1, 0, 0], [0, 0, 1]])
+  const hole = regions[1]
+  assert.deepEqual([hole.radius, hole.axis, hole.point!.map((v) => +v.toFixed(3))], [5, [0, 0, 1], [10, 10, 0]], 'the axis as the graph places it')
+  assert.deepEqual([regions[2].point, regions[2].axis, regions[2].halfAngleDeg, regions[2].sigma], [[0, 0, 6], [0, 0, 1], 45, 0.02])
+  assert.deepEqual(regions[2].box, { min: [4, 0, 0], max: [6, 1, 1] }, 'the box round its strips')
+  assert.deepEqual([regions[3].along, regions[4].along], [[0, 0, 1], undefined])
+})
+
+test('one surface cut into several runs is one region when their fits agree', () => {
+  const r = part()
+  r.curvedRuns = [{ regions: [4], area: 7, fit: torus(25) }, { regions: [5, 6], area: 9, fit: torus(25.01) }, { regions: [7], area: 3, fit: torus(40) }]
+  const tori = regionsOf(r, buildFeatureGraph(r)).filter((g) => g.type === 'torus')
+  assert.deepEqual(tori.map((g) => [g.from, g.area]), [[[4, 5, 6], 16], [[7], 3]])
+  assert.deepEqual(buildFeatureGraph(r).tori?.map((t) => [t.id, t.area]), [['T1', 16], ['T2', 3]])
+})
+
+test('the graph names cones and freeforms and leaves planes and cylinders as they were', () => {
+  const g = buildFeatureGraph(part())
+  assert.deepEqual(g.cones, [{ id: 'K1', apex: [0, 0, 6], axis: [0, 0, 1], halfAngleDeg: 45, sigma: 0.02, area: 40 }])
+  assert.deepEqual(g.freeforms?.map((f) => [f.id, f.area, f.along]), [['F1', 30, [0, 0, 1]], ['F2', 20, undefined]])
+  assert.equal(g.spheres, undefined)
+  const bare = part()
+  for (const c of bare.curvedRuns) {
+    delete c.fit
+    delete c.along
+  }
+  const before = buildFeatureGraph(bare)
+  assert.deepEqual([g.planes, g.cylinders, g.axes, g.symmetries], [before.planes, before.cylinders, before.axes, before.symmetries])
+})
+
+test('readings without a curved run that is not a cylinder give a graph without the new fields', () => {
+  const r = part()
+  r.curvedRuns = r.curvedRuns.slice(0, 1)
+  const g = buildFeatureGraph(r)
+  assert.deepEqual([g.cones, g.spheres, g.tori, g.freeforms], [undefined, undefined, undefined, undefined])
+})
+
+test('Analyze leaves the regions in the job folder, and a folder it cannot write to stops nothing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eitri-regions-'))
+  const r = part()
+  assert.equal(writeRegions(dir, r, buildFeatureGraph(r)), 5)
+  const read = JSON.parse(readFileSync(join(dir, 'regions.json'), 'utf8'))
+  assert.deepEqual(read.map((g: { type: string }) => g.type), ['plane', 'cylinder', 'cone', 'freeform', 'freeform'])
+  assert.deepEqual(readdirSync(dir), ['regions.json'], 'no half-written file left beside it')
+  assert.equal(writeRegions(join(dir, 'regions.json', 'not-a-folder'), r, buildFeatureGraph(r)), null)
+  assert.equal(writeRegions(dir, { ...r, regions: [], curvedRuns: [] }, buildFeatureGraph(r)), null, 'no region: no file to offer')
 })
 
 test('readingsFrom keeps along', () => {

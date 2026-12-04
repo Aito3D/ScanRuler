@@ -96,6 +96,12 @@ export interface FeatureGraph {
    *  (a straddling face is its own), the plane's evidence. Both absent in older journals. */
   symmetries: { normal: number[]; offset: number; planes: string[]; twins?: [string, string][]; matchedPct?: number }[]
   patterns: { kind: 'circular' | 'linear'; of: string[]; count: number; detail: string }[]
+  /** The curved surfaces that are no cylinder, the largest first (all four absent in older journals, and when none):
+   *  a freeform with `along` is an extruded profile. */
+  cones?: { id: string; apex: number[]; axis: number[]; halfAngleDeg: number; sigma: number; area: number }[]
+  spheres?: { id: string; center: number[]; radius: number; sigma: number; area: number }[]
+  tori?: { id: string; center: number[]; axis: number[]; radius: number; minor: number; sigma: number; area: number }[]
+  freeforms?: { id: string; box: { min: number[]; max: number[] }; area: number; along?: number[] }[]
   notes: string[]
 }
 
@@ -145,7 +151,8 @@ export interface EventMap {
   'job.agent_set': { model: string | null; auth: AuthMode | null; rid?: string }
   /** What the person who sent the scan says about it (what the part is, what is broken, what to do); empty clears it. */
   'job.brief_set': { text: string; rid?: string }
-  'analysis.created': { graph: FeatureGraph; ms: number }
+  /** regions: how many were written to the job's regions.json (absent: none, or an older journal). */
+  'analysis.created': { graph: FeatureGraph; ms: number; regions?: number }
   /** study: what an agent wrote of the part after looking at the scan and measuring it, before anything was built. */
   'plan.created': { plan: Plan; by: string; usage?: Usage; ms: number; study?: string }
   /** A budget ran out: the agent is told to hand over what it has. */

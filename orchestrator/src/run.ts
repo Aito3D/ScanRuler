@@ -13,6 +13,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path'
 import { CONTEXT_RENEW_TOKENS, contextTokens, forgetSession, outOfQuota, runAgent, runPlanner, weightedTokens, type AgentResult, type AuthMode } from './agent.ts'
 import { costOf, loadConfig, profileOf, type Config, type Pricing } from './config.ts'
 import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
+import { regionsOf } from './core/regions.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
 import { validate, type Validation } from './validate.ts'
@@ -21,7 +22,7 @@ import { betterModel, evaluate, excusePlaces, FAR_FROM_LIMIT_PCT, farFromLimit, 
 import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
 import { Journal, JOB_ID, applyEvent, jobState, readJournal, type JournalEvent } from './journal.ts'
-import type { Criteria, Plan, RunMode } from '../../shared/src/journal.ts'
+import type { Criteria, FeatureGraph, Plan, RunMode } from '../../shared/src/journal.ts'
 import { watchInbox } from './inbox.ts'
 import { startProxy } from './proxy.ts'
 import {
@@ -254,6 +255,22 @@ export async function cachedReadings(root: string, scan: string, build: string |
   return { readings, cached: false }
 }
 
+/** Writes the scan's regions to the job folder (regions.json, what the pilot shows) and says how many; null when
+ *  there is none or the file could not be written: the regions are for the eye, no job waits on them. */
+export function writeRegions(jobDir: string, readings: ScanReadings, graph: FeatureGraph): number | null {
+  try {
+    const regions = regionsOf(readings, graph)
+    if (!regions.length) return null
+    const path = join(jobDir, 'regions.json')
+    // Renamed into place: the pilot never reads half a file.
+    writeFileSync(`${path}.${process.pid}`, JSON.stringify(regions))
+    renameSync(`${path}.${process.pid}`, path)
+    return regions.length
+  } catch {
+    return null
+  }
+}
+
 async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<RunResult> {
   const recovering = mode === 'recover'
   const log = o.log ?? (() => {})
@@ -397,11 +414,12 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       const t0 = Date.now()
       const { readings, cached } = await cachedReadings(o.root ?? REPO, scan, appVersion && `${appVersion}-${upstreamBuildId()}`, () => readScan(up, info))
       const graph = buildFeatureGraph(readings)
-      journal.append('analysis.created', { graph, ms: Date.now() - t0 })
+      const regions = writeRegions(jobDir, readings, graph)
+      journal.append('analysis.created', { graph, ms: Date.now() - t0, ...(regions ? { regions } : {}) })
       // No region at all is a reading that failed, not a part without faces: 28 real jobs planned blind on an answer upstream had spilled to a file.
       const read = readings.regions.length > 0
       if (!read) journal.append('progress.reported', { stage: 'analyze', message: 'the scan read as no region at all: the plan is made without the feature graph (check scan_segment, then npm --prefix orchestrator run sync:check)' })
-      journal.append('stage.finished', { stage: 'analyze', ok: read, info: { planes: graph.planes.length, cylinders: graph.cylinders.length, ...(cached ? { cached } : {}) } })
+      journal.append('stage.finished', { stage: 'analyze', ok: read, info: { planes: graph.planes.length, cylinders: graph.cylinders.length, ...Object.fromEntries((['cones', 'spheres', 'tori', 'freeforms'] as const).flatMap((k) => (graph[k]?.length ? [[k, graph[k].length]] : []))), ...(cached ? { cached } : {}) } })
 
       // Plan: one LLM call, from the graph, the tolerances and the notes left before the start.
       journal.append('stage.started', { stage: 'plan' })
