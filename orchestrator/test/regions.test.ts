@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { writeRegions } from '../src/run.ts'
 import { buildFeatureGraph, type ScanReadings } from '../src/core/feature-graph.ts'
-import { chooseKind, fitBand, regionsOf, type Fit } from '../src/core/regions.ts'
+import { chooseKind, fitBand, membership, regionsOf, type Fit } from '../src/core/regions.ts'
+import type { ScanRegion } from '../../shared/src/journal.ts'
 import { readingsFrom, TYPED_RUNS_MAX, typeRuns, type Upstream } from '../src/upstream-adapter/index.ts'
 
 const f = (kind: Fit['kind'], sigma: number, radius = 10): Fit => ({ kind, sigma, radius })
@@ -226,6 +227,81 @@ test('Analyze leaves the regions in the job folder, and a folder it cannot write
   assert.deepEqual(readdirSync(dir), ['regions.json'], 'no half-written file left beside it')
   assert.equal(writeRegions(join(dir, 'regions.json', 'not-a-folder'), r, buildFeatureGraph(r)), null)
   assert.equal(writeRegions(dir, { ...r, regions: [], curvedRuns: [] }, buildFeatureGraph(r)), null, 'no region: no file to offer')
+})
+
+// ---- Which region each vertex belongs to ------------------------------------
+
+type P3 = [number, number, number]
+/** A patch p(u, v) as an indexed mesh, u and v over 0…1; wound so its normal is du × dv, or the other way when flipped.
+ *  24 steps: at a closed patch's seam the vertices are doubled, each with the normal of its own side only, and at 12
+ *  steps round a circle that is the 15° a vertex may face off its surface. */
+function patch(p: (u: number, v: number) => P3, n = 24, flipped = false): { positions: number[]; index: number[] } {
+  const positions: number[] = []
+  const index: number[] = []
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) positions.push(...p(i / n, j / n))
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const a = i * (n + 1) + j, b = a + n + 1
+      const quad = [a, b, a + 1, a + 1, b, b + 1]
+      index.push(...(flipped ? quad.reverse() : quad))
+    }
+  }
+  return { positions, index }
+}
+/** Patches as one mesh, and which patch each vertex came from. */
+function meshOf(patches: { positions: number[]; index: number[] }[]) {
+  const positions: number[] = []
+  const index: number[] = []
+  const of: number[] = []
+  patches.forEach((m, k) => {
+    const base = positions.length / 3
+    positions.push(...m.positions)
+    index.push(...m.index.map((i) => i + base))
+    for (let i = 0; i < m.positions.length / 3; i++) of.push(k)
+  })
+  return { positions: new Float32Array(positions), index: new Uint32Array(index), of }
+}
+const region = (id: number, g: Partial<ScanRegion> & Pick<ScanRegion, 'type' | 'box'>): ScanRegion => ({ id, sigma: 0.01, area: 1, from: [id], ...g })
+const flatAt = (z: number, x0 = 0, flipped = false) => patch((u, v) => [x0 + 10 * u, 10 * v, z], 24, flipped)
+const planeRegion = region(1, { type: 'plane', point: [0, 0, 0], axis: [0, 0, 1], box: { min: [0, 0, -1], max: [10, 10, 1] } })
+/** Each patch's vertices and the region the membership gave them: one value per patch when they all agree. */
+const perPatch = (ids: Uint16Array, of: number[]) => [...new Set(of)].map((k) => [...new Set(of.flatMap((p, i) => (p === k ? [ids[i]] : [])))])
+
+test('each vertex goes to the surface it lies on, and one a millimetre off every surface to none', () => {
+  const rad = Math.PI / 180
+  // A sphere's cap R10 about [30, 0, 0], and a band of a cone from the apex [60, 0, 0] up z, half-angle 30°.
+  const cap = patch((u, v) => [30 + 10 * Math.sin(60 * rad * (0.1 + 0.9 * u)) * Math.cos(2 * Math.PI * v), 10 * Math.sin(60 * rad * (0.1 + 0.9 * u)) * Math.sin(2 * Math.PI * v), 10 * Math.cos(60 * rad * (0.1 + 0.9 * u))])
+  const band = patch((u, v) => {
+    const h = 5 + 10 * u
+    return [60 + h * Math.tan(30 * rad) * Math.cos(2 * Math.PI * v), h * Math.tan(30 * rad) * Math.sin(2 * Math.PI * v), h]
+  })
+  // A tube's outer half: a torus about z through [90, 0, 0], ring R8, tube r2.
+  const tube = patch((u, v) => [90 + (8 + 2 * Math.cos(Math.PI * (u - 0.5))) * Math.cos(2 * Math.PI * v), (8 + 2 * Math.cos(Math.PI * (u - 0.5))) * Math.sin(2 * Math.PI * v), 2 * Math.sin(Math.PI * (u - 0.5))])
+  // A bore R3 along y through [5, 0, 20], seen from inside.
+  const bore = patch((u, v) => [5 + 3 * Math.cos(2 * Math.PI * u), 10 * v, 20 + 3 * Math.sin(2 * Math.PI * u)], 24, true)
+  const m = meshOf([flatAt(0), cap, band, tube, bore, flatAt(1)])
+  const regions = [
+    planeRegion,
+    region(2, { type: 'sphere', point: [30, 0, 0], radius: 10, box: { min: [20, -10, 4], max: [40, 10, 11] } }),
+    region(3, { type: 'cone', point: [60, 0, 0], axis: [0, 0, 1], halfAngleDeg: 30, box: { min: [50, -10, 4], max: [70, 10, 16] } }),
+    region(4, { type: 'torus', point: [90, 0, 0], axis: [0, 0, 1], radius: 8, minor: 2, box: { min: [79, -11, -3], max: [101, 11, 3] } }),
+    region(5, { type: 'cylinder', point: [5, 0, 20], axis: [0, 1, 0], radius: 3, box: { min: [1, -1, 16], max: [9, 11, 24] } }),
+  ]
+  assert.deepEqual(perPatch(membership(m.positions, m.index, regions, 0.05), m.of), [[1], [2], [3], [4], [5], [0]])
+})
+
+test('a vertex on a surface but outside its box, or facing the other way, is not taken', () => {
+  const m = meshOf([flatAt(0), flatAt(0, 20), flatAt(0, 0, true)])
+  assert.deepEqual(perPatch(membership(m.positions, m.index, [planeRegion], 0.05), m.of), [[1], [0], [0]])
+})
+
+test('a freeform, or a region with no surface placed, takes what is left in its box', () => {
+  const wavy = patch((u, v) => [10 * u, 10 * v, 3 + Math.sin(6 * u)])
+  const m = meshOf([flatAt(0), wavy, flatAt(8)])
+  const free = region(2, { type: 'freeform', box: { min: [0, 0, -1], max: [10, 10, 5] } })
+  assert.deepEqual(perPatch(membership(m.positions, m.index, [planeRegion, free], 0.05), m.of), [[1], [2], [0]])
+  const unplaced = region(2, { type: 'cylinder', radius: 3, axis: [0, 1, 0], box: free.box })
+  assert.deepEqual(perPatch(membership(m.positions, m.index, [planeRegion, unplaced], 0.05), m.of), [[1], [2], [0]])
 })
 
 test('readingsFrom keeps along', () => {

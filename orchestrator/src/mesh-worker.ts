@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The heavy mesh work (the scan as an indexed mesh, a deviation map), run in a
+// The heavy mesh work (the scan as an indexed mesh, a deviation map, the region of each vertex), run in a
 // worker thread so the event loop serving the agent's proxy never waits on it,
 // each result written once to a file. Concurrent asks for one file share the run.
 import { existsSync, statSync } from 'node:fs'
@@ -7,13 +7,14 @@ import { Worker } from 'node:worker_threads'
 import type { Pose } from './mesh.ts'
 
 export type MeshTask = { kind: 'scan'; scanPath: string } | { kind: 'deviation'; scanMeshPath: string; modelPath: string; pose: Pose | null }
+  | { kind: 'regions'; scanMeshPath: string; regionsPath: string; band: number }
 
 const pending = new Map<string, Promise<string>>()
 /** Why a file could not be made, with its inputs as they were: asked again (the window scrubbing), it fails at once
  *  instead of spawning another worker to fail the same way, until an input changes (a missing file appears). */
 const failed = new Map<string, { inputs: string; error: Error }>()
 const inputsOf = (task: MeshTask) =>
-  JSON.stringify([task, ...(task.kind === 'scan' ? [task.scanPath] : [task.scanMeshPath, task.modelPath]).map((p) => {
+  JSON.stringify([task, ...(task.kind === 'scan' ? [task.scanPath] : [task.scanMeshPath, task.kind === 'regions' ? task.regionsPath : task.modelPath]).map((p) => {
     const st = statSync(p, { throwIfNoEntry: false })
     return st ? `${st.size}:${st.mtimeMs}` : null
   })])

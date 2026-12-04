@@ -95,3 +95,76 @@ export function regionsOf(r: ScanReadings, graph: FeatureGraph): ScanRegion[] {
   }
   return [...out, ...typedRuns(r)].map((g, i) => ({ id: i + 1, ...g }))
 }
+
+/** How far p lies from the region's surface, and the surface's unit normal there; null for a region with no surface
+ *  placed (a freeform, a cylinder the graph did not place). */
+function surfaceAt(g: ScanRegion, p: V): { d: number; n: V } | null {
+  const { point: c, axis: a } = g
+  if (!c) return null
+  const rel = [p[0] - c[0], p[1] - c[1], p[2] - c[2]]
+  if (g.type === 'sphere' && g.radius !== undefined) {
+    const l = Math.hypot(...rel) || 1
+    return { d: Math.abs(l - g.radius), n: rel.map((v) => v / l) }
+  }
+  if (!a) return null
+  const h = dot(rel, a)
+  if (g.type === 'plane') return { d: Math.abs(h), n: a }
+  const out = rel.map((v, k) => v - a[k] * h)
+  const rho = Math.hypot(...out) || 1
+  const radial = out.map((v) => v / rho)
+  if (g.type === 'cylinder' && g.radius !== undefined) return { d: Math.abs(rho - g.radius), n: radial }
+  if (g.type === 'cone' && g.halfAngleDeg !== undefined) {
+    // From the apex, the axis the way the cone widens: behind the apex is the other nappe, no part of it.
+    const t = (g.halfAngleDeg * Math.PI) / 180
+    return h <= 0 ? null : { d: Math.abs(rho * Math.cos(t) - h * Math.sin(t)), n: radial.map((v, k) => v * Math.cos(t) - a[k] * Math.sin(t)) }
+  }
+  if (g.type === 'torus' && g.radius !== undefined && g.minor !== undefined) {
+    const q = Math.hypot(rho - g.radius, h) || 1
+    return { d: Math.abs(q - g.minor), n: radial.map((v, k) => (v * (rho - g.radius!) + a[k] * h) / q) }
+  }
+  return null
+}
+
+/** Which region each scan vertex belongs to (regions.bin: a region's id, 0 for none), for the pilot to colour. A
+ *  vertex goes to the region whose surface it lies nearest, inside that region's box, within the band and facing as
+ *  the surface does (a plane's own side; either side of a round surface, a bore and a boss alike). What a region
+ *  without a placed surface has in its box and nobody took is its own. Less exact at the borders than upstream's
+ *  own growth, which gives no vertex lists. */
+export function membership(positions: Float32Array, index: Uint32Array, regions: ScanRegion[], band: number, maxDeg = 15): Uint16Array {
+  const count = positions.length / 3
+  const normals = new Float32Array(positions.length)
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    const [i, j, k] = [index[t] * 3, index[t + 1] * 3, index[t + 2] * 3]
+    const u = [positions[j] - positions[i], positions[j + 1] - positions[i + 1], positions[j + 2] - positions[i + 2]]
+    const v = [positions[k] - positions[i], positions[k + 1] - positions[i + 1], positions[k + 2] - positions[i + 2]]
+    // The cross product's length is twice the triangle's area: large triangles weigh more.
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    for (const at of [i, j, k]) for (let c = 0; c < 3; c++) normals[at + c] += n[c]
+  }
+  const agree = Math.cos((maxDeg * Math.PI) / 180)
+  const inBox = (g: ScanRegion, p: V) => p.every((v, k) => v >= g.box.min[k] - band && v <= g.box.max[k] + band)
+  const out = new Uint16Array(count)
+  for (let i = 0; i < count; i++) {
+    const p = [positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]]
+    const n = [normals[3 * i], normals[3 * i + 1], normals[3 * i + 2]]
+    const l = Math.hypot(...n) || 1
+    let best = band
+    let unplaced = 0
+    for (const g of regions) {
+      if (!inBox(g, p)) continue
+      const s = surfaceAt(g, p)
+      if (!s) {
+        // A cone's other nappe is no "region without a surface".
+        if (!unplaced && !(g.type === 'cone' && g.point)) unplaced = g.id
+        continue
+      }
+      const facing = dot(n, s.n) / l
+      if (s.d <= best && (g.type === 'plane' ? facing : Math.abs(facing)) >= agree) {
+        best = s.d
+        out[i] = g.id
+      }
+    }
+    if (!out[i]) out[i] = unplaced
+  }
+  return out
+}

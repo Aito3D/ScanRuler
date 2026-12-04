@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Journal } from '../src/journal.ts'
 import { startPilotServer } from '../src/pilot-server.ts'
+import { binaryStl, block } from '../src/fixtures.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'eitri-pilot-'))
 const live = new Journal(join(root, 'jobs', 'live', 'journal.jsonl'))
@@ -313,6 +314,34 @@ test('an ended job is told by its final validation, a running one by its last sn
     assert.deepEqual(await fit(), [74.3, 0.2])
     j.append('job.finished', { status: 'needs_review', step: 'm.step', project: 'p.json', durationMs: 1, criteriaMet: false })
     assert.deepEqual(await fit(), [70.5, 0.1])
+  } finally {
+    await pilot.close()
+  }
+})
+
+test('the regions of a job: none before Analyze left any, then the list and one region id per scan vertex', async () => {
+  const dir = join(root, 'jobs', 'regions')
+  const scan = join(root, 'block.stl')
+  writeFileSync(scan, binaryStl(block(40, 20, 12)))
+  const j = new Journal(join(dir, 'journal.jsonl'))
+  j.append('job.created', { jobId: 'regions', scan, units: 'mm' })
+  const pilot = await startPilotServer({ root, port: 0 })
+  const get = (file: string) => fetch(`${pilot.url}api/jobs/regions/${file}`)
+  try {
+    assert.deepEqual([(await get('regions.json')).status, (await get('regions.bin')).status], [404, 404], 'a job made before regions, or not analysed yet')
+    const top = { id: 1, type: 'plane', sigma: 0.01, area: 800, box: { min: [0, 0, 11], max: [40, 20, 13] }, from: [4], point: [0, 0, 12], axis: [0, 0, 1] }
+    writeFileSync(join(dir, 'regions.json'), JSON.stringify([top]))
+    assert.deepEqual(await (await get('regions.json')).json(), [top])
+    const mesh = Buffer.from(await (await fetch(`${pilot.url}api/jobs/regions/scan.bin`)).arrayBuffer())
+    const count = mesh.readUInt32LE(0)
+    const bin = await get('regions.bin')
+    assert.equal(bin.status, 200)
+    const ids = new Uint16Array(await bin.arrayBuffer())
+    assert.equal(ids.length, count, 'one id per vertex of scan.bin')
+    const z = (i: number) => mesh.readFloatLE(8 + 12 * i + 8)
+    const taken = [...ids].flatMap((id, i) => (id === 1 ? [z(i)] : []))
+    assert.ok(taken.length > 100 && taken.every((v) => v === 12), `the top face's vertices: ${taken.length}`)
+    assert.ok([...ids].every((id, i) => id === 0 || z(i) === 12), 'nothing else is taken')
   } finally {
     await pilot.close()
   }
