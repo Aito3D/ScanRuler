@@ -177,6 +177,7 @@ const geoName = (g: Geo) => t.tools.geo[g.kind === 'circle' && !g.full ? 'arc' :
 export const Viewer = memo(function Viewer({
   jobId,
   snapshot,
+  hasRegions = false,
   onPick,
   markers,
   focus,
@@ -189,6 +190,8 @@ export const Viewer = memo(function Viewer({
 }: {
   jobId: string
   snapshot: ViewSnapshot | null
+  /** The job's analysis left regions of the scan to show. */
+  hasRegions?: boolean
   /** While set, a click (not a drag) on the scan picks a point, in scan coordinates. */
   onPick?: ((point: [number, number, number], normal: [number, number, number]) => void) | null
   markers: Marker[]
@@ -796,10 +799,10 @@ export const Viewer = memo(function Viewer({
     }
   }, [jobId, snapshot?.n, snapshot?.hasModel, shown.deviation, shown.thickness, color, jobRegions, thick, thickStats, minWall, outOnly, range, tol, scanReady])
 
-  // The regions of the job: the list as soon as Analyze left it (asked again as the job moves on, until it is there),
-  // the region of each vertex the first time the colouring is chosen.
+  // The regions of the job: the list as soon as its analysis says it left one (a job made before regions is never
+  // asked), the region of each vertex the first time the colouring is chosen.
   useEffect(() => {
-    if (jobRegions) return
+    if (!hasRegions || jobRegions) return
     let stopped = false
     fetch(`/api/jobs/${encodeURIComponent(jobId)}/regions.json`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
@@ -808,7 +811,7 @@ export const Viewer = memo(function Viewer({
     return () => {
       stopped = true
     }
-  }, [jobId, snapshot?.n, jobRegions])
+  }, [jobId, hasRegions, jobRegions])
   useEffect(() => {
     if (color !== 'regions' || !jobRegions || jobRegions.ids || jobRegions.failed) return
     let stopped = false

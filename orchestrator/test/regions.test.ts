@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { writeRegions } from '../src/run.ts'
+import { cachedReadings, writeRegions } from '../src/run.ts'
 import { buildFeatureGraph, type ScanReadings } from '../src/core/feature-graph.ts'
 import { chooseKind, fitBand, membership, regionsOf, type Fit } from '../src/core/regions.ts'
 import type { ScanRegion } from '../../shared/src/journal.ts'
@@ -149,6 +149,61 @@ test('readingsFrom keeps which regions a region joins smoothly', () => {
   const scan = { bounds: { min: [0, 0, 0], max: [1, 1, 1] } } as Parameters<typeof readingsFrom>[0]
   const g = { id: 1, normal: [0, 0, 1], point: [0, 0, 0], sigma: 0.01, area: 1, box: box(0), neighbours: [{ id: 2, deg: 20, smooth: true }, { id: 3, deg: 90, smooth: false }] }
   assert.deepEqual(readingsFrom(scan, null, { regions: [g, { ...g, id: 4, neighbours: [] }] }).regions.map((x) => x.smooth), [[2], undefined])
+})
+
+test('a tab that does not answer ends the typing at once, and what was read is not kept for later jobs', async () => {
+  const r = readings([{ regions: [1], area: 3 }, { regions: [2], area: 2 }, { regions: [3], area: 1 }])
+  const { up, calls } = fakeUpstream(() => Promise.reject(new Error('the page did not answer')))
+  await typeRuns(up, r)
+  assert.equal(calls.length, 1, 'not one ten-minute wait a run')
+  assert.equal(r.untyped, true)
+  // Out of time: the round under way is finished, no other is started.
+  const slow = readings([{ regions: [1], area: 3 }, { regions: [2], area: 2 }])
+  const timed = fakeUpstream(threeFits)
+  await typeRuns(timed.up, slow, 0)
+  assert.equal(timed.calls.filter((c) => c.tool === 'history_checkpoint').length, 1)
+  assert.equal(slow.untyped, true)
+  const whole = readings([{ regions: [1], area: 3 }])
+  await typeRuns(fakeUpstream(threeFits).up, whole)
+  assert.equal(whole.untyped, undefined)
+  // The cache keeps only readings typed to the end.
+  const root = mkdtempSync(join(tmpdir(), 'eitri-untyped-'))
+  const scan = join(root, 's.stl')
+  writeFileSync(scan, 'solid')
+  let reads = 0
+  const read = async () => (++reads, { ...readings([]), ...(reads === 1 ? { untyped: true as const } : {}) })
+  assert.equal((await cachedReadings(root, scan, 'b1', read)).cached, false)
+  assert.equal((await cachedReadings(root, scan, 'b1', read)).cached, false, 'read again: the first was cut short')
+  assert.equal((await cachedReadings(root, scan, 'b1', read)).cached, true)
+  assert.equal(reads, 2)
+})
+
+test('an answer short of a field its kind needs is no fit, and the session is still put back', async () => {
+  const broken = (fit: Record<string, unknown>) => async () => {
+    const r = readings([{ regions: [1], area: 3 }])
+    const { up, calls } = fakeUpstream((c) => (c.tool === 'element_fit_marked' ? (c.args?.kind === fit.kind ? fitAnswer(9, fit) : Promise.reject(new Error('no fit'))) : threeFits(c)))
+    await typeRuns(up, r)
+    return { fit: r.curvedRuns[0].fit, restored: calls.some((c) => c.tool === 'history_restore') }
+  }
+  assert.deepEqual(await broken({ kind: 'torus', center: [0, 0, 0], majorRadius: 6, minorRadius: 2, sigma: 0.01 })(), { fit: undefined, restored: true })
+  assert.deepEqual(await broken({ kind: 'cone', center: [0, 0, 0], halfAngle: 30, radius: 4, sigma: 0.01 })(), { fit: undefined, restored: true })
+  assert.deepEqual(await broken({ kind: 'cone', center: [0, 0, 0], axis: [0, 0, 1], halfAngle: 0, radius: 4, sigma: 0.01 })(), { fit: undefined, restored: true }, 'no apex: a cylinder')
+  assert.deepEqual(await broken({ kind: 'sphere', center: [0, 0, 'x'], radius: 4, sigma: 0.01 })(), { fit: undefined, restored: true })
+})
+
+test('two grooves of one size are two surfaces: tori 3 mm apart on an axis, cone flanks 3.56 mm apart', () => {
+  const r = part()
+  const ring = (z: number): Fit => ({ kind: 'torus', sigma: 0.01, radius: 20, minor: 1, point: [0, 0, z], axis: [0, 0, 1] })
+  // A 20° flank whose middle is at R30: its apex lies 30 / tan 20° back along the axis.
+  const flank = (z: number): Fit => ({ kind: 'cone', sigma: 0.01, radius: 30, point: [0, 0, z - 30 / Math.tan((20 * Math.PI) / 180)], axis: [0, 0, 1], halfAngleDeg: 20 })
+  const kinds = (fits: Fit[]) => {
+    r.curvedRuns = fits.map((fit, i) => ({ regions: [4 + i], area: 5, fit }))
+    return regionsOf(r, buildFeatureGraph(r)).filter((g) => g.type !== 'plane').map((g) => g.from)
+  }
+  assert.deepEqual(kinds([ring(0), ring(3)]), [[4], [5]])
+  assert.deepEqual(kinds([ring(0), ring(0.02)]), [[4, 5]])
+  assert.deepEqual(kinds([flank(0), flank(3.56)]), [[4], [5]])
+  assert.deepEqual(kinds([flank(0), { ...flank(0), radius: 30 + 2 * Math.tan((20 * Math.PI) / 180) }]), [[4, 5]], 'another stretch of the same cone, 2 mm further up: the same apex, a larger middle')
 })
 
 // ---- The regions of a job, and the graph ------------------------------------

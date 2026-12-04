@@ -484,23 +484,34 @@ export function readingsFrom(scan: ScanInfo, qa: any, segment: any): ScanReading
 /** How many curved runs are fitted, the largest first: three fits a run, and a knurled or organic part has hundreds. */
 export const TYPED_RUNS_MAX = 30
 
-/** An element_fit_marked answer as a fit; null when it carries no numbers to judge it by. */
+/** An element_fit_marked answer as a fit; null when it lacks a number its kind needs: a fit half read would break the
+ *  graph, and with it the job. */
 function fitOf(kind: Fit['kind'], a: any): { id: unknown; fit: Fit | null } {
-  const f = a?.element?.fit
-  const radius = kind === 'torus' ? f?.majorRadius : f?.radius
-  if (typeof f?.sigma !== 'number' || typeof radius !== 'number' || !Array.isArray(f.center)) return { id: a?.element?.id, fit: null }
+  const id = a?.element?.id
+  const f = a?.element?.fit ?? {}
+  const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+  const vec = (v: unknown): v is number[] => Array.isArray(v) && v.length === 3 && v.every(num)
+  const radius = kind === 'torus' ? f.majorRadius : f.radius
+  if (!num(f.sigma) || !num(radius) || !vec(f.center) || (kind !== 'sphere' && !vec(f.axis))) return { id, fit: null }
   const base = { kind, sigma: f.sigma, radius }
-  if (kind === 'sphere') return { id: a.element.id, fit: { ...base, point: f.center } }
-  if (kind === 'torus') return { id: a.element.id, fit: { ...base, minor: f.minorRadius, point: f.center, axis: f.axis } }
-  // Upstream's centre is on the axis at the middle of the surface, its axis the way the radius grows: the apex lies back along it.
-  const back = radius / Math.tan((f.halfAngle * Math.PI) / 180)
-  return { id: a.element.id, fit: { ...base, point: f.center.map((v: number, k: number) => v - f.axis[k] * back), axis: f.axis, halfAngleDeg: f.halfAngle } }
+  if (kind === 'sphere') return { id, fit: { ...base, point: f.center } }
+  if (kind === 'torus') return { id, fit: num(f.minorRadius) ? { ...base, minor: f.minorRadius, point: f.center, axis: f.axis } : null }
+  // Upstream's centre is on the axis at the middle of the surface, its axis the way the radius grows: the apex lies
+  // back along it. No half-angle, no apex: that is a cylinder.
+  const back = num(f.halfAngle) ? radius / Math.tan((f.halfAngle * Math.PI) / 180) : NaN
+  return { id, fit: num(back) ? { ...base, point: f.center.map((v: number, k: number) => v - f.axis[k] * back), axis: f.axis, halfAngleDeg: f.halfAngle } : null }
 }
+
+/** How long the typing of a scan's curved runs may take in all, ms: on a tab that hangs, each call waits out its own
+ *  deadline, and thirty rounds of those are hours of a job stuck in Analyze. */
+export const TYPING_BUDGET_MS = 120_000
 
 /** Tells each curved run upstream left unnamed a cone, a sphere or a torus (run.fit), by having upstream fit each on
  *  the run's points; none holds: left as it is, freeform. The elements made are taken back. Never throws: a run
- *  that cannot be typed is no reason for a job to fail. */
-export async function typeRuns(up: Upstream, readings: ScanReadings): Promise<void> {
+ *  that cannot be typed is no reason for a job to fail. Cut short (out of time, a tab that does not answer, no such
+ *  tool), the readings say so (`untyped`), and are not kept for the next job on the scan. */
+export async function typeRuns(up: Upstream, readings: ScanReadings, budgetMs = TYPING_BUDGET_MS): Promise<void> {
+  const started = Date.now()
   const band = fitBand(readings.noise)
   const diagonal = Math.hypot(...readings.bounds.max.map((v, k) => v - readings.bounds.min[k]))
   const open = readings.curvedRuns.filter((r) => !r.cylinder && !r.along).sort((a, b) => b.area - a.area)
@@ -527,6 +538,10 @@ export async function typeRuns(up: Upstream, readings: ScanReadings): Promise<vo
   for (const set of [...groups, ...open.map((run) => [run])]) {
     if (set.some((run) => run.fit)) continue
     if (rounds++ >= TYPED_RUNS_MAX) break
+    if (rounds > 1 && Date.now() - started >= budgetMs) {
+      readings.untyped = true
+      break
+    }
     try {
       // One checkpoint a round: a restore is refused once the history dropped old steps.
       const mark = await up.call('history_checkpoint')
@@ -534,7 +549,8 @@ export async function typeRuns(up: Upstream, readings: ScanReadings): Promise<vo
       const fits: Fit[] = []
       const made: unknown[] = []
       for (const kind of ['cone', 'sphere', 'torus'] as const) {
-        const a = await up.call('element_fit_marked', { kind, marked: true }).then((x) => fitOf(kind, x), () => null)
+        // A refusal is an answer (no torus goes through these points); an answer that cannot be read is no fit.
+        const a = await up.call('element_fit_marked', { kind, marked: true }).then((x) => fitOf(kind, x)).catch(() => null)
         if (a?.id !== undefined) made.push(a.id)
         if (a?.fit) fits.push(a.fit)
       }
@@ -545,7 +561,10 @@ export async function typeRuns(up: Upstream, readings: ScanReadings): Promise<vo
       const fit = chooseKind(fits, band, diagonal)
       if (fit) for (const run of set) run.fit = fit
     } catch {
-      // No such tool, a tab that hangs: the runs stay freeform.
+      // No checkpoint or no marking: no such tool, or a tab that hangs. The next round would wait as long: the
+      // runs stay freeform.
+      readings.untyped = true
+      break
     }
   }
 }

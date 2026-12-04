@@ -34,6 +34,8 @@ export interface ScanReadings {
   notes: string[]
   regions: Region[]
   curvedRuns: CurvedRun[]
+  /** The typing of the curved runs was cut short: these readings are not kept for the next job on the scan. */
+  untyped?: true
 }
 
 const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]

@@ -33,14 +33,22 @@ const toLine = (p: V, c: V, a: V) => {
   return Math.hypot(...d.map((v, k) => v - a[k] * h))
 }
 
-/** Whether two fits are of one surface: the segmentation cuts a torus or a cone into several runs. */
+/** Whether two fits are of one surface: the segmentation cuts a torus or a cone into several runs. Two grooves of
+ *  one size a few millimetres apart are two surfaces: the centres are held to the tube, not to the ring, and a cone
+ *  to the other's surface, not to its apex. */
 function sameFit(a: Fit, b: Fit): boolean {
   const tol = Math.max(0.05, 3 * Math.max(a.sigma, b.sigma))
-  if (a.kind !== b.kind || Math.abs(a.radius - b.radius) > tol || dist(a.point ?? [0, 0, 0], b.point ?? [0, 0, 0]) > Math.max(tol, 0.25 * a.radius)) return false
-  if (a.kind === 'sphere') return true
-  const along = dot(a.axis ?? [0, 0, 1], b.axis ?? [0, 0, 1])
-  // A cone's axis has a sense (the way it widens), a torus's has none.
-  return a.kind === 'cone' ? along > 0.999 && Math.abs((a.halfAngleDeg ?? 0) - (b.halfAngleDeg ?? 0)) <= 2 : Math.abs(along) > 0.999 && Math.abs((a.minor ?? 0) - (b.minor ?? 0)) <= tol
+  if (a.kind !== b.kind || !a.point || !b.point) return false
+  if (a.kind === 'sphere') return Math.abs(a.radius - b.radius) <= tol && dist(a.point, b.point) <= Math.max(tol, 0.25 * a.radius)
+  if (!a.axis || !b.axis) return false
+  const along = dot(a.axis, b.axis)
+  if (a.kind === 'torus') return Math.abs(along) > 0.999 && Math.abs(a.radius - b.radius) <= tol && Math.abs((a.minor ?? 0) - (b.minor ?? 0)) <= tol && dist(a.point, b.point) <= Math.max(tol, 0.25 * (a.minor ?? 0))
+  // A cone's axis has a sense (the way it widens). The middle of b's surface, a ring of b's radius about the axis,
+  // must lie on a's cone: the same cone read on another stretch has another radius, and another apex only by noise.
+  const t = ((a.halfAngleDeg ?? 0) * Math.PI) / 180
+  const middle = b.point.map((v, k) => v + (b.axis![k] * b.radius) / Math.tan(((b.halfAngleDeg ?? 0) * Math.PI) / 180))
+  const h = dot(middle.map((v, k) => v - a.point![k]), a.axis)
+  return along > 0.999 && Math.abs((a.halfAngleDeg ?? 0) - (b.halfAngleDeg ?? 0)) <= 2 && toLine(middle, a.point, a.axis) <= Math.max(tol, 0.02 * b.radius) && Math.abs(b.radius * Math.cos(t) - h * Math.sin(t)) <= tol
 }
 
 /** The curved runs upstream did not name a cylinder, each as a region without its id: a cone, a sphere or a torus

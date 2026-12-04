@@ -18,7 +18,7 @@ import { StageBar, stageProgress, stageRows } from './Stages.tsx'
 import { Timeline } from './Timeline.tsx'
 import { useQueueInfo, useServerInfo } from './server.ts'
 import { useJobs, useJournal, type JobSummary } from './useJournal.ts'
-import { clock, fmt, lastRun, sendToJob, store, typing, usageOf } from './util.ts'
+import { clock, fmt, hasRegions, lastRun, sendToJob, store, typing, usageOf } from './util.ts'
 import { Viewer, type Marker, type ViewSnapshot, type ViewStats } from './Viewer.tsx'
 
 const jobFromHash = () => new URLSearchParams(location.hash.slice(1)).get('job')
@@ -77,6 +77,7 @@ export function App() {
   const state = useMemo(() => jobState(events), [events])
   // Snapshots dropped by a final part chosen before them are no longer in the history.
   const snaps = useMemo(() => keptSnapshots(events), [events])
+  const regionsRead = useMemo(() => hasRegions(events), [events])
   const running = state.status === 'running' || state.status === 'paused'
   const notify = useEndNotifications(jobs)
   // The job on show reaching the share within tolerance its criteria ask for, while it runs: worth a look before it ends.
@@ -387,6 +388,7 @@ export function App() {
             <Viewer
               jobId={jobId}
               snapshot={view}
+              hasRegions={regionsRead}
               markers={markers}
               focus={focus}
               selectedNote={selectedNote}

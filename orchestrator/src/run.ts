@@ -248,6 +248,8 @@ export async function cachedReadings(root: string, scan: string, build: string |
     // None yet, or unreadable: read again.
   }
   const readings = await read()
+  // Cut short, the typing is tried again by the next job rather than kept as it is.
+  if (readings.untyped) return { readings, cached: false }
   mkdirSync(dirname(path), { recursive: true })
   // Renamed into place: a reader never takes half a file for the readings.
   writeFileSync(`${path}.${process.pid}`, JSON.stringify(readings))

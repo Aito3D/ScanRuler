@@ -92,6 +92,9 @@ export function lastRun(events: JournalEvent[]): JournalEvent[] {
 }
 
 /** The run's token use, its cost as the claude CLI reckons it, else at the configured prices. */
+/** Whether the job's analysis left regions of the scan to show (none in a job made before they were read). */
+export const hasRegions = (events: JournalEvent[]) => events.some((e) => e.type === 'analysis.created' && Boolean((e as JournalEvent<'analysis.created'>).data.regions))
+
 export function usageOf(events: JournalEvent[], pricing: ServerInfo['pricing']) {
   const all = events.filter((e): e is UsageEvent => e.type === 'usage.recorded')
   // Each agent session (the build, a correction pass) ends with its total; turn lines stand in for a session still running or cut short.

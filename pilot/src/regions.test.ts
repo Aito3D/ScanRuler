@@ -7,6 +7,8 @@ import * as THREE from 'three'
 import type { ScanRegion } from '../../shared/src/journal.ts'
 import { GREY, regionColor } from './scene.ts'
 import { render } from './testRender.ts'
+import { hasRegions } from './util.ts'
+import type { JournalEvent } from '../../shared/src/journal.ts'
 
 const { ColorMenu, colorings, regionLine, RegionsLegend } = await import('./ViewerPanels.tsx')
 
@@ -43,6 +45,13 @@ test('Regions is offered among the colourings only when the job has them', () =>
   assert.match(button(true), /Regions/)
   assert.doesNotMatch(button(false), /Regions/)
   assert.match(button(false), /Deviation map/)
+})
+
+test('a job has regions once its analysis says it left some', () => {
+  const analysis = (regions?: number) => ({ seq: 1, ts: '', type: 'analysis.created', data: { graph: {}, ms: 1, ...(regions ? { regions } : {}) } }) as unknown as JournalEvent
+  assert.equal(hasRegions([]), false)
+  assert.equal(hasRegions([analysis()]), false, 'a job made before regions were read')
+  assert.equal(hasRegions([analysis(), analysis(4)]), true)
 })
 
 test('the key of the regions: each type on the part, with how many', () => {
