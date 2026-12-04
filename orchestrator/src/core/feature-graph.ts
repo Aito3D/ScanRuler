@@ -16,6 +16,8 @@ export interface Region {
   area: number
   box: { min: V; max: V }
   curved: boolean
+  /** The regions it joins across a smooth edge: strips of one surface. */
+  smooth?: number[]
 }
 export interface CurvedRun {
   regions: number[]

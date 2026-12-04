@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import puppeteer, { type Browser } from 'puppeteer-core'
-import type { ScanReadings } from '../core/feature-graph.ts'
+import type { CurvedRun, ScanReadings } from '../core/feature-graph.ts'
 import { chooseKind, fitBand, type Fit } from '../core/regions.ts'
 
 export const REPO = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
@@ -473,7 +473,10 @@ export function readingsFrom(scan: ScanInfo, qa: any, segment: any): ScanReading
     bounds: scan.bounds,
     noise: typeof qa?.noise?.median === 'number' ? qa.noise.median : null,
     notes: [...(Array.isArray(qa?.notes) ? qa.notes : []), ...(qa?.rims?.count ? [`${qa.rims.count} open rims, ${qa.rims.total} mm in all`] : [])],
-    regions: (segment?.regions ?? []).map((g: any) => ({ id: g.id, normal: g.normal, point: g.point, sigma: g.sigma, area: g.area, box: g.box, curved: Boolean(g.curved) })),
+    regions: (segment?.regions ?? []).map((g: any) => {
+      const smooth = (Array.isArray(g.neighbours) ? g.neighbours : []).filter((n: any) => n?.smooth).map((n: any) => n.id)
+      return { id: g.id, normal: g.normal, point: g.point, sigma: g.sigma, area: g.area, box: g.box, curved: Boolean(g.curved), ...(smooth.length ? { smooth } : {}) }
+    }),
     curvedRuns: (segment?.curvedRuns ?? []).map((c: any) => ({ regions: c.regions, area: c.area, ...(c.cylinder ? { cylinder: c.cylinder } : {}), ...(Array.isArray(c.along) ? { along: c.along } : {}) })),
   }
 }
@@ -500,12 +503,34 @@ function fitOf(kind: Fit['kind'], a: any): { id: unknown; fit: Fit | null } {
 export async function typeRuns(up: Upstream, readings: ScanReadings): Promise<void> {
   const band = fitBand(readings.noise)
   const diagonal = Math.hypot(...readings.bounds.max.map((v, k) => v - readings.bounds.min[k]))
-  const open = readings.curvedRuns.filter((r) => !r.cylinder && !r.along).sort((a, b) => b.area - a.area).slice(0, TYPED_RUNS_MAX)
-  for (const run of open) {
+  const open = readings.curvedRuns.filter((r) => !r.cylinder && !r.along).sort((a, b) => b.area - a.area)
+  // Runs whose strips join smoothly are one surface upstream cut apart (a cone comes out as a dozen slivers, and a
+  // sliver alone fits no cone): they are fitted together first, and each alone only if no one kind holds on all.
+  const runOf = new Map(open.flatMap((run) => run.regions.map((id) => [id, run] as const)))
+  const smooth = new Map(readings.regions.map((g) => [g.id, g.smooth ?? []]))
+  const grouped = new Set<CurvedRun>()
+  const groups: CurvedRun[][] = []
+  for (const first of open) {
+    if (grouped.has(first)) continue
+    const group = [first]
+    grouped.add(first)
+    for (const run of group) {
+      for (const next of run.regions.flatMap((id) => smooth.get(id) ?? []).flatMap((id) => runOf.get(id) ?? [])) {
+        if (grouped.has(next)) continue
+        grouped.add(next)
+        group.push(next)
+      }
+    }
+    if (group.length > 1) groups.push(group)
+  }
+  let rounds = 0
+  for (const set of [...groups, ...open.map((run) => [run])]) {
+    if (set.some((run) => run.fit)) continue
+    if (rounds++ >= TYPED_RUNS_MAX) break
     try {
-      // One checkpoint a run: a restore is refused once the history dropped old steps.
+      // One checkpoint a round: a restore is refused once the history dropped old steps.
       const mark = await up.call('history_checkpoint')
-      await up.call('scan_segment', { mark: run.regions, limit: 1 })
+      await up.call('scan_segment', { mark: set.flatMap((run) => run.regions), limit: 1 })
       const fits: Fit[] = []
       const made: unknown[] = []
       for (const kind of ['cone', 'sphere', 'torus'] as const) {
@@ -518,9 +543,9 @@ export async function typeRuns(up: Upstream, readings: ScanReadings): Promise<vo
         for (const element of made) await up.call('element_remove', { element }).catch(() => null)
       })
       const fit = chooseKind(fits, band, diagonal)
-      if (fit) run.fit = fit
+      if (fit) for (const run of set) run.fit = fit
     } catch {
-      // No such tool, a tab that hangs: the run stays freeform.
+      // No such tool, a tab that hangs: the runs stay freeform.
     }
   }
 }

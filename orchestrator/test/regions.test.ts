@@ -113,6 +113,43 @@ test('only the 30 largest runs are fitted', async () => {
   assert.deepEqual(r.curvedRuns.map((c) => Boolean(c.fit)), Array.from({ length: 35 }, (_, i) => i >= 5), 'the five smallest are left')
 })
 
+/** Three runs, the first two joined by a smooth edge between their strips 1 and 2: one surface upstream cut in two. */
+const slivers = (): ScanReadings => ({
+  ...readings([{ regions: [1], area: 10 }, { regions: [2], area: 9 }, { regions: [3], area: 8 }]),
+  regions: [1, 2, 3].map((id) => ({ id, normal: [0, 0, 1], point: [id, 0, 0], sigma: 0.04, area: 5, box: { min: [0, 0, 0], max: [1, 1, 1] }, curved: true, ...(id < 3 ? { smooth: [3 - id] } : {}) })),
+})
+
+test('runs joined by smooth edges are fitted together first: a sliver of a cone alone fits no cone', async () => {
+  const r = slivers()
+  // Upstream fits a cone on the two slivers together, and nothing on one alone.
+  let marked: unknown = null
+  const { up, calls } = fakeUpstream((c) => {
+    if (c.tool === 'scan_segment') marked = c.args?.mark
+    return c.tool === 'element_fit_marked' && (marked as number[]).length < 2 ? Promise.reject(new Error('no fit')) : threeFits(c)
+  })
+  await typeRuns(up, r)
+  assert.deepEqual(calls.filter((c) => c.tool === 'scan_segment').map((c) => c.args?.mark), [[1, 2], [3]], 'the pair once, then the run left alone')
+  assert.deepEqual(r.curvedRuns.map((c) => c.fit?.kind), ['cone', 'cone', undefined])
+})
+
+test('runs joined by smooth edges that no one kind fits are each tried alone', async () => {
+  const r = slivers()
+  let marked: unknown = null
+  const { up, calls } = fakeUpstream((c) => {
+    if (c.tool === 'scan_segment') marked = c.args?.mark
+    return c.tool === 'element_fit_marked' && (marked as number[]).length > 1 ? Promise.reject(new Error('no fit')) : threeFits(c)
+  })
+  await typeRuns(up, r)
+  assert.deepEqual(calls.filter((c) => c.tool === 'scan_segment').map((c) => c.args?.mark), [[1, 2], [1], [2], [3]])
+  assert.deepEqual(r.curvedRuns.map((c) => c.fit?.kind), ['cone', 'cone', 'cone'])
+})
+
+test('readingsFrom keeps which regions a region joins smoothly', () => {
+  const scan = { bounds: { min: [0, 0, 0], max: [1, 1, 1] } } as Parameters<typeof readingsFrom>[0]
+  const g = { id: 1, normal: [0, 0, 1], point: [0, 0, 0], sigma: 0.01, area: 1, box: box(0), neighbours: [{ id: 2, deg: 20, smooth: true }, { id: 3, deg: 90, smooth: false }] }
+  assert.deepEqual(readingsFrom(scan, null, { regions: [g, { ...g, id: 4, neighbours: [] }] }).regions.map((x) => x.smooth), [[2], undefined])
+})
+
 // ---- The regions of a job, and the graph ------------------------------------
 
 const box = (x: number) => ({ min: [x, 0, 0], max: [x + 1, 1, 1] })
