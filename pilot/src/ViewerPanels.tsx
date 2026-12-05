@@ -4,6 +4,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Histogram } from './deviation.ts'
 import type { ThicknessStats } from './thickness.ts'
+import type { ScanRegion } from '../../shared/src/journal.ts'
+import { regionHue } from './scene.ts'
 import { Icon } from './icons.tsx'
 import { t } from './locale.ts'
 import { COLORS, LIGHTINGS, MATERIALS, STYLES, type ColorPreset, type Look } from './look.ts'
@@ -279,12 +281,44 @@ export function ThicknessLegend({ stats, failed, minWall, setMinWall }: { stats:
   )
 }
 
-export type ScanColor = 'none' | 'deviation' | 'thickness'
-const COLORINGS: ScanColor[] = ['none', 'deviation', 'thickness']
+/** A region as one line: its type, the sizes that type has (mm), how far the scan strays from it. */
+export function regionLine(r: ScanRegion): string {
+  const name = t.regions.type[r.type]
+  if (r.type === 'freeform') return r.along ? `${name} · ${t.regions.extruded}` : name
+  const sizes =
+    r.type === 'cone' && r.halfAngleDeg !== undefined
+      ? [t.regions.halfAngle(r.halfAngleDeg.toFixed(1))]
+      : r.type === 'torus' && r.radius !== undefined && r.minor !== undefined
+        ? [t.regions.major(r.radius.toFixed(2)), t.regions.minor(r.minor.toFixed(2))]
+        : (r.type === 'cylinder' || r.type === 'sphere') && r.radius !== undefined
+          ? [t.regions.diameter((2 * r.radius).toFixed(2))]
+          : []
+  return [name, ...sizes, t.regions.sigma(r.sigma.toFixed(2))].join(' · ')
+}
+
+/** The regions' key: each type the scan has, in its hue, with how many. */
+export function RegionsLegend({ regions, failed }: { regions: ScanRegion[]; failed?: boolean }) {
+  const types = (Object.keys(t.regions.type) as ScanRegion['type'][]).map((type) => ({ type, n: regions.filter((r) => r.type === type).length })).filter((x) => x.n)
+  return (
+    <div className="legend regions-legend">
+      {types.map(({ type, n }) => (
+        <div key={type} className="regions-row">
+          <span className="swatch" style={{ background: `hsl(${360 * regionHue(type)} 55% 56%)` }} />
+          <span>{t.regions.type[type]}</span><span className="muted">{n}</span>
+        </div>
+      ))}
+      <small className="muted">{failed ? t.regions.failed : t.regions.legend}</small>
+    </div>
+  )
+}
+
+export type ScanColor = 'none' | 'deviation' | 'thickness' | 'regions'
+/** The colourings on offer: the regions only for a job that has them (none made before they were read). */
+export const colorings = (regions: boolean): ScanColor[] => ['none', 'deviation', 'thickness', ...(regions ? (['regions'] as const) : [])]
 
 /** What the scan is coloured by, at the end of the layers: the button turns the map last chosen on or off,
  *  the caret before it opens the choice of map. */
-export function ColorMenu({ color, last, set }: { color: ScanColor; last: Exclude<ScanColor, 'none'>; set: (c: ScanColor) => void }) {
+export function ColorMenu({ color, last, set, regions }: { color: ScanColor; last: Exclude<ScanColor, 'none'>; set: (c: ScanColor) => void; regions: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -298,20 +332,20 @@ export function ColorMenu({ color, last, set }: { color: ScanColor; last: Exclud
       window.removeEventListener('keydown', esc, true)
     }
   }, [open])
-  const shown = color === 'none' ? last : color
+  const shown = color !== 'none' ? color : last === 'regions' && !regions ? 'deviation' : last
   const name = (c: ScanColor) => (c === 'none' ? t.display.colorNone : t.show[c])
   return (
     <div className="color-menu" ref={root}>
       <button className={`color-caret${open ? ' open' : ''}`} onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} aria-label={t.display.colorPick} title={t.display.colorPick}>
         <Icon name="chevron" size={12} />
       </button>
-      <button className={color !== 'none' ? 'on' : ''} aria-pressed={color !== 'none'} onClick={() => set(color === 'none' ? last : 'none')} title={`${t.show[shown]} (${t.keys.layer[shown]})`}>
+      <button className={color !== 'none' ? 'on' : ''} aria-pressed={color !== 'none'} onClick={() => set(color === 'none' ? shown : 'none')} title={`${t.show[shown]} (${t.keys.layer[shown]})`}>
         <span className={`swatch swatch-${shown}`} />
         {t.show[shown]}
       </button>
       {open && (
         <div className="color-pop" role="menu" aria-label={t.display.colorPick}>
-          {COLORINGS.map((c) => (
+          {colorings(regions).map((c) => (
             <button
               key={c}
               role="menuitemradio"

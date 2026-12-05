@@ -5,6 +5,7 @@
 // compact JSON the planner reads in place of the mesh. Pure geometry: the
 // readings come in already taken off the scan (the adapter takes them).
 import type { FeatureGraph } from '../../../shared/src/journal.ts'
+import { typedRuns, type Fit } from './regions.ts'
 
 type V = number[]
 export interface Region {
@@ -15,11 +16,17 @@ export interface Region {
   area: number
   box: { min: V; max: V }
   curved: boolean
+  /** The regions it joins across a smooth edge: strips of one surface. */
+  smooth?: number[]
 }
 export interface CurvedRun {
   regions: number[]
   area: number
   cylinder?: { radius: number; axis: V; sigma: number }
+  /** The direction upstream says to extrude the run's profile along. */
+  along?: V
+  /** The cone, sphere or torus Eitri found the run to be (core/regions.ts); absent: none, or not looked for. */
+  fit?: Fit
 }
 export interface ScanReadings {
   bounds: { min: V; max: V }
@@ -27,6 +34,8 @@ export interface ScanReadings {
   notes: string[]
   regions: Region[]
   curvedRuns: CurvedRun[]
+  /** The typing of the curved runs was cut short: these readings are not kept for the next job on the scan. */
+  untyped?: true
 }
 
 const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -52,6 +61,25 @@ const PARALLEL = 0.999
 const MAX_PLANES = 40
 
 type Cyl = FeatureGraph['cylinders'][number] & { regionIds: number[] }
+
+/** Capped like the planes: the graph goes on the agent's command line. */
+const MAX_OF_A_KIND = 20
+/** The curved surfaces that are no cylinder, by kind; a kind with none is left out. */
+function curvedKinds(r: ScanReadings): Pick<FeatureGraph, 'cones' | 'spheres' | 'tori' | 'freeforms'> {
+  const runs = typedRuns(r)
+  const of = <T>(type: string, letter: string, row: (g: (typeof runs)[number]) => T) => {
+    const rows = runs.filter((g) => g.type === type).slice(0, MAX_OF_A_KIND).map((g, i) => ({ id: `${letter}${i + 1}`, ...row(g) }))
+    return rows.length ? rows : undefined
+  }
+  const fit = (g: (typeof runs)[number]) => ({ sigma: r4(g.sigma), area: Math.round(g.area * 10) / 10 })
+  const kinds = {
+    cones: of('cone', 'K', (g) => ({ apex: rv(g.point!), axis: rv(g.axis!), halfAngleDeg: r4(g.halfAngleDeg!), ...fit(g) })),
+    spheres: of('sphere', 'S', (g) => ({ center: rv(g.point!), radius: r4(g.radius!), ...fit(g) })),
+    tori: of('torus', 'T', (g) => ({ center: rv(g.point!), axis: rv(g.axis!), radius: r4(g.radius!), minor: r4(g.minor!), ...fit(g) })),
+    freeforms: of('freeform', 'F', (g) => ({ box: { min: rv(g.box.min), max: rv(g.box.max) }, area: Math.round(g.area * 10) / 10, ...(g.along ? { along: rv(g.along) } : {}) })),
+  }
+  return Object.fromEntries(Object.entries(kinds).filter(([, v]) => v)) as Pick<FeatureGraph, 'cones' | 'spheres' | 'tori' | 'freeforms'>
+}
 
 export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
   const byId = new Map(r.regions.map((g) => [g.id, g]))
@@ -224,6 +252,7 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
     // Capped like the extrusions: 40 planes make up to 780 pairs, and the graph goes on the agent's command line.
     symmetries: checked.map((s) => ({ ...s, normal: rv(s.normal), offset: r4(s.offset) })),
     patterns,
+    ...curvedKinds(r),
     // Said outright: a planner read rounded edges into the margin once.
     notes: [...r.notes, 'Plane boxes stop about 1 mm short of every edge (a margin of the segmentation, not a round or a chamfer): a round shows up as a cylinder or not at all.'],
   }

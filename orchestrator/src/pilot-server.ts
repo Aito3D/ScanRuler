@@ -14,6 +14,7 @@ import { limiter, made, runningMeshTasks } from './mesh-worker.ts'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { cachedDerived, cachedEvents, JOB_ID, jobState, type JournalEvent } from './journal.ts'
 import { keptSnapshots } from '../../shared/src/jobState.ts'
+import { fitBand } from './core/regions.ts'
 import { appendRequest, completeLines, NOTE_TEXT_MAX, parseRequest } from './inbox.ts'
 import { SCAN_EXTENSIONS } from './queue.ts'
 import type { Pricing, Settings } from './config.ts'
@@ -566,6 +567,17 @@ export async function startPilotServer({
         const dir = parts[1] === 'jobs' && parts[2] ? jobDir(parts[2]) : null
         if (!dir || !existsSync(dir)) return send(res, 404, '{"error":"no such job"}')
         if (parts[3] === 'scan.bin') return sendFile(req, res, await scanMesh(dir), undefined, 'no-cache')
+        // The scan's regions as Analyze left them, and which each vertex of scan.bin belongs to (a Uint16 each, 0: none).
+        if (parts[3] === 'regions.json' || parts[3] === 'regions.bin') {
+          const regionsPath = join(dir, 'regions.json')
+          if (!existsSync(regionsPath)) return send(res, 404, '{"error":"no regions"}')
+          if (parts[3] === 'regions.json') return sendFile(req, res, regionsPath, 'application/json', 'no-cache')
+          const bin = join(dir, 'regions.bin')
+          // Regions written again (the job started again) outdate the vertices sorted by the old ones.
+          if (statSync(bin, { throwIfNoEntry: false })?.mtimeMs! < statSync(regionsPath).mtimeMs) rmSync(bin, { force: true })
+          const noise = eventsOf(dir).filter((e): e is JournalEvent<'analysis.created'> => e.type === 'analysis.created').at(-1)?.data.graph.noise ?? null
+          return sendFile(req, res, await made(bin, { kind: 'regions', scanMeshPath: await scanMesh(dir), regionsPath, band: fitBand(noise) }), undefined, 'no-cache')
+        }
         if (parts[3] === 'model.step' && parts.length === 4) {
           const step = jobState(eventsOf(dir)).lastResult?.step
           if (!step || !ownFile(parts[2], step) || !existsSync(step)) return send(res, 404, '{"error":"no STEP yet"}')

@@ -37,7 +37,7 @@ export const t = {
     export: 'Export',
   } satisfies Record<Stage, string>,
 
-  show: { scan: 'Scan', model: 'Model', deviation: 'Deviation map', notes: 'Notes', thickness: 'Wall thickness' },
+  show: { scan: 'Scan', model: 'Model', deviation: 'Deviation map', notes: 'Notes', thickness: 'Wall thickness', regions: 'Regions' },
   draftNote: 'New note',
   fitView: 'Fit view',
   cube: { px: 'RIGHT', nx: 'LEFT', py: 'BACK', ny: 'FRONT', pz: 'TOP', nz: 'BOTTOM' },
@@ -79,6 +79,18 @@ export const t = {
     origin: 'Origin and X, Y, Z axes',
     picture: 'Save a picture of the view',
   },
+  regions: {
+    type: { plane: 'Plane', cylinder: 'Cylinder', cone: 'Cone', sphere: 'Sphere', torus: 'Torus', freeform: 'Freeform' },
+    extruded: 'extruded profile',
+    halfAngle: (deg: string) => `half-angle ${deg}°`,
+    diameter: (mm: string) => `Ø ${mm}`,
+    major: (mm: string) => `R ${mm}`,
+    minor: (mm: string) => `r ${mm}`,
+    sigma: (mm: string) => `σ ${mm}`,
+    legend: 'What the scan was read as, before the plan. Probe (P) a place for its sizes.',
+    none: 'not read as a region',
+    failed: 'The regions could not be loaded.',
+  },
   thickness: {
     computing: 'Working out the wall thickness…',
     failed: 'The wall thickness could not be worked out.',
@@ -93,7 +105,7 @@ export const t = {
   legendWithinHint: 'Counted on the points of the map as it is drawn here. The validation reviews the whole body its own way: its share can differ.',
   display: {
     layers: 'Layers',
-    colorPick: 'Colour the scan by: nothing, its deviation from the model, or its wall thickness',
+    colorPick: 'Colour the scan by: nothing, its deviation from the model, its wall thickness, or its regions (planes, cylinders, cones…)',
     colorNone: 'No colour',
     compare: 'Scan / model comparison',
     mode: { overlay: 'Overlay', curtain: 'Curtain', side: 'Side by side' },
@@ -114,7 +126,7 @@ export const t = {
   keys: {
     title: 'Keyboard shortcuts',
     esc: 'Esc',
-    layer: { scan: 'S', model: 'M', deviation: 'E', notes: 'N', thickness: 'T' },
+    layer: { scan: 'S', model: 'M', deviation: 'E', notes: 'N', thickness: 'T', regions: 'U' },
     list: [
       ['F', 'Fit view'],
       ['O', 'Perspective / orthographic'],
@@ -127,6 +139,7 @@ export const t = {
       ['S M E N', 'Scan, model, deviation map, notes'],
       ['V', 'Overlay, curtain, side by side'],
       ['T', 'Wall thickness map'],
+      ['U', 'Regions of the scan'],
       ['H', 'Out of tolerance only'],
       ['G', 'Grid'],
       ['A', 'Origin and axes'],

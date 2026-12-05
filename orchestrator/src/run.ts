@@ -13,6 +13,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path'
 import { CONTEXT_RENEW_TOKENS, contextTokens, forgetSession, outOfQuota, runAgent, runPlanner, weightedTokens, type AgentResult, type AuthMode } from './agent.ts'
 import { costOf, loadConfig, profileOf, type Config, type Pricing } from './config.ts'
 import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
+import { regionsOf } from './core/regions.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
 import { validate, type Validation } from './validate.ts'
@@ -21,7 +22,7 @@ import { betterModel, evaluate, excusePlaces, FAR_FROM_LIMIT_PCT, farFromLimit, 
 import { appendMetrics, readPin, runMetrics } from './metrics.ts'
 import type { BudgetHit } from './proxy.ts'
 import { Journal, JOB_ID, applyEvent, jobState, readJournal, type JournalEvent } from './journal.ts'
-import type { Criteria, Plan, RunMode } from '../../shared/src/journal.ts'
+import type { Criteria, FeatureGraph, Plan, RunMode } from '../../shared/src/journal.ts'
 import { watchInbox } from './inbox.ts'
 import { startProxy } from './proxy.ts'
 import {
@@ -231,7 +232,7 @@ function killLeftovers(runtimePath: string) {
 }
 
 /** Bumped when what readScan asks upstream for changes: readings cached before are then read again. */
-const ANALYZE_CACHE_VERSION = 2
+const ANALYZE_CACHE_VERSION = 3
 
 /** The scan's readings (scan_qa, scan_segment), cached by the scan's content and the app's build in
  *  jobs/.cache/analyze: a restart or a new job on the same scan skips them. The graph is made from them each
@@ -247,11 +248,29 @@ export async function cachedReadings(root: string, scan: string, build: string |
     // None yet, or unreadable: read again.
   }
   const readings = await read()
+  // Cut short, the typing is tried again by the next job rather than kept as it is.
+  if (readings.untyped) return { readings, cached: false }
   mkdirSync(dirname(path), { recursive: true })
   // Renamed into place: a reader never takes half a file for the readings.
   writeFileSync(`${path}.${process.pid}`, JSON.stringify(readings))
   renameSync(`${path}.${process.pid}`, path)
   return { readings, cached: false }
+}
+
+/** Writes the scan's regions to the job folder (regions.json, what the pilot shows) and says how many; null when
+ *  there is none or the file could not be written: the regions are for the eye, no job waits on them. */
+export function writeRegions(jobDir: string, readings: ScanReadings, graph: FeatureGraph): number | null {
+  try {
+    const regions = regionsOf(readings, graph)
+    if (!regions.length) return null
+    const path = join(jobDir, 'regions.json')
+    // Renamed into place: the pilot never reads half a file.
+    writeFileSync(`${path}.${process.pid}`, JSON.stringify(regions))
+    renameSync(`${path}.${process.pid}`, path)
+    return regions.length
+  } catch {
+    return null
+  }
 }
 
 async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<RunResult> {
@@ -397,11 +416,12 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       const t0 = Date.now()
       const { readings, cached } = await cachedReadings(o.root ?? REPO, scan, appVersion && `${appVersion}-${upstreamBuildId()}`, () => readScan(up, info))
       const graph = buildFeatureGraph(readings)
-      journal.append('analysis.created', { graph, ms: Date.now() - t0 })
+      const regions = writeRegions(jobDir, readings, graph)
+      journal.append('analysis.created', { graph, ms: Date.now() - t0, ...(regions ? { regions } : {}) })
       // No region at all is a reading that failed, not a part without faces: 28 real jobs planned blind on an answer upstream had spilled to a file.
       const read = readings.regions.length > 0
       if (!read) journal.append('progress.reported', { stage: 'analyze', message: 'the scan read as no region at all: the plan is made without the feature graph (check scan_segment, then npm --prefix orchestrator run sync:check)' })
-      journal.append('stage.finished', { stage: 'analyze', ok: read, info: { planes: graph.planes.length, cylinders: graph.cylinders.length, ...(cached ? { cached } : {}) } })
+      journal.append('stage.finished', { stage: 'analyze', ok: read, info: { planes: graph.planes.length, cylinders: graph.cylinders.length, ...Object.fromEntries((['cones', 'spheres', 'tori', 'freeforms'] as const).flatMap((k) => (graph[k]?.length ? [[k, graph[k].length]] : []))), ...(cached ? { cached } : {}) } })
 
       // Plan: one LLM call, from the graph, the tolerances and the notes left before the start.
       journal.append('stage.started', { stage: 'plan' })
