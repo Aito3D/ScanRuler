@@ -248,7 +248,7 @@ export const PROJECT_EXT = '.scanruler'
 /** Tools Eitri's own tool descriptions send the agent to. */
 export const FEATURE_LIST_TOOL = 'reverse_feature_list'
 export const BODY_REVIEW_TOOL = 'reverse_body_review'
-const BATCH_TOOL = 'scanruler_batch'
+export const BATCH_TOOL = 'scanruler_batch'
 
 /** The running app's version; null when it does not say. */
 export const upstreamVersion = async (up: Upstream): Promise<string | null> => (await up.call('session_state').catch(() => null))?.app?.version ?? null

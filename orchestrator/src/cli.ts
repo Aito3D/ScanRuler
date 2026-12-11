@@ -6,6 +6,7 @@
 // eitri pilot [--pilot-port n]    the pilot window alone, over the jobs on disk
 // eitri fixtures [--dir path]     synthetic scans
 // eitri regress [--agent mock|claude] [--auth m] [--only name] the end-to-end regression set
+// eitri bench --label v1 [--runs 3]  the per-version benchmark: three real scans, several runs each (costs tokens)
 // eitri prune                     done jobs' validation files and spare snapshot projects deleted
 // eitri sync-pin                  pin the upstream the checkout holds (after a green sync:check)
 import { readFileSync } from 'node:fs'
@@ -18,6 +19,7 @@ import { Queue, readJobs } from './queue.ts'
 import { loadConfig, saveSettings, settingsOf } from './config.ts'
 import { apiKeyConfigured, type AuthMode } from './agent.ts'
 import { benchFromJob, compareRegress, regress, regressTable, saveRegress } from './regress.ts'
+import { BENCH_DIR, benchReport, versionBefore, versionBench } from './version-bench.ts'
 import { pinUpstream } from './sync-check.ts'
 import { draftBrief } from './intake.ts'
 import { draftNote, type AssistRequest } from './assist.ts'
@@ -32,6 +34,7 @@ const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [-
        eitri fixtures [--dir path]
        eitri regress [--agent mock|claude] [--auth subscription|api_key] [--only name] [--model m] [--root dir] [--compare saved.json]
        eitri bench-add <jobId> [--root dir]     a real job's scan, brief, notes and result into fixtures/
+       eitri bench --label v1 [--runs n] [--agent mock|claude] [--auth m] [--compare bench.json]   three real scans, 3 runs each, beside the version before
        eitri prune [--root dir]                 room given back on every done job
        eitri sync-pin`
 
@@ -53,6 +56,8 @@ const { positionals, values } = parseArgs({
     inbox: { type: 'string' },
     only: { type: 'string' },
     compare: { type: 'string' },
+    label: { type: 'string' },
+    runs: { type: 'string', default: '3' },
   },
 })
 const [command, target] = positionals
@@ -136,6 +141,14 @@ if (command === 'regress') {
 } else if (command === 'bench-add') {
   if (!target) throw new Error('bench-add needs a job id')
   console.log(`fixture: ${benchFromJob(target, values.root)} (expectations in fixtures/expectations.json)`)
+} else if (command === 'bench') {
+  const agent = oneOf('agent', values.agent ?? 'claude', ['claude', 'mock'] as const)
+  const auth = values.auth ? oneOf('auth', values.auth, ['subscription', 'api_key'] as const) : 'subscription'
+  // The mock's figures say nothing of a version: kept out of the folder git holds.
+  const dir = agent === 'mock' ? join(REPO, 'outbox', 'bench') : BENCH_DIR
+  const v = await versionBench({ label: values.label ?? '', runs: Number(values.runs), agent, dir, config: { ...config, auth: { ...config.auth, mode: auth } }, log: (l) => console.error(`[eitri] ${l}`) })
+  console.log(benchReport(v, values.compare ? JSON.parse(readFileSync(values.compare, 'utf8')) : versionBefore(v, dir)))
+  console.log(`\nsaved: ${join(dir, `${v.label}.json`)}`)
 } else if (command === 'prune') {
   // Jobs that ended before pruning existed: the same room given back, for every job that is done.
   for (const { jobId, state } of readJobs(values.root)) if (state.status === 'done') console.log(`${jobId}: ${pruneJob(new Journal(journalOf(values.root, jobId)), join(values.root, 'jobs', jobId))} snapshot projects dropped`)

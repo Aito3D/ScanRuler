@@ -78,7 +78,8 @@ export function runMetrics(events: JournalEvent[], fromSeq: number, o: { jobId: 
     attempt: started?.data.attempt ?? 0,
     mode: started?.data.mode ?? (of(run, 'job.recovered').length ? 'recover' : 'fresh'),
     agent: o.agent,
-    model: turns.find((e) => e.data.model)?.data.model ?? null,
+    // The agent's, not the planning call's (turn 0).
+    model: (turns.find((e) => e.data.turn > 0 && e.data.model) ?? turns.find((e) => e.data.model))?.data.model ?? null,
     profile: o.profile,
     status: o.status,
     reason: end?.data.reason ?? of(run, 'job.failed').at(-1)?.data.error ?? null,

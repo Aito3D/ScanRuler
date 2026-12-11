@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
     "sync:check": "node src/sync-check.ts",
-    "regress": "node src/cli.ts regress"
+    "regress": "node src/cli.ts regress",
+    "bench": "node src/cli.ts bench"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",

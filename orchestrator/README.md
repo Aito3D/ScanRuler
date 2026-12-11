@@ -225,6 +225,23 @@ the earlier run, with how long the model took to come within 10 points of the sh
 profile asks for (*rough model*) and how many readings of the scan the agent took before that
 (*reads*); both are in `jobs/metrics.jsonl` too.
 
+### Benchmark of a version
+
+`caffeinate -i npm --prefix orchestrator run bench -- --label v1` runs three real scans
+three times each, one job at a time, on the subscription (about 3 h, $57 API equivalent;
+`--runs 1` for a quick look), and prints the version beside the one benched before
+(`--compare orchestrator/bench/<label>.json` for another). It needs the three scans in
+`fixtures/`. Each run's result, times, cost, stages and tools are kept in
+`orchestrator/bench/<label>.json`, to commit; the journals in `outbox/bench/<label>/`, local.
+
+- The middle run is compared. *better* and *worse* are said only when no run of one version
+  falls among the other's; with three runs each that still happens by chance one time in ten,
+  so one line alone proves little.
+- Stopped, or out of quota: the same command goes on from the last run saved, as long as the
+  commit, the settings and the scans are the same.
+- Leave the machine alone meanwhile, `serve` included: *machine load* says how busy it was.
+- `--agent mock` tries the command itself without tokens, saved in `outbox/bench/`.
+
 ## Tests
 
 ```bash

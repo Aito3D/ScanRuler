@@ -33,7 +33,7 @@ test('a run is summed from its own events only: success, turns, tokens, cost, ac
   assert.equal(m.turns, 2, 'the planner call (turn 0) is not an agent turn')
   assert.deepEqual(m.tokens, { input: 11, output: 7, cacheRead: 100, cacheCreation: 20 })
   assert.equal(m.costUsd, 0.25)
-  assert.equal(m.model, 'p')
+  assert.equal(m.model, 'm', 'the model that built it, not the planner’s')
   assert.equal(m.criteriaMet, true)
   assert.equal(m.accepted, false)
   const a = runMetrics(accepted, 4, { jobId: 'j', scan: '/s.stl', agent: 'claude', profile: 'usine', status: 'done', durationMs: 1, appVersion: null })
