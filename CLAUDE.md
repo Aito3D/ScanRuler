@@ -67,7 +67,7 @@ npm --prefix pilot run dev                    # pilot with hot reload, proxied t
 npm --prefix orchestrator run sync:check      # after merging upstream
 npm --prefix orchestrator run regress         # fixtures with the mock agent
 npm --prefix orchestrator run eitri -- bench-add <jobId>   # a real job into the fixtures (quality bench)
-npm --prefix orchestrator run bench -- --label v1          # benchmark of a major version: real agent, ~3 h (orchestrator/README.md)
+npm --prefix orchestrator run bench -- --label v1          # benchmark of a major version: real agent, ~1 h, only when the person asks (orchestrator/README.md)
 ```
 
 The pilot server on 7420 serves the **built** `pilot/dist`: after editing

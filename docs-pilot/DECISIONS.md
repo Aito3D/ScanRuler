@@ -270,8 +270,11 @@ and once with the sheet, the aligned feature graph in both:
   sections itself and took 156 to 197 s, against 141 to 204 s without.
 - **All three parts came out closer with the sheet** (+0.4 to +2.9 points). One run
   each does not tell that from chance, so it is a reason to run it again, not to keep it.
-- **The 3855 s is not the sheet's doing as far as the journal shows**: that run had its
-  rough model at 623 s, then single model edits took up to 242 s each until the time
-  limit. Why the edits became that slow was not looked into.
+- **The 3855 s began right after 72 teeth were cut, not with the sheet's absence as far as
+  the journal shows**: that run cut them straight into the finished body at 768 s. Edits and
+  checks took 0 to 20 s before and mostly 30 to 60 s after, one fillet 242 s. The run with
+  the sheet has the same 72 teeth, cut into the ring alone and then joined to the body, and
+  stayed at 13 s or less a call. A likely cause, from one run each; other work on the
+  machine was not recorded. Not tested apart.
 - The feature graph in the aligned frame, the restart from the aligned scan and the
   metrics stay. Journals: `outbox/regress/2026-12-11-sheet-bench/` (local).

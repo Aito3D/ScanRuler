@@ -6,7 +6,7 @@
 // eitri pilot [--pilot-port n]    the pilot window alone, over the jobs on disk
 // eitri fixtures [--dir path]     synthetic scans
 // eitri regress [--agent mock|claude] [--auth m] [--only name] the end-to-end regression set
-// eitri bench --label v1 [--runs 3]  the per-version benchmark: three real scans, several runs each (costs tokens)
+// eitri bench --label v1 [--runs 1]  the per-version benchmark: three real scans, once each unless asked (costs tokens)
 // eitri prune                     done jobs' validation files and spare snapshot projects deleted
 // eitri sync-pin                  pin the upstream the checkout holds (after a green sync:check)
 import { readFileSync } from 'node:fs'
@@ -34,7 +34,7 @@ const USAGE = `usage: eitri run <scan> [--profile name] [--agent claude|mock] [-
        eitri fixtures [--dir path]
        eitri regress [--agent mock|claude] [--auth subscription|api_key] [--only name] [--model m] [--root dir] [--compare saved.json]
        eitri bench-add <jobId> [--root dir]     a real job's scan, brief, notes and result into fixtures/
-       eitri bench --label v1 [--runs n] [--agent mock|claude] [--auth m] [--compare bench.json]   three real scans, 3 runs each, beside the version before
+       eitri bench --label v1 [--runs n] [--agent mock|claude] [--auth m] [--compare bench.json]   three real scans, 1 run each, beside the version before
        eitri prune [--root dir]                 room given back on every done job
        eitri sync-pin`
 
@@ -57,7 +57,7 @@ const { positionals, values } = parseArgs({
     only: { type: 'string' },
     compare: { type: 'string' },
     label: { type: 'string' },
-    runs: { type: 'string', default: '3' },
+    runs: { type: 'string', default: '1' },
   },
 })
 const [command, target] = positionals

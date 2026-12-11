@@ -4,10 +4,11 @@
 **Why.** To see whether Eitri gets more efficient from one version to the next,
 and which tool or stage moved.
 
-**Approved 2026-12-11.** Three runs of each scan per version, the middle result
-compared; a subscription run, about 3 h and $57 API equivalent.
+**Approved 2026-12-11.** One run of each scan per version (first set at three, lowered
+the same day), about 1 h and $19 API equivalent on the subscription; more with `--runs`,
+the middle result then compared. Started only when the person asks.
 
-**Command.** `npm --prefix orchestrator run bench -- --label v1 [--runs 3]`. It runs
+**Command.** `npm --prefix orchestrator run bench -- --label v1 [--runs 1]`. It runs
 `Mesh_Project_20261128213703`, `Support_camera` and `Mesh_Project_20260921111303`, one
 job at a time (two at once would slow each other), through `regress`.
 

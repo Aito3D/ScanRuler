@@ -228,13 +228,13 @@ profile asks for (*rough model*) and how many readings of the scan the agent too
 ### Benchmark of a version
 
 `caffeinate -i npm --prefix orchestrator run bench -- --label v1` runs three real scans
-three times each, one job at a time, on the subscription (about 3 h, $57 API equivalent;
-`--runs 1` for a quick look), and prints the version beside the one benched before
+once each, one job at a time, on the subscription (about 1 h, $19 API equivalent), and prints the version beside the one benched before
 (`--compare orchestrator/bench/<label>.json` for another). It needs the three scans in
 `fixtures/`. Each run's result, times, cost, stages and tools are kept in
 `orchestrator/bench/<label>.json`, to commit; the journals in `outbox/bench/<label>/`, local.
 
-- The middle run is compared. *better* and *worse* are said only when no run of one version
+- One run each shows large changes only. `--runs 3` with the same label adds two more to it.
+- With several runs, the middle one is compared. *better* and *worse* are said only when no run of one version
   falls among the other's; with three runs each that still happens by chance one time in ten,
   so one line alone proves little.
 - Stopped, or out of quota: the same command goes on from the last run saved, as long as the
