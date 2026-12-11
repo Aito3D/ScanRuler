@@ -27,7 +27,7 @@ const git = (...args: string[]) => {
 /** Where the checkout stands: the upstream commit it holds, against the pin and upstream's head. */
 export function upstreamStatus() {
   const pin = readPin()
-  const held = git('merge-base', 'HEAD', 'upstream-main') ?? git('merge-base', 'HEAD', 'upstream/main')
+  const held = git('merge-base', 'HEAD', 'upstream/main')
   const head = git('rev-parse', 'upstream/main')
   const count = (a: string | null | undefined, b: string | null | undefined) => (a && b ? Number(git('rev-list', '--count', `${a}..${b}`) ?? NaN) : NaN)
   return {
@@ -44,7 +44,7 @@ export function upstreamStatus() {
 /** Pins the upstream the checkout holds now: run once sync:check is green. */
 export function pinUpstream(): string {
   const s = upstreamStatus()
-  if (!s.held) throw new Error('No upstream-main branch to pin: git fetch upstream && git branch upstream-main upstream/main')
+  if (!s.held) throw new Error('No upstream/main to pin: git fetch upstream')
   const pin = { upstream: 'CNCKitchen/ScanRuler', commit: s.held, appVersion: s.appVersion, mcpVersion: JSON.parse(readFileSync(join(REPO, 'mcp/package.json'), 'utf8')).version, pinnedOn: new Date().toISOString().slice(0, 10) }
   writeFileSync(PIN_PATH, `${JSON.stringify(pin, null, 2)}\n`)
   return `${pin.commit.slice(0, 7)} (${pin.appVersion})`

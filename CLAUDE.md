@@ -37,7 +37,7 @@ The fork also carries deliberate edits in upstream files (`mcp/`, `src/`,
 an upstream merge can conflict there.
 
 Remotes: `origin` is the Aito3D fork, `upstream` is CNCKitchen/ScanRuler.
-`upstream-main` mirrors `upstream/main`; the work branch `main` merges from it,
+The only branch, `main`, merges from `upstream/main`,
 never rebases (procedure in docs-pilot/SYNC.md).
 
 **Fork rule:** Eitri code lives only in its own folders. Upstream names are known

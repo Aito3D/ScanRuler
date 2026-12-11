@@ -277,4 +277,6 @@ and once with the sheet, the aligned feature graph in both:
   stayed at 13 s or less a call. A likely cause, from one run each; other work on the
   machine was not recorded. Not tested apart.
 - The feature graph in the aligned frame, the restart from the aligned scan and the
-  metrics stay. Journals: `outbox/regress/2026-12-11-sheet-bench/` (local).
+  metrics stay. Jobs and models: `outbox/bench/` (local).
+- **One branch, `main`**: the `upstream-main` mirror is gone, `sync:check` and the merge use the
+  remote's `upstream/main` (SYNC.md).
