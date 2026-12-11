@@ -4,8 +4,8 @@
 // (docs-pilot/specs/2026-12-11-version-bench-design.md).
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { loadavg, tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { loadavg } from 'node:os'
 import { join } from 'node:path'
 import { journalSpend } from './billing.ts'
 import type { Config } from './config.ts'
@@ -16,6 +16,8 @@ import { batchedTools, BATCH_TOOL, REPO } from './upstream-adapter/index.ts'
 
 export const BENCH_SCANS = ['Mesh_Project_20261128213703', 'Support_camera', 'Mesh_Project_20260921111303']
 export const BENCH_DIR = join(REPO, 'orchestrator', 'bench')
+/** The jobs of every version, models and all: one folder, so one window shows them side by side. */
+export const BENCH_ROOT = join(REPO, 'outbox', 'bench')
 
 /** `grouped`: calls made inside a batch, which is timed as a whole under its own name. `chars`: of the answers as the
  *  journal keeps them (16,000 characters each at most). */
@@ -31,6 +33,8 @@ export interface ToolUse {
 export interface BenchRun {
   scan: string
   run: number
+  /** Its job in outbox/bench/, to open in the window. */
+  job: string
   status: string
   /** The machine's load over the run's last 15 minutes: other work on it slows a run. */
   load: number
@@ -61,7 +65,7 @@ export interface BenchVersion {
 }
 
 /** A run from its whole journal, so a job carried on after a lost connection counts in full. */
-export function benchRun(events: JournalEvent[], o: { scan: string; run: number; status: string; load: number }, pricing: Config['pricing']): BenchRun {
+export function benchRun(events: JournalEvent[], o: Pick<BenchRun, 'scan' | 'run' | 'job' | 'status' | 'load'>, pricing: Config['pricing']): BenchRun {
   const stages: Record<string, number> = {}
   const tools: Record<string, ToolUse> = {}
   const tool = (name: string) => (tools[name] ??= { calls: 0, grouped: 0, ms: 0, maxMs: 0, failed: 0, chars: 0 })
@@ -245,13 +249,12 @@ export function versionBefore(v: BenchVersion, dir = BENCH_DIR): BenchVersion | 
 }
 
 /** Every scan `runs` times, one job at a time, saved after each: called again, it goes on where it stopped. */
-export async function versionBench(o: { label: string; runs: number; agent: 'mock' | 'claude'; config: Config; dir?: string; logs?: string; log?: (s: string) => void; commit?: string; fingerprint?: (scan: string) => string; regress?: typeof regress }): Promise<BenchVersion> {
+export async function versionBench(o: { label: string; runs: number; agent: 'mock' | 'claude'; config: Config; dir?: string; root?: string; log?: (s: string) => void; commit?: string; fingerprint?: (scan: string) => string; regress?: typeof regress }): Promise<BenchVersion> {
   if (!/^\w[\w.-]*$/.test(o.label)) throw new Error('bench: --label is a name such as v1 (letters, digits, dots and dashes)')
   if (!Number.isInteger(o.runs) || o.runs < 1) throw new Error('bench: --runs is a whole number, 1 or more')
   const dir = o.dir ?? BENCH_DIR
-  const logs = join(o.logs ?? join(REPO, 'outbox', 'bench'), o.label)
+  const root = o.root ?? BENCH_ROOT
   mkdirSync(dir, { recursive: true })
-  mkdirSync(logs, { recursive: true })
   const path = join(dir, `${o.label}.json`)
   const { models: _, ...agent } = o.config.agent
   const now: BenchVersion = {
@@ -270,20 +273,19 @@ export async function versionBench(o: { label: string; runs: number; agent: 'moc
     for (const scan of BENCH_SCANS) {
       if (v.runs.some((r) => r.scan === scan && r.run === run)) continue
       o.log?.(`${o.label}: ${scan}, run ${run} of ${o.runs}`)
-      const root = mkdtempSync(join(tmpdir(), 'eitri-bench-'))
-      try {
-        const [r] = await (o.regress ?? regress)({ agent: o.agent, only: scan, config: o.config, root, log: o.log })
-        const journal = join(root, 'jobs', readdirSync(join(root, 'jobs'), { withFileTypes: true }).find((d) => d.isDirectory() && !d.name.startsWith('.'))!.name, 'journal.jsonl')
-        copyFileSync(journal, join(logs, `${scan}-${run}.jsonl`))
-        const done = benchRun(readJournal(journal), { scan, run, status: r.metrics?.status ?? 'failed', load: +loadavg()[2].toFixed(1) }, o.config.pricing)
-        // Its figures say when the quota ran out, not how good the version is.
-        if (/credit exhausted/i.test(done.reason ?? '')) throw new Error(`bench: the usage limit was reached. ${v.runs.length} runs are saved: the same command goes on from there once it is back`)
-        v.appVersion = r.metrics?.upstream.appVersion ?? v.appVersion
-        v.runs.push(done)
-        writeFileSync(path, `${JSON.stringify(v, null, 1)}\n`)
-      } finally {
-        rmSync(root, { recursive: true, force: true })
+      // Read again by every run, or the later ones would look faster.
+      rmSync(join(root, 'jobs', '.cache'), { recursive: true, force: true })
+      const [r] = await (o.regress ?? regress)({ agent: o.agent, only: scan, config: o.config, root, tag: `${o.label}-run${run}`, log: o.log })
+      const job = r.jobId!
+      const done = benchRun(readJournal(join(root, 'jobs', job, 'journal.jsonl')), { scan, run, job, status: r.metrics?.status ?? 'failed', load: +loadavg()[2].toFixed(1) }, o.config.pricing)
+      // Its figures say when the quota ran out, not how good the version is.
+      if (/credit exhausted/i.test(done.reason ?? '')) {
+        for (const d of ['jobs', 'outbox']) rmSync(join(root, d, job), { recursive: true, force: true })
+        throw new Error(`bench: the usage limit was reached. ${v.runs.length} runs are saved: the same command goes on from there once it is back`)
       }
+      v.appVersion = r.metrics?.upstream.appVersion ?? v.appVersion
+      v.runs.push(done)
+      writeFileSync(path, `${JSON.stringify(v, null, 1)}\n`)
     }
   return v
 }

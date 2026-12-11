@@ -3,7 +3,7 @@
 // stopped going on where it was.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadConfig } from '../src/config.ts'
@@ -33,7 +33,7 @@ test('a run is read off its journal: time per stage, and each tool with its call
     at(34, 'usage.recorded', { usage: { input_tokens: 10, output_tokens: 5 }, model: 'm', turn: 1, total: true, costUsd: 2.5 }),
     at(35, 'job.finished', { status: 'done', step: '/a', project: '/b', durationMs: 1, reason: 'no /Users/me/x.stl there' }),
   ]
-  const r = benchRun(events, { scan: 's', run: 1, status: 'done', load: 3 }, config.pricing)
+  const r = benchRun(events, { scan: 's', run: 1, status: 'done', load: 3, job: 'j' }, config.pricing)
   assert.deepEqual(r.stages, { study: 15_000, build: 18_000 }, 'a stage entered twice is summed, the last one ends with the job')
   assert.deepEqual(r.tools, {
     section_cut: { calls: 2, grouped: 1, ms: 7000, maxMs: 5000, failed: 1, chars: 8 },
@@ -45,7 +45,7 @@ test('a run is read off its journal: time per stage, and each tool with its call
   assert.doesNotMatch(JSON.stringify(r), /\/s\.stl|Users/, 'no path of this machine in a file kept in git')
 })
 
-const run = (scan: string, n: number, o: Partial<BenchRun> = {}): BenchRun => ({ scan, run: n, status: 'needs_review', load: 2, reason: null, withinPct: 90, p99: 0.5, volumeErrorPct: 1, features: 20, durationMs: 600_000, roughModelMs: 300_000, readsBeforeRough: 50, costUsd: 5, tokens: 1_000_000, turns: 40, stages: { build: 400_000 }, tools: { section_cut: { calls: 10, grouped: 5, ms: 20_000, maxMs: 4000, failed: 0, chars: 100 } }, ...o })
+const run = (scan: string, n: number, o: Partial<BenchRun> = {}): BenchRun => ({ scan, run: n, job: 'j', status: 'needs_review', load: 2, reason: null, withinPct: 90, p99: 0.5, volumeErrorPct: 1, features: 20, durationMs: 600_000, roughModelMs: 300_000, readsBeforeRough: 50, costUsd: 5, tokens: 1_000_000, turns: 40, stages: { build: 400_000 }, tools: { section_cut: { calls: 10, grouped: 5, ms: 20_000, maxMs: 4000, failed: 0, chars: 100 } }, ...o })
 const version = (label: string, runs: BenchRun[], o: Partial<BenchVersion> = {}): BenchVersion => ({ label, commit: 'abc', appVersion: '1', date: '2026-01-01T00:00:00Z', settings: { agent: { model: 'm', effort: null } }, scans: { a: 'h' }, runs, ...o })
 const line = (report: string, start: RegExp) => report.split('\n').find((l) => start.test(l.trim())) ?? ''
 
@@ -94,33 +94,42 @@ test('a failed run is said, and left out of the middle; changed settings and sca
   assert.doesNotMatch(report, /agent\.effort/)
 })
 
-/** A stand-in for regress: a job's journal in the root given, as a real run leaves it. */
-const fakeRegress = (calls: string[], reason?: (n: number) => string | undefined) => async (o: { only?: string; root?: string }): Promise<RegressResult[]> => {
+/** A stand-in for regress: a job's folder in the root given, as a real run leaves it. */
+const fakeRegress = (calls: string[], reason?: (n: number) => string | undefined) => async (o: { only?: string; root?: string; tag?: string }): Promise<RegressResult[]> => {
+  assert.ok(!existsSync(join(o.root!, 'jobs', '.cache')), 'the scan is analysed again by every run: its time is measured')
   calls.push(o.only!)
   const why = reason?.(calls.length)
-  const j = new Journal(join(o.root!, 'jobs', 'J', 'journal.jsonl'))
+  const jobId = `t-${o.only}-${o.tag}`
+  const j = new Journal(join(o.root!, 'jobs', jobId, 'journal.jsonl'))
+  mkdirSync(join(o.root!, 'jobs', '.cache'))
+  mkdirSync(join(o.root!, 'outbox', jobId), { recursive: true })
   j.append('job.started', { mode: 'fresh', attempt: 1 })
   j.append('job.finished', { status: 'needs_review', step: '/a', project: '/b', durationMs: 1, ...(why ? { reason: why } : {}) })
-  return [{ fixture: o.only!, ok: true, checks: [], metrics: { jobId: 'J', status: 'needs_review', reason: why ?? null, upstream: { appVersion: '9', pinned: null } } as RegressResult['metrics'] }]
+  return [{ fixture: o.only!, jobId, ok: true, checks: [], metrics: { jobId, status: 'needs_review', reason: why ?? null, upstream: { appVersion: '9', pinned: null } } as RegressResult['metrics'] }]
 }
 
-test('every scan runs as often as asked, its journal kept; a bench the usage limit stopped goes on where it was', async () => {
-  const [dir, logs] = [mkdtempSync(join(tmpdir(), 'eitri-vb-')), mkdtempSync(join(tmpdir(), 'eitri-vb-'))]
-  const o = { label: 'v1', runs: 2, agent: 'claude' as const, config, dir, logs, commit: 'abc', fingerprint: () => 'h' }
+test('every scan runs as often as asked, its job kept to be looked at; a bench the usage limit stopped goes on where it was', async () => {
+  const [dir, root] = [mkdtempSync(join(tmpdir(), 'eitri-vb-')), mkdtempSync(join(tmpdir(), 'eitri-vb-'))]
+  const o = { label: 'v1', runs: 2, agent: 'claude' as const, config, dir, root, commit: 'abc', fingerprint: () => 'h' }
+  const jobs = (under: string) => readdirSync(join(root, under)).filter((d) => !d.startsWith('.')).sort()
   const first: string[] = []
   await assert.rejects(versionBench({ ...o, regress: fakeRegress(first, (n) => (n === 3 ? 'credit exhausted' : undefined)) }), /usage limit.*same command/s)
   assert.deepEqual(first, BENCH_SCANS, 'one round of every scan before the next')
   assert.equal((JSON.parse(readFileSync(join(dir, 'v1.json'), 'utf8')) as BenchVersion).runs.length, 2, 'the run cut short is not kept')
+  assert.deepEqual([jobs('jobs').length, jobs('outbox').length], [2, 2], 'nor shown among the others')
   const rest: string[] = []
   const v = await versionBench({ ...o, regress: fakeRegress(rest) })
   assert.deepEqual(rest, [BENCH_SCANS[2], ...BENCH_SCANS])
   assert.equal(v.runs.length, 6)
   assert.equal(v.appVersion, '9')
   assert.ok(v.runs.every((r) => r.load >= 0))
-  assert.equal(readdirSync(join(logs, 'v1')).length, 6)
-  assert.ok(existsSync(join(logs, 'v1', `${BENCH_SCANS[0]}-2.jsonl`)))
+  const names = [1, 2].flatMap((n) => BENCH_SCANS.map((s) => `t-${s}-v1-run${n}`)).sort()
+  assert.deepEqual(jobs('jobs'), names, 'named after the version and the run, for the window')
+  assert.deepEqual(v.runs.map((r) => r.job).sort(), names)
+  await versionBench({ ...o, label: 'v2', runs: 1, regress: fakeRegress([]) })
+  assert.equal(jobs('jobs').length, 9, 'two versions side by side in one folder')
   await assert.rejects(versionBench({ ...o, commit: 'def', regress: fakeRegress([]) }), /v1.*abc.*another --label/s)
   await assert.rejects(versionBench({ ...o, config: { ...config, agent: { ...config.agent, effort: 'low' } }, regress: fakeRegress([]) }), /agent\.effort.*another --label/s)
   await assert.rejects(versionBench({ ...o, label: '../x', regress: fakeRegress([]) }), /--label/)
-  await assert.rejects(versionBench({ ...o, label: 'v2', runs: 0, regress: fakeRegress([]) }), /--runs/)
+  await assert.rejects(versionBench({ ...o, label: 'v3', runs: 0, regress: fakeRegress([]) }), /--runs/)
 })

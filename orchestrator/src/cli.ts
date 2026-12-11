@@ -19,7 +19,7 @@ import { Queue, readJobs } from './queue.ts'
 import { loadConfig, saveSettings, settingsOf } from './config.ts'
 import { apiKeyConfigured, type AuthMode } from './agent.ts'
 import { benchFromJob, compareRegress, regress, regressTable, saveRegress } from './regress.ts'
-import { BENCH_DIR, benchReport, versionBefore, versionBench } from './version-bench.ts'
+import { BENCH_DIR, BENCH_ROOT, benchReport, versionBefore, versionBench } from './version-bench.ts'
 import { pinUpstream } from './sync-check.ts'
 import { draftBrief } from './intake.ts'
 import { draftNote, type AssistRequest } from './assist.ts'
@@ -144,11 +144,12 @@ if (command === 'regress') {
 } else if (command === 'bench') {
   const agent = oneOf('agent', values.agent ?? 'claude', ['claude', 'mock'] as const)
   const auth = values.auth ? oneOf('auth', values.auth, ['subscription', 'api_key'] as const) : 'subscription'
-  // The mock's figures say nothing of a version: kept out of the folder git holds.
-  const dir = agent === 'mock' ? join(REPO, 'outbox', 'bench') : BENCH_DIR
-  const v = await versionBench({ label: values.label ?? '', runs: Number(values.runs), agent, dir, config: { ...config, auth: { ...config.auth, mode: auth } }, log: (l) => console.error(`[eitri] ${l}`) })
+  // The mock's figures and models say nothing of a version: kept apart.
+  const mock = join(REPO, 'outbox', 'bench-mock')
+  const [dir, root] = agent === 'mock' ? [mock, mock] : [BENCH_DIR, BENCH_ROOT]
+  const v = await versionBench({ label: values.label ?? '', runs: Number(values.runs), agent, dir, root, config: { ...config, auth: { ...config.auth, mode: auth } }, log: (l) => console.error(`[eitri] ${l}`) })
   console.log(benchReport(v, values.compare ? JSON.parse(readFileSync(values.compare, 'utf8')) : versionBefore(v, dir)))
-  console.log(`\nsaved: ${join(dir, `${v.label}.json`)}`)
+  console.log(`\nsaved: ${join(dir, `${v.label}.json`)}\nto see the models: npm --prefix orchestrator run eitri -- pilot --root ${root} --pilot-port 7421`)
 } else if (command === 'prune') {
   // Jobs that ended before pruning existed: the same room given back, for every job that is done.
   for (const { jobId, state } of readJobs(values.root)) if (state.status === 'done') console.log(`${jobId}: ${pruneJob(new Journal(journalOf(values.root, jobId)), join(values.root, 'jobs', jobId))} snapshot projects dropped`)

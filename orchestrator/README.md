@@ -231,7 +231,13 @@ profile asks for (*rough model*) and how many readings of the scan the agent too
 once each, one job at a time, on the subscription (about 1 h, $19 API equivalent), and prints the version beside the one benched before
 (`--compare orchestrator/bench/<label>.json` for another). It needs the three scans in
 `fixtures/`. Each run's result, times, cost, stages and tools are kept in
-`orchestrator/bench/<label>.json`, to commit; the journals in `outbox/bench/<label>/`, local.
+`orchestrator/bench/<label>.json`, to commit.
+
+The jobs themselves stay in `outbox/bench/`, models included (local, 1 to 1.5 GB a version), to
+judge by eye: `npm --prefix orchestrator run eitri -- pilot --root "$PWD/outbox/bench" --pilot-port 7421`
+from the repository shows every version in one window, jobs named such as `Support_camera-v1-run1`. That
+window has no queue: it shows, and takes no note nor approval. To make room, delete a version's
+folders in `outbox/bench/jobs/` and `outbox/bench/outbox/`.
 
 - One run each shows large changes only. `--runs 3` with the same label adds two more to it.
 - With several runs, the middle one is compared. *better* and *worse* are said only when no run of one version
@@ -240,7 +246,7 @@ once each, one job at a time, on the subscription (about 1 h, $19 API equivalent
 - Stopped, or out of quota: the same command goes on from the last run saved, as long as the
   commit, the settings and the scans are the same.
 - Leave the machine alone meanwhile, `serve` included: *machine load* says how busy it was.
-- `--agent mock` tries the command itself without tokens, saved in `outbox/bench/`.
+- `--agent mock` tries the command itself without tokens, saved in `outbox/bench-mock/`.
 
 ## Tests
 

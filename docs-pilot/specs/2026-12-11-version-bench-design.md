@@ -17,7 +17,8 @@ machine: label, commit, app version, date, settings, a fingerprint of each scan 
 brief, and per run: the result (within, p99, volume error, features), total time, time
 to the first close model, readings before it, cost, tokens, turns, machine load, time per
 stage, and per tool its calls, calls inside groups, total and slowest time, failures and answer
-size. Journals go to `outbox/bench/<label>/`, local.
+size. The jobs stay whole in
+`outbox/bench/`, local, so a person can judge the models by eye, every version in one pilot window.
 
 **Shown.** Per scan, per stage and per tool, the middle value beside the previous
 version's. *better* or *worse* is said only when the two versions' runs do not overlap;

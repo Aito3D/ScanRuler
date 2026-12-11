@@ -94,6 +94,7 @@ export const SYNTHETIC: Record<string, Expectation> = {
 
 export interface RegressResult {
   fixture: string
+  jobId?: string
   ok: boolean
   checks: { what: string; ok: boolean; got: unknown; want: unknown }[]
   metrics: RunMetrics | null
@@ -113,7 +114,7 @@ export function fixtureSet(dir = join(REPO, 'fixtures')): { name: string; path: 
   return [...synthetic, ...own]
 }
 
-export async function regress(o: { agent: 'mock' | 'claude'; only?: string; model?: string; config?: Config; root?: string; log?: (s: string) => void }): Promise<RegressResult[]> {
+export async function regress(o: { agent: 'mock' | 'claude'; only?: string; model?: string; config?: Config; root?: string; /** Added to the jobs' names. */ tag?: string; log?: (s: string) => void }): Promise<RegressResult[]> {
   const config = o.config ?? loadConfig()
   const results: RegressResult[] = []
   for (const f of fixtureSet().filter((x) => !o.only || x.name.includes(o.only))) {
@@ -121,10 +122,10 @@ export async function regress(o: { agent: 'mock' | 'claude'; only?: string; mode
     const root = o.root ?? mkdtempSync(join(tmpdir(), 'eitri-regress-'))
     o.log?.(`${f.name}: running (${o.agent})`)
     try {
-      const r = await runJob(f.path, { agent: o.agent, auth: config.auth.mode, root, config, profile: f.expect.profile, brief: f.expect.brief, excuses: f.expect.excuses, model: o.model, agentEnv: o.agent === 'mock' ? f.expect.mockEnv : undefined })
+      const r = await runJob(f.path, { agent: o.agent, auth: config.auth.mode, root, config, source: o.tag && `${f.name}-${o.tag}${extname(f.path)}`, profile: f.expect.profile, brief: f.expect.brief, excuses: f.expect.excuses, model: o.model, agentEnv: o.agent === 'mock' ? f.expect.mockEnv : undefined })
       const events = readJournal(join(r.jobDir, 'journal.jsonl'))
       const graph = (events.find((e) => e.type === 'analysis.created') as JournalEvent<'analysis.created'> | undefined)?.data.graph
-      const metrics = readMetrics(root).at(-1) ?? null
+      const metrics = readMetrics(root).findLast((m) => m.jobId === r.jobId) ?? null
       const checks: RegressResult['checks'] = []
       const check = (what: string, got: unknown, want: unknown, ok = got === want) => checks.push({ what, ok, got, want })
       const wantStatus = o.agent === 'mock' ? f.expect.mockStatus : f.expect.status
@@ -139,7 +140,7 @@ export async function regress(o: { agent: 'mock' | 'claude'; only?: string; mode
       if (o.agent === 'claude' && f.expect.reference) checks.push(...referenceChecks(resultReadings(events), f.expect.reference))
       const ok = checks.every((c) => c.ok)
       o.log?.(`${f.name}: ${ok ? 'ok' : 'FAILED'} (${r.status})`)
-      results.push({ fixture: f.name, ok, checks, metrics, ...(f.expect.reference ? { reference: f.expect.reference } : {}) })
+      results.push({ fixture: f.name, jobId: r.jobId, ok, checks, metrics, ...(f.expect.reference ? { reference: f.expect.reference } : {}) })
     } finally {
       // Each run's scan copy, snapshots and projects: tens of MB a fixture, read above.
       if (!o.root) rmSync(root, { recursive: true, force: true })

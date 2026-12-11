@@ -171,9 +171,9 @@ export function createJob(scanPath: string, root: string, source?: string, profi
 /** A place on the scan the person asked to differ from it, carried from the job a bench fixture was made from. */
 export interface CarriedExcuse { point: [number, number, number]; radius: number; why: string }
 
-export async function runJob(scanPath: string, o: RunOptions & { profile?: string; brief?: string }): Promise<RunResult> {
+export async function runJob(scanPath: string, o: RunOptions & { profile?: string; brief?: string; /** The name the job goes by, for the scan file's. */ source?: string }): Promise<RunResult> {
   const root = o.root ?? REPO
-  const jobId = createJob(scanPath, root, undefined, o.profile, true)
+  const jobId = createJob(scanPath, root, o.source, o.profile, true)
   if (o.brief?.trim()) new Journal(join(root, 'jobs', jobId, 'journal.jsonl')).append('job.brief_set', { text: o.brief })
   return execute(jobId, o, 'fresh')
 }
