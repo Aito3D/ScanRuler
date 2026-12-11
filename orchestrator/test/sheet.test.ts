@@ -5,8 +5,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildFeatureGraph } from '../src/core/feature-graph.ts'
 import { chooseCuts, directionsOf, sheetText, type Cut, type Outline } from '../src/core/sheet.ts'
-import { readingsFrom } from '../src/upstream-adapter/index.ts'
-import type { FeatureGraph } from '../../shared/src/journal.ts'
+import { latestSheet } from '../src/run.ts'
+import { readingsFrom, readSheet, type Upstream } from '../src/upstream-adapter/index.ts'
+import type { FeatureGraph, JournalEvent } from '../../shared/src/journal.ts'
 
 const graphOf = (name: string) => {
   const r = JSON.parse(readFileSync(new URL(`./data/${name}.readings.json`, import.meta.url), 'utf8'))
@@ -104,6 +105,17 @@ test('a level only the height map saw is cut to; one that repeats a face is not 
   assert.deepEqual(names(cutsOf(g, { z: [{ at: 30, facing: 1 }] })), ['Z5', 'Z20'])
 })
 
+test('ribs seen only by their tops are cut half way down to the base under them', () => {
+  const g = graph([...both(z, 0, 5, 3000), ...both(across, 10, 14, 1000)], [round(rise, [0, 0, 0], 8, 10)])
+  const L = directionsOf(g).dirs.find((k) => k.along === 'L')!.dir
+  const up = L[2] > 0 ? 1 : -1
+  // A rib's top 20 above the base's upper face, along the way it rises.
+  const place = [0, -20 * s, 5 + 20 * c]
+  const cut = cutsOf(g, { L: [{ at: dot(place, L), facing: up, place }] }).find((k) => k.along === 'L')
+  assert.equal(cut?.why, 'material')
+  near(cut!.offset, dot([0, -10 * s, 5 + 10 * c], L), 0.06, 'half way')
+})
+
 test('a turned part, all round and no flat face, is cut through its axis', () => {
   const [cut, ...rest] = cutsOf(graph([], [round(z, [7, -16, 0], 30, 10)]))
   assert.deepEqual(rest, [])
@@ -133,7 +145,7 @@ const outline = (name: string, n = 1): Outline => ({
 const empty = { outlines: [], levels: [], draft: null, failed: [] }
 
 test('an outline reads as its plane, its axes and its lines and arcs, two decimals', () => {
-  const t = sheetText({ ...empty, outlines: [outline('Z2.5')], failed: ['X7'], levels: [{ along: 'z', from: '+', at: 12.311, sigma: 0.15, area: 1553.2, box: { min: [-88, -23], max: [15, 67] } }], draft: { pull: rise, walls: [{ deg: 0.661, sigma: 0.016, facing: [0, 0.95, 0.31], at: [-31, 43, 23], area: 587 }] } })
+  const t = sheetText({ ...empty, outlines: [outline('Z2.5')], failed: ['X7'], levels: [{ along: 'z', from: '+', at: 12.311, sigma: 0.15, area: 1553.2, place: [-33.5, 19.4, 12.3], box: { min: [-88, -23], max: [15, 67] } }], draft: { pull: rise, walls: [{ deg: 0.661, sigma: 0.016, facing: [0, 0.95, 0.31], at: [-31, 43, 23], area: 587 }] } })
   assert.match(t, /Z2\.5: plane z = 2\.5, u \(1, 0, 0\), v \(0, 1, 0\)/)
   assert.match(t, /closed: line \(0\.00, 0\.00\) \(10\.00, 0\.00\); arc c \(5\.00, 5\.00\) r 5\.00 \(10\.00, 0\.00\) \(0\.00, 10\.00\)/)
   assert.match(t, /Not read: X7/)
@@ -151,4 +163,123 @@ test('a sheet too long leaves out whole outlines, the last chosen first, and nam
 test('nothing read is no sheet', () => {
   assert.equal(sheetText(empty), '')
   assert.equal(sheetText({ ...empty, failed: ['Z1'] }), '')
+})
+
+// ---- Read through the app --------------------------------------------------------
+
+type Call = { tool: string; args: any }
+const fitOf = (extra: object = {}) => ({
+  plane: { origin: [0, 0, 4], normal: z, basisU: x, basisV: y },
+  sketch: { add: [0, 0] },
+  chains: [{ index: 0, closed: true, pieces: [{ id: 1, kind: 'line', world: { a: [1, 2, 4], b: [3, 2, 4] } }, { id: 2, kind: 'arc', radius: 5, world: { center: [8, 2, 4], a: [3, 2, 4], b: [8, 7, 4] } }] }],
+  ...extra,
+})
+/** An app that answers every reading of the sheet; `also` answers first where it has something to say. */
+function app(also: (c: Call) => unknown = () => undefined) {
+  const calls: Call[] = []
+  const call = async (tool: string, args: any = {}) => {
+    calls.push({ tool, args })
+    const own = await also({ tool, args })
+    if (own !== undefined) return own
+    if (tool === 'element_construct') return { element: { id: 9, fit: { normal: [args.params.nx, args.params.ny, args.params.nz] } } }
+    if (tool === 'scan_heightmap') return { levels: [] }
+    if (tool === 'section_cut') return { section: { id: 1 } }
+    if (tool === 'reverse_section_fit') return fitOf()
+    if (tool === 'scan_draft') return { patches: [{ draftDeg: 1.07, sigmaDeg: 0.02, facing: x, centroid: [1, 2, 3], area: 200 }] }
+    throw new Error(`no ${tool}`)
+  }
+  const made = (tool: string) => calls.filter((k) => k.tool === tool).map((k) => k.args)
+  return { up: { call } as unknown as Upstream, calls, made }
+}
+const refuse = () => Promise.reject(new Error('refused'))
+const leaning = () => graph([...both(z, 0, 10, 3000), ...both(across, 0, 4, 1000), ...both(rise, 0, 30, 400)], [round(rise, [0, 0, 0], 8, 10)])
+
+test('each section is cut under its name and fitted; its points are the sketch’s own', async () => {
+  const a = app()
+  const r = await readSheet(a.up, graphOf('plate-hole'), T)
+  assert.ok(a.made('section_cut').some((k) => k.across === 'XY' && k.offset === 4 && k.name === 'Z4'), JSON.stringify(a.made('section_cut')))
+  assert.ok(a.made('section_cut').some((k) => k.across === 'YZ' && k.offset === 30 && k.name === 'X30'))
+  assert.ok(a.made('reverse_section_fit').some((k) => k.section === 'Z4' && k.brief === true && k.candidates === false))
+  assert.match(r.text, /line \(1\.00, 2\.00\) \(3\.00, 2\.00\); arc c \(8\.00, 2\.00\) r 5\.00/)
+  assert.match(r.text, /1\.07°/)
+  assert.deepEqual(r.failed, [])
+  assert.equal(r.sections, a.made('section_cut').length)
+})
+
+test('a sketch that turns the section’s axes is read in its own', async () => {
+  const a = app((k) => (k.tool === 'reverse_section_fit' ? fitOf({ sketch: { origin: [0, 0, 4], basisU: y, basisV: minus(x) } }) : undefined))
+  const r = await readSheet(a.up, graphOf('plate-hole'), T)
+  assert.match(r.text, /line \(2\.00, -1\.00\) \(2\.00, -3\.00\)/)
+})
+
+test('a leaning direction is cut off a plane of its own, on the side the app put it', async () => {
+  const a = app()
+  await readSheet(a.up, leaning(), T)
+  const plane = a.made('element_construct')[0]
+  assert.deepEqual([plane.kind, plane.method, plane.name], ['plane', 'plane-coords', 'Sheet L'])
+  const offsets = (b: typeof a) => b.made('section_cut').filter((k) => k.across === 'Sheet L').map((k) => k.offset)
+  assert.ok(offsets(a).length > 0)
+  const flipped = app((k) => (k.tool === 'element_construct' ? { element: { id: 9, fit: { normal: [-k.args.params.nx, -k.args.params.ny, -k.args.params.nz] } } } : undefined))
+  await readSheet(flipped.up, leaning(), T)
+  assert.deepEqual(offsets(flipped), offsets(a).map((o) => -o))
+})
+
+test('no plane for a leaning direction: no cut along it, the rest is read', async () => {
+  const a = app((k) => (k.tool === 'element_construct' ? refuse() : undefined))
+  const r = await readSheet(a.up, leaning(), T)
+  assert.equal(a.made('section_cut').some((k) => String(k.across).startsWith('Sheet')), false)
+  assert.ok(r.sections > 0)
+})
+
+test('tiers are read from both sides, at their place along the direction', async () => {
+  // Seen from below along z, then along a leaning direction, whose heights run along the normal looked against.
+  const a = app((k) => {
+    if (k.tool !== 'scan_heightmap') return undefined
+    const tier = (height: number, normal = z) => ({ height, sigma: 0.02, area: 300, box: { min: [0, 0], max: [1, 1] }, plane: { origin: [5, 6, height], normal } })
+    if (k.args.axis) return { levels: [tier(k.args.axis === '-z' ? 25 : 2)] }
+    return { plane: { normal: k.args.plane.normal }, levels: [tier(12, k.args.plane.normal)] }
+  })
+  const r = await readSheet(a.up, leaning(), T)
+  assert.match(r.text, /z from \+: 25\.00/)
+  assert.match(r.text, /z from -: 2\.00/)
+  assert.match(r.text, /L from \+: 12\.00/)
+  assert.match(r.text, /L from -: -12\.00/)
+})
+
+test('a tier that leans off the direction is no level of it: not listed, not cut to', async () => {
+  // A height map takes slopes up to 10° for flat: on a real cap, the base seen along the ribs read as five tiers.
+  const a = app((k) => (k.tool === 'scan_heightmap' && k.args.axis === '-z' ? { levels: [{ height: 40, sigma: 0.1, area: 300, plane: { origin: [5, 6, 40], normal: [0, 0.155, 0.988] } }] } : undefined))
+  const r = await readSheet(a.up, graphOf('plate-hole'), T)
+  assert.doesNotMatch(r.text, /40\.00/)
+  assert.deepEqual(a.made('section_cut').filter((k) => k.across === 'XY').map((k) => k.name), ['Z4'])
+})
+
+test('a speck of a tier is not one: under half a hundredth of the flat area it places no cut', async () => {
+  const a = app((k) => (k.tool === 'scan_heightmap' && k.args.axis === '-z' ? { levels: [{ height: 40, sigma: 0.1, area: 5, plane: { origin: [5, 6, 40], normal: z } }] } : undefined))
+  await readSheet(a.up, graphOf('plate-hole'), T)
+  assert.deepEqual(a.made('section_cut').filter((k) => k.across === 'XY').map((k) => k.name), ['Z4'])
+})
+
+test('one section refused: it is named, the others are read', async () => {
+  const a = app((k) => (k.tool === 'reverse_section_fit' && k.args.section === 'Z4' ? refuse() : undefined))
+  const r = await readSheet(a.up, graphOf('plate-hole'), T)
+  assert.deepEqual(r.failed, ['Z4'])
+  assert.match(r.text, /Not read: Z4/)
+  assert.match(r.text, /X30: plane/)
+})
+
+test('an app that refuses everything, answers nonsense or hangs leaves no sheet and fails nothing', async () => {
+  assert.equal((await readSheet(app(refuse).up, leaning(), T)).text, '')
+  assert.equal((await readSheet(app(() => ({})).up, leaning(), T)).text, '')
+  assert.equal((await readSheet(app().up, leaning(), T, 0)).text, '')
+  const started = Date.now()
+  assert.equal((await readSheet(app(() => new Promise(() => {})).up, leaning(), T, 50)).text, '')
+  assert.ok(Date.now() - started < 2000, 'given up on when the time is out')
+})
+
+test('the sheet a session is given is this analysis’s own, not one of a run before', () => {
+  const ev = (type: string, data: object = {}) => ({ seq: 0, ts: 't', type, data }) as JournalEvent
+  assert.equal(latestSheet([ev('analysis.created'), ev('sheet.created', { sheet: 'OLD', ms: 1 }), ev('analysis.created')]), null)
+  assert.equal(latestSheet([ev('analysis.created'), ev('sheet.created', { sheet: 'OLD', ms: 1 }), ev('analysis.created'), ev('sheet.created', { sheet: 'NEW', ms: 1 })]), 'NEW')
+  assert.equal(latestSheet([]), null)
 })

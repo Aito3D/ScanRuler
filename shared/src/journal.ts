@@ -155,6 +155,8 @@ export interface EventMap {
   'analysis.created': { graph: FeatureGraph; ms: number; regions?: number }
   /** study: what an agent wrote of the part after looking at the scan and measuring it, before anything was built. */
   'plan.created': { plan: Plan; by: string; usage?: Usage; ms: number; study?: string }
+  /** The measurement sheet: section outlines, levels and draft Eitri read off the aligned scan, as every session is given them. */
+  'sheet.created': { sheet: string; ms: number }
   /** A budget ran out: the agent is told to hand over what it has. */
   'budget.exceeded': { what: 'turns' | 'tokens' | 'wall_clock' | 'corrections'; used: number; limit: number }
   /** A numeric correction made by the orchestrator without the LLM, kept or undone. */

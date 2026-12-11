@@ -55,6 +55,7 @@ import {
   agentDirOf,
   majorPlaces,
   reviewModel,
+  readSheet,
   scanFrameOf,
   scanPoseOf,
   type ModelReview,
@@ -106,6 +107,13 @@ export interface RunResult {
 
 /** The proxy halts the agent at its next tool call; an agent deep in a long turn is ended after this all the same. */
 export const STOP_GRACE_MS = 60_000
+
+/** The measurement sheet of the analysis in hand: a part started again from the scan is aligned afresh, and an earlier
+ *  run's sheet stands in a frame that is gone. */
+export function latestSheet(events: JournalEvent[]): string | null {
+  const run = events.slice(events.findLastIndex((e) => e.type === 'analysis.created') + 1)
+  return run.findLast((e): e is JournalEvent<'sheet.created'> => e.type === 'sheet.created')?.data.sheet ?? null
+}
 
 /** Where a run goes back to when the app loses the part: the newest project, unless it was saved before the alignment
  *  (`since`: the newest snapshot then). The datums are locked by then: on the bare scan the agent could set none. */
@@ -583,7 +591,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       // Read each time: the graph was made before any alignment, and a build from the scan again stands unaligned.
       const { pose, bounds } = await scanFrameOf(up)
       const posed = pose && bounds
-      return agentTask(posed ? { ...info, bounds } : info, scan, graph ? { graph: posed ? poseGraph(graph.data.graph, pose, bounds) : graph.data.graph, posed: Boolean(posed), plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak, study: plan?.data.study ?? null } : undefined)
+      return agentTask(posed ? { ...info, bounds } : info, scan, graph ? { graph: posed ? poseGraph(graph.data.graph, pose, bounds) : graph.data.graph, posed: Boolean(posed), plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak, study: plan?.data.study ?? null, sheet: posed ? latestSheet(events) : null } : undefined)
     }
 
     /** One agent session through the proxy; returns how it ended. A change of model or billing
@@ -725,20 +733,35 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         proxy!.lockDatums()
         await saveAligned()
       }
+      journal.append('stage.finished', { stage: 'align', ok: Boolean(sq), info: { ...(datums ? { datums } : {}), ...(sq ? { axisPct: sq.pct, off: sq.off } : {}) } })
       const retask = async () => {
         task = await partTask()
         if (split) split = { ...split, base: task }
       }
-      await retask()
-      journal.append('stage.finished', { stage: 'align', ok: Boolean(sq), info: { ...(datums ? { datums } : {}), ...(sq ? { axisPct: sq.pct, off: sq.off } : {}) } })
 
       // The study: an agent looks at the scan and measures it before anything is built, and what it writes goes to
       // every session after it (the plan is made blind, from a list of planes and cylinders; on a real handle it
       // described a flat plate with a boss the part does not have, and each run improvised its own construction).
       const t0 = Date.now()
       journal.append('stage.started', { stage: 'study' })
+      // The readings an agent nearly always takes, taken once before it: on a real cap it made 75 measuring calls for
+      // 8 that built, most of its time, and fitted the same sections again after each fresh conversation.
+      let sheet = false
+      const { pose, bounds } = await scanFrameOf(up)
+      const graph = journal.events().findLast((e): e is JournalEvent<'analysis.created'> => e.type === 'analysis.created')?.data.graph
+      if (sq && pose && bounds && graph && cfg.agent.sheet !== false && !live.stopRequested && !creditExhausted && !overBudget()) {
+        const read = await readSheet(up, poseGraph(graph, pose, bounds), criteria().tolerance)
+        sheet = read.text !== ''
+        if (sheet) {
+          journal.append('sheet.created', { sheet: read.text, ms: Date.now() - t0 })
+          // Again, now with the sections in it.
+          await saveAligned()
+        }
+        journal.append('progress.reported', { stage: 'study', message: sheet ? `the scan was measured into a sheet: ${read.sections} sections${read.failed.length ? `, not read: ${read.failed.join(', ')}` : ''}` : 'the scan gave no measurement sheet: the agent measures for itself' })
+      }
+      await retask()
       proxy!.study(true)
-      const studied = await session(studyTask(task, datums)).finally(() => proxy!.study(false))
+      const studied = await session(studyTask(task, datums, sheet)).finally(() => proxy!.study(false))
       const study = studied.summary.trim()
       // A study cut short (a stop, a budget, an error) says little: the build then goes by the plan alone.
       const told = studied.ok && study.length > 200

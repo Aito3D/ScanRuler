@@ -117,6 +117,7 @@ test('config: the shipped one loads; mistakes are refused with where they are', 
   assert.throws(() => checkConfig({ ...cfg, profiles: { x: { ...cfg.profiles[cfg.defaultProfile], minWithinPct: 120 } } }), /percentage/)
   assert.throws(() => checkConfig({ ...cfg, profiles: { x: { ...cfg.profiles[cfg.defaultProfile], edgeBreak: -1 } } }), /edgeBreak/)
   assert.throws(() => checkConfig({ ...cfg, auth: { ...cfg.auth, mode: 'oauth' as never } }), /auth.mode/)
+  assert.throws(() => checkConfig({ ...cfg, agent: { ...cfg.agent, sheet: 'false' as never } }), /agent.sheet is true or false/)
   assert.throws(() => checkConfig({ ...cfg, pricing: { currency: 'USD', models: { m: { input: -1, output: 1, cacheRead: 0, cacheWrite: 0 } } } }), /pricing.models.m.input/)
   assert.throws(() => checkConfig({ ...cfg, pricing: { currency: 'dollars', models: {} } }), /pricing.currency/)
 })

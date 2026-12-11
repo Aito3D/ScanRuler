@@ -294,3 +294,14 @@ test('the calls that measure the scan are counted, those of a batch one by one',
   for (const t of ['reverse_feature_add', 'reverse_body_review', 'checkpoint', 'view_render', 'scan_open', 'session_state']) assert.equal(measuringCalls(t, {}), 0, t)
   assert.equal(measuringCalls('scanruler_batch', { calls: [{ tool: 'reverse_section_fit' }, { tool: 'reverse_feature_add' }, { tool: 'element_fit' }] }), 2)
 })
+
+test('the sheet goes to the build and to the study, each told what to do with it', () => {
+  const scan = { fileName: 's.stl', vertices: 3, triangles: 1, size: 1, bounds: { min: [0, 0, 0], max: [1, 1, 1] } } as Parameters<typeof agentTask>[0]
+  const x = { graph: {}, plan: null, criteria: { tolerance: 0.3, minWithinPct: 80, maxDeviation: 1, maxVolumeErrorPct: 5 } }
+  const t = agentTask(scan, '/s.stl', { ...x, sheet: 'SHEET-TEXT' })
+  assert.match(t, /take outline numbers from it/)
+  assert.match(t, /SHEET-TEXT/)
+  assert.doesNotMatch(agentTask(scan, '/s.stl', x), /[Mm]easurement sheet/)
+  assert.match(studyTask('BASE', 'D', true), /cut only what the sheet lacks/)
+  assert.doesNotMatch(studyTask('BASE', 'D'), /sheet/)
+})

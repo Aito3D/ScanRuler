@@ -18,6 +18,8 @@ export interface Directions {
 export interface Level {
   at: number
   facing: 1 | -1
+  /** Its middle, in the part's frame, when a height map saw it. */
+  place?: V
 }
 export interface Cut {
   name: string
@@ -48,7 +50,10 @@ export interface SheetLevel {
   at: number
   sigma: number
   area: number
-  box: { min: V; max: V }
+  /** Its middle, in the part's frame. */
+  place: V
+  /** Its extent across a world axis, as the other two run. */
+  box?: { min: V; max: V }
 }
 export interface Wall {
   deg: number
@@ -65,7 +70,7 @@ const unit = (a: V) => mul(a, 1 / (Math.hypot(...a) || 1))
 
 const WORLD: Record<World, V> = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }
 /** Square to a direction: within 2.6° of it. */
-const SQUARE = 0.999
+export const SQUARE = 0.999
 const OFF_AXES = Math.cos((2 * Math.PI) / 180)
 const leans = (d: V) => Math.max(...d.map(Math.abs)) < OFF_AXES
 /** The share of the flat area a leaning direction must hold to be cut along. */
@@ -154,6 +159,16 @@ export function chooseCuts(g: FeatureGraph, d: Directions, mapped: Partial<Recor
       const lo = levels[i]
       return hi.at - lo.at < 2 * tolerance ? [] : [{ at: (lo.at + hi.at) / 2, wide: hi.at - lo.at, why: lo.facing < 0 && hi.facing > 0 ? ('material' as const) : ('gap' as const) }]
     })
+    // Ribs lean off a base that is square to another axis: their tops have no face of the same direction under them.
+    const top = along === 'L' && !gaps.some((k) => k.why === 'material') ? (mapped.L ?? []).find((m) => m.place) : undefined
+    if (top) {
+      const primary = WORLD[d.primary]
+      const down = g.planes
+        .filter((p) => Math.abs(dot(p.normal, primary)) > SQUARE && Math.abs(dot(p.normal, dir)) > 0.5)
+        .map((p) => ((p.offset - dot(p.normal, top.place!)) / dot(p.normal, dir)) * -top.facing)
+        .filter((s) => s >= 2 * tolerance)
+      if (down.length) take(along, top.at - (top.facing * Math.min(...down)) / 2, 'material')
+    }
     for (const why of ['material', 'gap'] as const) for (const k of gaps.filter((q) => q.why === why).sort((a, b) => b.wide - a.wide)) take(along, k.at, why)
   }
 
@@ -186,7 +201,7 @@ export function sheetText(s: { outlines: Outline[]; levels: SheetLevel[]; draft:
     [
       ...(s.outlines.length ? ['Sections, cut and fitted, still open in the app under these names (a sketch can stand on them). Points are the sketch\'s own [u, v]: u and v of a world point are its products with the two directions given.', ...s.outlines.map((o, i) => (i < kept ? full(o) : `${plane(o)}: open, not listed here`))] : []),
       ...(s.failed.length ? [`Not read: ${s.failed.join(', ')}`] : []),
-      ...(s.levels.length ? ['Levels (flat tiers seen along a direction: place along it, σ, area, box):', ...s.levels.map((l) => `  ${l.along} from ${l.from}: ${f2(l.at)}, σ ${f2(l.sigma)}, ${Math.round(l.area)} mm², ${at(l.box.min)} to ${at(l.box.max)}`)] : []),
+      ...(s.levels.length ? ['Levels (flat tiers seen along a direction, from either side: place along it, σ, area, middle, extent):', ...s.levels.map((l) => `  ${l.along} from ${l.from}: ${f2(l.at)}, σ ${f2(l.sigma)}, ${Math.round(l.area)} mm² about ${at(l.place)}${l.box ? `, from ${at(l.box.min)} to ${at(l.box.max)}` : ''}`)] : []),
       ...(s.draft?.walls.length ? [`Draft of the walls along ${way(s.draft.pull)} (positive: leans open along it):`, ...s.draft.walls.map((w) => `  ${f2(w.deg)}° σ ${f2(w.sigma)}°, faces ${way(w.facing)} at ${at(w.at)}, ${Math.round(w.area)} mm²`)] : []),
     ].join('\n')
   let kept = s.outlines.length

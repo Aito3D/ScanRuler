@@ -14,6 +14,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import puppeteer, { type Browser } from 'puppeteer-core'
 import type { CurvedRun, Pose, ScanReadings } from '../core/feature-graph.ts'
 import { chooseKind, fitBand, leaningStrips, type Fit } from '../core/regions.ts'
+import { chooseCuts, directionsOf, sheetText, SQUARE, type Along, type Level, type Outline, type Piece, type SheetLevel, type Wall } from '../core/sheet.ts'
+import type { FeatureGraph } from '../../../shared/src/journal.ts'
 
 export const REPO = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const MCP_BIN = join(REPO, 'mcp/bin/scanruler-mcp.js')
@@ -622,6 +624,81 @@ export async function scanFrameOf(up: Upstream): Promise<{ pose: Pose | null; bo
   }
 }
 
+const SHEET_BUDGET_MS = 60_000
+const isV3 = (v: unknown): v is number[] => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x))
+const along3 = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+/** One section as the sheet gives it: its pieces in the sketch's own coordinates, which count from the foot of the
+ *  world origin on the plane, so that a point's are its products with the sketch's two directions. */
+function outlineOf(cut: Outline['cut'], a: any): Outline | null {
+  const [u, v] = [a?.sketch?.basisU ?? a?.plane?.basisU, a?.sketch?.basisV ?? a?.plane?.basisV]
+  if (!isV3(u) || !isV3(v) || !isV3(a?.plane?.normal) || !Array.isArray(a.chains)) return null
+  const flat = (p: unknown) => (isV3(p) ? [along3(p, u), along3(p, v)] : undefined)
+  const pieces = (c: any): Piece[] => (Array.isArray(c?.pieces) ? c.pieces : []).map((p: any) => ({ kind: String(p.kind), a: flat(p.world?.a), b: flat(p.world?.b), center: flat(p.world?.center), radius: num(p.radius) }))
+  const chains = a.chains.map((c: any) => ({ closed: c?.closed === true, pieces: pieces(c) })).filter((c: Outline['chains'][number]) => c.pieces.length)
+  return chains.length ? { cut, normal: a.plane.normal, u, v, chains } : null
+}
+
+/** The measurement sheet: the scan cut and fitted where core/sheet.ts says, its levels and its walls' draft, with no
+ *  LLM. `g` is the graph in the aligned frame. The sections, and the planes the leaning ones hang on, stay in the
+ *  session for the agent to sketch on. Never throws: what cannot be read is left out, and past `budgetMs` so is the rest. */
+export async function readSheet(up: Upstream, g: FeatureGraph, tolerance: number, budgetMs = SHEET_BUDGET_MS): Promise<{ text: string; sections: number; failed: string[] }> {
+  const end = Date.now() + budgetMs
+  const ask = async (tool: string, args: Record<string, unknown>): Promise<any> => {
+    const left = end - Date.now()
+    if (left <= 0) return null
+    let timer: NodeJS.Timeout | undefined
+    const out = new Promise<null>((r) => (timer = setTimeout(() => r(null), left)))
+    return Promise.race([up.call(tool, args).catch(() => null), out]).finally(() => clearTimeout(timer))
+  }
+  const d = directionsOf(g)
+  const levels: SheetLevel[] = []
+  const mapped: Partial<Record<Along, Level[]>> = {}
+  const lean = d.dirs.find((k) => k.along === 'L')
+  const speck = 0.005 * g.planes.reduce((s, p) => s + p.area, 0)
+  for (const k of d.dirs.filter((q) => q.along === d.primary || q === lean))
+    for (const side of [1, -1] as const) {
+      const world = k.along !== 'L'
+      // A world axis gives its own coordinate; a plane's heights run along the normal it is looked at against.
+      const a = await ask('scan_heightmap', { levels: true, ...(world ? { axis: `${side > 0 ? '-' : '+'}${k.along}` } : { plane: { origin: [0, 0, 0], normal: k.dir.map((v) => v * side) } }) })
+      const sign = world ? 1 : isV3(a?.plane?.normal) && along3(a.plane.normal, k.dir) < 0 ? -1 : 1
+      for (const l of Array.isArray(a?.levels) ? a.levels : []) {
+        if (num(l?.height) === undefined || !isV3(l?.plane?.origin)) continue
+        // Upstream takes slopes up to 10° for a tier: a face that leans has no one place along the direction.
+        if (isV3(l.plane.normal) && Math.abs(along3(l.plane.normal, k.dir)) < SQUARE) continue
+        if ((num(l.area) ?? 0) < speck) continue
+        levels.push({ along: k.along, from: side > 0 ? '+' : '-', at: sign * l.height, sigma: num(l.sigma) ?? 0, area: num(l.area) ?? 0, place: l.plane.origin, ...(world && Array.isArray(l.box?.min) && Array.isArray(l.box?.max) ? { box: l.box } : {}) })
+        ;(mapped[k.along] ??= []).push({ at: sign * l.height, facing: side, place: l.plane.origin })
+      }
+    }
+
+  // section_cut takes an element or a world plane, no free direction: a leaning one needs its plane made.
+  const cuts = chooseCuts(g, d, mapped, tolerance)
+  const across: Partial<Record<Along, { name: string; sign: number }>> = { x: { name: 'YZ', sign: 1 }, y: { name: 'XZ', sign: 1 }, z: { name: 'XY', sign: 1 } }
+  for (const k of d.dirs.filter((q) => (q.along === 'L' || q.along === 'M') && cuts.some((c) => c.along === q.along))) {
+    const name = `Sheet ${k.along}`
+    const made = await ask('element_construct', { kind: 'plane', method: 'plane-coords', params: { nx: k.dir[0], ny: k.dir[1], nz: k.dir[2], px: 0, py: 0, pz: 0 }, name })
+    const normal = made?.element?.fit?.normal
+    if (isV3(normal)) across[k.along] = { name, sign: along3(normal, k.dir) < 0 ? -1 : 1 }
+  }
+  const outlines: Outline[] = []
+  const failed: string[] = []
+  for (const cut of cuts) {
+    const on = across[cut.along]
+    const section = on && (await ask('section_cut', { across: on.name, offset: on.sign * cut.offset, name: cut.name }))
+    const outline = section ? outlineOf(cut, await ask('reverse_section_fit', { section: cut.name, brief: true, candidates: false })) : null
+    if (outline) outlines.push(outline)
+    else failed.push(cut.name)
+  }
+
+  const pull = (lean ?? d.dirs[0]).dir
+  const draft = await ask('scan_draft', { pull, patches: 14 })
+  const walls: Wall[] = (Array.isArray(draft?.patches) ? draft.patches : [])
+    .filter((p: any) => num(p?.draftDeg) !== undefined && isV3(p?.facing) && isV3(p?.centroid))
+    .map((p: any) => ({ deg: p.draftDeg, sigma: num(p.sigmaDeg) ?? 0, facing: p.facing, at: p.centroid, area: num(p.area) ?? 0 }))
+  return { text: sheetText({ outlines, levels, draft: { pull, walls }, failed }), sections: outlines.length, failed }
+}
+
 export interface ModelReview {
   bodies: number
   withinPct?: number
@@ -817,7 +894,7 @@ LEFT OFF THE AXES: what leans by design or by deformation, by how much.`
 export const STUDY_CALLS = 40
 
 /** The task of the session that studies the part before it is built. */
-export function studyTask(base: string, datums?: string | null): string {
+export function studyTask(base: string, datums?: string | null, sheet = false): string {
   return `${base}
 
 THIS SESSION IS THE STUDY ONLY: build nothing. No feature, sketch or parameter (those tools are refused here, and so are checkpoint and finish_job). You look, measure and decide; the session after yours builds from what you write, and every later session rereads it, so what you leave out is lost. The plan above was made blind, from the feature graph alone: correct it.
@@ -825,7 +902,7 @@ THIS SESSION IS THE STUDY ONLY: build nothing. No feature, sketch or parameter (
 Do, in this order, in at most ${STUDY_CALLS} tool calls (batch the measuring):
 1. Look at the part: view_render with views from four sides and from above and below, scan_qa, the feature graph above.
 2. ${datums ? `The datums are set and locked (the align_ tools are refused); every number you write is in this frame:\n${datums}` : 'Set the datums from function (align_auto, then align_datum): they stay for the build.'}
-3. Cut the sections that show how the part is made — the plan outline at two or three heights, the long section, one across each member — and read them in numbers (reverse_section_fit); scan_draft on a moulded or cast part; scan_heightmap for floors, pockets and levels.
+3. ${sheet ? "The measurement sheet above already holds the main sections, cut, fitted and open in the app, with the levels and the walls' draft. Check them by eye (section_render), and cut only what the sheet lacks: a member it does not cross, a place it could not read." : 'Cut the sections that show how the part is made — the plan outline at two or three heights, the long section, one across each member — and read them in numbers (reverse_section_fit); scan_draft on a moulded or cast part; scan_heightmap for floors, pockets and levels.'}
 4. Read the rounds the scan shows where a section shows one (the arcs of reverse_section_fit, or reverse_section_stack along a wall): where, what radius, whether it runs from one size to another, and what it runs on to.
 5. Tell the part as it was designed from the part as it was scanned. A scan is of one real part: its surface carries noise, texture and places the scanner did not see or bridged over; the part itself came out of its process deformed (a moulding warps, sinks and shrinks as it leaves the tool; a casting or a print likewise; a used part is worn or bent) and carries what the process needs (draft, parting lines, gate and ejector marks). Measure these rather than assume them: faces meant parallel or square that are not (scan_qa tiltDeg, plane fits), a wall's lean along its height and whether it is even all round (draft) or one-sided (warp), a bow along a long member, a twist between its ends, the two sides of a symmetric part compared. For each, decide what the designer drew: the model is that design — flat where it was meant flat, square, coaxial, symmetric, at nominal sizes — not a copy of this one part's deformation.
 6. Classify (process, archetype) and set the plan with reverse_plan_set, every region in it, the small ones too.
@@ -844,7 +921,7 @@ RISKS: what will be hard for the kernel or easy to get wrong (draft, slivers, a 
 OPEN: what the scan could not tell.`
 }
 
-export function agentTask(scan: ScanInfo, scanPath: string, extra?: { graph: unknown; posed?: boolean; plan: unknown; criteria: { tolerance: number; minWithinPct: number; maxDeviation: number; maxVolumeErrorPct: number }; edgeBreak?: number; study?: string | null }): string {
+export function agentTask(scan: ScanInfo, scanPath: string, extra?: { graph: unknown; posed?: boolean; plan: unknown; criteria: { tolerance: number; minWithinPct: number; maxDeviation: number; maxVolumeErrorPct: number }; edgeBreak?: number; study?: string | null; sheet?: string | null }): string {
   const { min, max } = scan.bounds
   const base = `Model this scan as a solid part.
 Scan: ${scanPath} (${scan.triangles} triangles, millimetres).
@@ -859,7 +936,7 @@ Feature graph, read off the scan by Eitri (planes P, cylinders C, axes A; mm), $
 ${JSON.stringify(extra.graph)}
 
 Plan made from it${extra.plan ? '' : ' (none: planning failed, make your own)'}: follow it in order, one feature group at a time, checkpointing after each group; depart from it where the scan says otherwise and say why with report_progress.${extra.plan && extra.posed ? ' It was made before the alignment: its sizes and order hold, its positions are in the frame before the alignment.' : ''}
-${extra.plan ? JSON.stringify(extra.plan) : ''}${extra.study ? `\n\nStudy of the part, made on the scan before anything was built (datums set, sections read): it overrides the plan where they differ. Build the part its DESIGN describes, not this scan's SCAN DEFECTS or DEFORMATION, with the DRAFT it decides, in its CONSTRUCTION order, and make its ROUNDS as it reads them; a place that reads off the scan for a reason the study names is said so in finish_job, not chased; depart from it only where a measurement of yours says otherwise, and say so with report_progress.\n${extra.study}` : ''}`
+${extra.plan ? JSON.stringify(extra.plan) : ''}${extra.sheet ? `\n\nMeasurement sheet, read off the aligned scan by Eitri (mm): take outline numbers from it instead of cutting and fitting these sections again, and measure only what it lacks. It is the scan as read, warp and noise included: the design is yours to tell.\n${extra.sheet}` : ''}${extra.study ? `\n\nStudy of the part, made on the scan before anything was built (datums set, sections read): it overrides the plan where they differ. Build the part its DESIGN describes, not this scan's SCAN DEFECTS or DEFORMATION, with the DRAFT it decides, in its CONSTRUCTION order, and make its ROUNDS as it reads them; a place that reads off the scan for a reason the study names is said so in finish_job, not chased; depart from it only where a measurement of yours says otherwise, and say so with report_progress.\n${extra.study}` : ''}`
 }
 
 /** The places deep enough to fail the place criterion (deeper than the profile's maxDeviation): upstream already ranks them by mm³. */
