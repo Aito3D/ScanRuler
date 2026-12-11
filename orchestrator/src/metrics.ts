@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { JournalEvent } from '../../shared/src/journal.ts'
+import { measuringCalls } from './upstream-adapter/index.ts'
 
 export interface UpstreamPin {
   commit: string
@@ -37,13 +38,32 @@ export interface RunMetrics {
   costUsd: number | null
   durationMs: number
   agentSessions: number
+  /** From the start of a fresh run to the first check close to the limit (ROUGH_BELOW_LIMIT_PCT), and the readings
+   *  of the scan the agent took before it; null when none got there, absent in older lines. */
+  roughModelMs?: number | null
+  readsBeforeRough?: number | null
   upstream: { appVersion: string | null; pinned: string | null }
 }
 
 const of = <T extends JournalEvent['type']>(events: JournalEvent[], type: T) => events.filter((e) => e.type === type) as JournalEvent<T>[]
 
+/** Points under the profile's share within from which a model counts as roughly there: a first solid says little (one
+ *  stood at 28.9 % within at 5 min, the next at 73.9 % at 17). */
+export const ROUGH_BELOW_LIMIT_PCT = 10
+
+// Read off the checks, not the snapshots: a snapshot's share is upstream's quick compare, on another scale than the limit
+// (55 % where the check read 84.5 %).
+function roughModel(run: JournalEvent[], minWithinPct?: number): { roughModelMs: number | null; readsBeforeRough: number | null } {
+  const start = of(run, 'job.started').at(-1)
+  const rough = of(run, 'validation.result').find((e) => (e.data.metrics.withinPct ?? -1) >= (minWithinPct ?? Infinity) - ROUGH_BELOW_LIMIT_PCT)
+  if (start?.data.mode !== 'fresh' || !rough) return { roughModelMs: null, readsBeforeRough: null }
+  const ms = Date.parse(rough.ts) - Date.parse(start.ts)
+  const reads = of(run, 'tool.called').filter((e) => e.seq < rough.seq && e.data.by === 'agent')
+  return { roughModelMs: Number.isFinite(ms) ? ms : null, readsBeforeRough: reads.reduce((n, e) => n + measuringCalls(e.data.tool, (e.data.args ?? {}) as Record<string, unknown>), 0) }
+}
+
 /** A run's metrics from the events it wrote (those after `fromSeq`). */
-export function runMetrics(events: JournalEvent[], fromSeq: number, o: { jobId: string; scan: string; agent: string; profile: string; status: string; durationMs: number; appVersion: string | null }): RunMetrics {
+export function runMetrics(events: JournalEvent[], fromSeq: number, o: { jobId: string; scan: string; agent: string; profile: string; status: string; durationMs: number; appVersion: string | null; minWithinPct?: number }): RunMetrics {
   const run = events.filter((e) => e.seq > fromSeq)
   const turns = of(run, 'usage.recorded').filter((e) => !e.data.total)
   const sum = (k: 'input_tokens' | 'output_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens') => turns.reduce((t, e) => t + (e.data.usage[k] ?? 0), 0)
@@ -71,6 +91,7 @@ export function runMetrics(events: JournalEvent[], fromSeq: number, o: { jobId: 
     costUsd: costs.length ? costs.reduce((t, e) => t + (e.data.costUsd ?? 0), 0) : null,
     durationMs: o.durationMs,
     agentSessions: of(run, 'agent.ended').length,
+    ...roughModel(run, o.minWithinPct),
     upstream: { appVersion: o.appVersion, pinned: readPin()?.appVersion ?? null },
   }
 }

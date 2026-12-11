@@ -219,6 +219,7 @@ export function compareRegress(before: { results: RegressResult[] }, after: { re
   const fmt = (v: number | null | undefined, unit: string, digits = 1) => (v === null || v === undefined ? '-' : `${v.toFixed(digits)}${unit}`)
   const delta = (a: number | null | undefined, b: number | null | undefined, unit: string, digits = 1) =>
     a === null || a === undefined || b === null || b === undefined ? '' : ` (${b - a >= 0 ? '+' : ''}${(b - a).toFixed(digits)}${unit})`
+  const minutes = (ms: number | null | undefined) => (ms === null || ms === undefined ? null : ms / 60_000)
   const rows = after.results.map((b) => {
     const a = before.results.find((x) => x.fixture === b.fixture)
     const [ma, mb] = [a?.metrics, b.metrics]
@@ -228,9 +229,11 @@ export function compareRegress(before: { results: RegressResult[] }, after: { re
       `${fmt(ma?.costUsd, ' $', 2)} → ${fmt(mb?.costUsd, ' $', 2)}${delta(ma?.costUsd, mb?.costUsd, ' $', 2)}`,
       `${ma?.turns ?? '-'} → ${mb?.turns ?? '-'}`,
       `${fmt(ma && ma.durationMs / 60_000, ' min')} → ${fmt(mb && mb.durationMs / 60_000, ' min')}`,
+      `${fmt(minutes(ma?.roughModelMs), ' min')} → ${fmt(minutes(mb?.roughModelMs), ' min')}`,
+      `${ma?.readsBeforeRough ?? '-'} → ${mb?.readsBeforeRough ?? '-'}`,
     ]
   })
-  const head = ['fixture', 'within', 'cost', 'turns', 'time']
+  const head = ['fixture', 'within', 'cost', 'turns', 'time', 'rough model', 'reads']
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)))
   return [head, ...rows].map((r) => r.map((c, i) => c.padEnd(widths[i])).join('  ')).join('\n')
 }

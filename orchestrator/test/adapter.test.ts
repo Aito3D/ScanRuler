@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, buildsModel, studyTask, alignTask, axisShare, scanFrameOf, setsDatums, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, buildsModel, studyTask, alignTask, axisShare, measuringCalls, scanFrameOf, setsDatums, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -287,4 +287,10 @@ test('the frame the scan stands in is read in one call: the alignment and the bo
   assert.deepEqual(await scanFrameOf(up({ bounds, appliedAlignment: { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [1, 2, 3] } })), { pose: { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [1, 2, 3] }, bounds })
   assert.deepEqual(await scanFrameOf(up({ bounds })), { pose: null, bounds })
   assert.deepEqual(await scanFrameOf({ call: async () => Promise.reject(new Error('busy')) } as unknown as Upstream), { pose: null, bounds: null })
+})
+
+test('the calls that measure the scan are counted, those of a batch one by one', () => {
+  for (const t of ['reverse_section_fit', 'reverse_section_stack', 'section_cut', 'section_render', 'scan_draft', 'scan_heightmap', 'element_fit', 'element_fit_marked']) assert.equal(measuringCalls(t, {}), 1, t)
+  for (const t of ['reverse_feature_add', 'reverse_body_review', 'checkpoint', 'view_render', 'scan_open', 'session_state']) assert.equal(measuringCalls(t, {}), 0, t)
+  assert.equal(measuringCalls('scanruler_batch', { calls: [{ tool: 'reverse_section_fit' }, { tool: 'reverse_feature_add' }, { tool: 'element_fit' }] }), 2)
 })

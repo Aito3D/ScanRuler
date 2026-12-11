@@ -214,7 +214,9 @@ of the feature count either way) fails. To compare a prompt, a model
 or `agent.sessionPerGroup`, run
 `npm --prefix orchestrator run regress -- --agent claude [--model m] [--compare outbox/regress/<earlier>.json]`.
 The table shows each fixture's share within tolerance, cost, turns and time beside
-the earlier run.
+the earlier run, with how long the model took to come within 10 points of the share the
+profile asks for (*rough model*) and how many readings of the scan the agent took before that
+(*reads*); both are in `jobs/metrics.jsonl` too.
 
 ## Tests
 

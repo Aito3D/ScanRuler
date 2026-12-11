@@ -151,6 +151,12 @@ test('two runs of the set compared per fixture', () => {
   assert.match(out, /cap +80\.0 % → 85\.5 % \(\+5\.5 %\) +10\.00 \$ → 4\.00 \$ \(-6\.00 \$\) +100 → 60 +10\.0 min → 10\.0 min/)
 })
 
+test('two runs compared say when each model got close and after how many readings; an older run says neither', () => {
+  const r = (m: Partial<RunMetrics>) => ({ results: [{ fixture: 'cap', ok: true, checks: [], metrics: { withinPct: 80, costUsd: 1, turns: 1, durationMs: 60_000, ...m } as RunMetrics }] })
+  assert.match(compareRegress(r({ roughModelMs: 720_000, readsBeforeRough: 75 }), r({ roughModelMs: 480_000, readsBeforeRough: 20 })), /rough model +reads *\n.*12\.0 min → 8\.0 min +75 → 20/)
+  assert.match(compareRegress(r({}), r({ roughModelMs: 480_000, readsBeforeRough: 20 })), /- → 8\.0 min +- → 20/)
+})
+
 test('a run set against its job: within, p99, volume error and feature count, each with a small margin', () => {
   const ref = { withinPct: 90, p99: 0.5, volumeErrorPct: 1, features: 20, costUsd: 3 }
   const ok = (got: Parameters<typeof referenceChecks>[0]) => Object.fromEntries(referenceChecks(got, ref).map((c) => [c.what, c.ok]))

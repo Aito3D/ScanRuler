@@ -326,6 +326,11 @@ export function batchedTools(args: Record<string, unknown>): string[] {
   return (readableCalls(args) ?? []).map((c) => c.tool)
 }
 
+/** Tools that read a size or a shape off the scan. */
+const MEASURES = /^(scan_(?!open$|scale$)|section_|element_fit|reverse_(section_|scan_|sketch_candidates|plane_describe)|thickness_)/
+/** How many readings of the scan a call takes, those of a batch one by one. */
+export const measuringCalls = (tool: string, args: Record<string, unknown>): number => (tool === BATCH_TOOL ? batchedTools(args) : [tool]).filter((t) => MEASURES.test(t)).length
+
 /** Arguments upstream writes or reads a file at (a call's path, a session kept with saveTo, a batch's file). */
 const PATH_ARGS = ['path', 'saveTo', 'file']
 

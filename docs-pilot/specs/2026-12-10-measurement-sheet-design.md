@@ -163,10 +163,11 @@ run goes as it does today. `progress.reported` says which happened.
 
 `jobs/metrics.jsonl` and the `regress --compare` table get, per fresh run:
 
-- `roughModelMs` *(call)*: from `job.started` to the first snapshot whose share within
-  is at most 10 points under the profile's limit (70 % on a cast part). The first
-  solid itself says little (on one bench run it stood at 28.9 %), and a validation
-  comes only when the agent asks for a checkpoint;
+- `roughModelMs` *(call)*: from `job.started` to the first validation whose share
+  within is at most 10 points under the profile's limit (70 % on a cast part). The
+  first solid itself says little (on one bench run it stood at 28.9 %). Snapshots come
+  more often but their share is upstream's quick compare, on another scale (Nacra: 55 %
+  where the validation read 84.5 %), so the measure is as fine as the agent's checkpoints;
 - `readsBeforeRough`: measuring calls up to then, batched ones counted one by one.
 
 The bench then runs three parts, `Mesh_Project_20261128213703`,

@@ -39,8 +39,39 @@ test('a run is summed from its own events only: success, turns, tokens, cost, ac
   const a = runMetrics(accepted, 4, { jobId: 'j', scan: '/s.stl', agent: 'claude', profile: 'usine', status: 'done', durationMs: 1, appVersion: null })
   assert.deepEqual([a.status, a.criteriaMet, a.accepted], ['done', false, true], 'done by the person, not by the criteria')
   assert.equal(m.withinPct, 97.5)
+  assert.deepEqual([m.roughModelMs, m.readsBeforeRough], [null, null], 'no scan built from here')
   const root = mkdtempSync(join(tmpdir(), 'eitri-metrics-'))
   appendMetrics(root, m)
   appendMetrics(root, { ...m, jobId: 'k' })
   assert.deepEqual(readMetrics(root).map((x) => x.jobId), ['j', 'k'])
+})
+
+test('a fresh run says when its model first got close, and how many readings the agent took before', () => {
+  let seq = 0
+  const at = (min: number, type: string, data: unknown) => ({ seq: ++seq, ts: new Date(Date.UTC(2026, 0, 1) + min * 60_000).toISOString(), type, data }) as JournalEvent
+  const call = (min: number, tool: string, by = 'agent', args: unknown = {}) => at(min, 'tool.called', { id: seq, tool, args, by })
+  const check = (min: number, withinPct?: number) => at(min, 'validation.result', { metrics: { withinPct }, met: false, failed: [], profile: 'fonderie', criteria: {}, phase: 'checkpoint', iteration: 0 })
+  const run = (mode: string, ...rest: JournalEvent[]) => [at(0, 'job.started', { mode, attempt: 1 }), ...rest]
+  const o = { jobId: 'j', scan: '/s.stl', agent: 'claude', profile: 'fonderie', status: 'done', durationMs: 1, appVersion: null, minWithinPct: 80 }
+  const read = (events: JournalEvent[], minWithinPct: number | undefined = 80) => {
+    const m = runMetrics(events, 0, { ...o, minWithinPct })
+    return [m.roughModelMs, m.readsBeforeRough]
+  }
+  const built = () => [
+    // A snapshot's share is upstream's quick compare, on another scale (55 % where the check read 84.5 %): not read.
+    at(1, 'snapshot.created', { n: 1, metrics: { withinPct: 95 } }),
+    call(2, 'section_cut', 'orchestrator'),
+    call(3, 'reverse_section_fit'),
+    call(4, 'scanruler_batch', 'agent', { calls: [{ tool: 'element_fit' }, { tool: 'scan_draft' }, { tool: 'reverse_feature_add' }] }),
+    check(5, 28.9),
+    call(6, 'reverse_feature_add'),
+    check(11, 71),
+    call(12, 'reverse_section_fit'),
+    check(15, 85),
+  ]
+  assert.deepEqual(read(run('fresh', ...built())), [11 * 60_000, 3])
+  assert.deepEqual(read(run('fresh', check(4), check(5, 69.9))), [null, null], 'never within 10 points of the limit')
+  assert.deepEqual(read(run('correction', ...built())), [null, null], 'the model was there already')
+  const timeless = run('fresh', check(5, 90)).map((e) => ({ ...e, ts: 't' })) as JournalEvent[]
+  assert.equal(read(timeless)[0], null, 'an unreadable time is no time')
 })

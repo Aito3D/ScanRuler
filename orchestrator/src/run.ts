@@ -942,7 +942,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     // Tens of MB, and only this run could start from it.
     rmSync(join(jobDir, 'aligned'), { recursive: true, force: true })
     try {
-      appendMetrics(o.root ?? REPO, runMetrics(journal.events(), before.at(-1)?.seq ?? 0, { jobId, scan, agent: o.agent, profile: profileName(), status: result.status, durationMs: Date.now() - started, appVersion }))
+      appendMetrics(o.root ?? REPO, runMetrics(journal.events(), before.at(-1)?.seq ?? 0, { jobId, scan, agent: o.agent, profile: profileName(), status: result.status, durationMs: Date.now() - started, appVersion, minWithinPct: criteria().minWithinPct }))
     } catch (e) {
       log(`metrics not written: ${e instanceof Error ? e.message : e}`)
     }
