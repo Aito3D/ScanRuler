@@ -35,6 +35,8 @@ export interface Piece {
   b?: V
   center?: V
   radius?: number
+  /** An arc's turn from a to b, degrees, positive from u towards v. */
+  sweep?: number
 }
 export interface Outline {
   cut: Cut
@@ -42,6 +44,8 @@ export interface Outline {
   u: V
   v: V
   chains: { closed: boolean; pieces: Piece[] }[]
+  /** Outlines of the cut that are not in `chains`: past the number asked for, and those no fit was found for. */
+  missing?: { more: number; unfitted: number }
 }
 export interface SheetLevel {
   along: Along
@@ -189,17 +193,19 @@ const f2 = (v: number) => (Math.round(v * 100) / 100 + 0).toFixed(2)
 const at = (p: V) => `(${p.map(f2).join(', ')})`
 /** A direction: short where it is an axis. */
 const way = (p: V) => `(${p.map((v) => String(Math.round(v * 1e4) / 1e4 + 0)).join(', ')})`
-const pieceText = (p: Piece) => [p.kind, ...(p.center ? [`c ${at(p.center)}`] : []), ...(p.radius === undefined ? [] : [`r ${f2(p.radius)}`]), ...(p.a ? [at(p.a)] : []), ...(p.b ? [at(p.b)] : [])].join(' ')
+const pieceText = (p: Piece) => [p.kind, ...(p.center ? [`c ${at(p.center)}`] : []), ...(p.radius === undefined ? [] : [`r ${f2(p.radius)}`]), ...(p.a ? [at(p.a)] : []), ...(p.b ? [at(p.b)] : []), ...(p.sweep === undefined ? [] : [`sweep ${p.sweep.toFixed(1)}°`])].join(' ')
 
-/** The sheet as the agent reads it; '' when nothing was read. Over `max`, whole outlines are left out, the last chosen
+/** The sheet as the agent reads it; '' when no section was read: levels and draft alone would pass for one, and the
+ *  study would not cut its own. Over `max`, whole outlines are left out, the last chosen
  *  first: one without its short arcs does not close, and its rounds are lost. */
 export function sheetText(s: { outlines: Outline[]; levels: SheetLevel[]; draft: { pull: V; walls: Wall[] } | null; failed: string[] }, max = SHEET_MAX): string {
-  if (!s.outlines.length && !s.levels.length && !s.draft?.walls.length) return ''
+  if (!s.outlines.length) return ''
+  const lacks = (o: Outline) => (o.missing && (o.missing.more || o.missing.unfitted) ? `. INCOMPLETE: ${[...(o.missing.more ? [`${o.missing.more} shorter outlines not listed`] : []), ...(o.missing.unfitted ? [`${o.missing.unfitted} not fitted`] : [])].join(', ')}` : '')
   const plane = ({ cut, normal, u, v }: Outline) => `${cut.name}: plane ${cut.along === 'L' || cut.along === 'M' ? `${way(normal)}·p` : cut.along} = ${cut.offset}, u ${way(u)}, v ${way(v)}`
-  const full = (o: Outline) => `${plane(o)}\n${o.chains.map((c) => `  ${c.closed ? 'closed' : 'open'}: ${c.pieces.map(pieceText).join('; ')}`).join('\n')}`
+  const full = (o: Outline) => `${plane(o)}${lacks(o)}\n${o.chains.map((c) => `  ${c.closed ? 'closed' : 'open'}: ${c.pieces.map(pieceText).join('; ')}`).join('\n')}`
   const text = (kept: number) =>
     [
-      ...(s.outlines.length ? ['Sections, cut and fitted, still open in the app under these names (a sketch can stand on them). Points are the sketch\'s own [u, v]: u and v of a world point are its products with the two directions given.', ...s.outlines.map((o, i) => (i < kept ? full(o) : `${plane(o)}: open, not listed here`))] : []),
+      ...['Sections, cut and fitted, still open in the app under these names (a sketch can stand on them). Points are the sketch\'s own [u, v]: u and v of a world point are its products with the two directions given. An arc gives its centre, radius, ends and the turn from the first to the second, positive from u towards v.', ...s.outlines.map((o, i) => (i < kept ? full(o) : `${plane(o)}: open, not listed here`))],
       ...(s.failed.length ? [`Not read: ${s.failed.join(', ')}`] : []),
       ...(s.levels.length ? ['Levels (flat tiers seen along a direction, from either side: place along it, σ, area, middle, extent):', ...s.levels.map((l) => `  ${l.along} from ${l.from}: ${f2(l.at)}, σ ${f2(l.sigma)}, ${Math.round(l.area)} mm² about ${at(l.place)}${l.box ? `, from ${at(l.box.min)} to ${at(l.box.max)}` : ''}`)] : []),
       ...(s.draft?.walls.length ? [`Draft of the walls along ${way(s.draft.pull)} (positive: leans open along it):`, ...s.draft.walls.map((w) => `  ${f2(w.deg)}° σ ${f2(w.sigma)}°, faces ${way(w.facing)} at ${at(w.at)}, ${Math.round(w.area)} mm²`)] : []),

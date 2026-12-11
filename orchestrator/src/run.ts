@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { CONTEXT_RENEW_TOKENS, contextTokens, forgetSession, outOfQuota, runAgent, runPlanner, weightedTokens, type AgentResult, type AuthMode } from './agent.ts'
 import { costOf, loadConfig, profileOf, type Config, type Pricing } from './config.ts'
-import { buildFeatureGraph, poseGraph, type ScanReadings } from './core/feature-graph.ts'
+import { buildFeatureGraph, poseGraph, type Pose, type ScanReadings } from './core/feature-graph.ts'
 import { regionsOf } from './core/regions.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
@@ -56,6 +56,7 @@ import {
   majorPlaces,
   reviewModel,
   readSheet,
+  type Upstream,
   scanFrameOf,
   scanPoseOf,
   type ModelReview,
@@ -108,11 +109,32 @@ export interface RunResult {
 /** The proxy halts the agent at its next tool call; an agent deep in a long turn is ended after this all the same. */
 export const STOP_GRACE_MS = 60_000
 
-/** The measurement sheet of the analysis in hand: a part started again from the scan is aligned afresh, and an earlier
- *  run's sheet stands in a frame that is gone. */
-export function latestSheet(events: JournalEvent[]): string | null {
+/** The measurement sheet of the analysis in hand, if it was read in the frame the scan stands in now (`pose`): a
+ *  correction may be on an earlier run's result, and a recovery may have aligned the scan again. */
+export function latestSheet(events: JournalEvent[], pose: Pose): string | null {
   const run = events.slice(events.findLastIndex((e) => e.type === 'analysis.created') + 1)
-  return run.findLast((e): e is JournalEvent<'sheet.created'> => e.type === 'sheet.created')?.data.sheet ?? null
+  const made = run.findLast((e): e is JournalEvent<'sheet.created'> => e.type === 'sheet.created')?.data
+  const near = (a: number[], b: number[], by: number) => a.every((v, i) => Math.abs(v - b[i]) <= by)
+  return made?.pose && near(made.pose.r, pose.r, 1e-4) && near(made.pose.t, pose.t, 0.01) ? made.sheet : null
+}
+
+/** How long the app has to answer after the sheet, before its tab counts as lost. */
+const ALIVE_MS = 30_000
+
+/** Reads the measurement sheet and leaves the app fit for the study. These calls go past the proxy, which is what opens
+ *  a lost tab again: a hung one would keep the next two calls ten minutes each. `save`: the project with its sections,
+ *  which the sheet says are open; without it a restart would lose them. */
+export async function takeSheet(o: { up: Upstream; graph: FeatureGraph; pose: Pose; bounds: Parameters<typeof poseGraph>[2]; tolerance: number; save: () => Promise<boolean>; reopen: () => Promise<unknown>; budgetMs?: number; aliveMs?: number }): Promise<{ sheet: string | null; message: string }> {
+  const read = await readSheet(o.up, poseGraph(o.graph, o.pose, o.bounds), o.tolerance, o.budgetMs)
+  let timer: NodeJS.Timeout | undefined
+  const answers = await Promise.race([o.up.call('session_state').then(() => true, () => false), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), o.aliveMs ?? ALIVE_MS)))]).finally(() => clearTimeout(timer))
+  if (!answers) {
+    // Not opened again: the proxy tries once more at the agent's first call.
+    const failed = await o.reopen().then(() => null, (e) => (e instanceof Error ? e.message : String(e)))
+    return { sheet: null, message: `the app's tab was lost while the scan was measured${failed ? ` and did not open again (${failed})` : ''}: the agent measures for itself` }
+  }
+  if (!read.text || !(await o.save())) return { sheet: null, message: 'the scan gave no measurement sheet: the agent measures for itself' }
+  return { sheet: read.text, message: `the scan was measured into a sheet: ${read.sections} sections${read.failed.length ? `, not read: ${read.failed.join(', ')}` : ''}` }
 }
 
 /** Where a run goes back to when the app loses the part: the newest project, unless it was saved before the alignment
@@ -481,15 +503,29 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     /** The scan as this run aligned it, saved: a build from the scan again, or a tab that crashed, starts there. */
     let aligned: { project: string; since: number } | null = null
     const lastSnapshot = () => journal.events().findLast((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created')?.data.n ?? 0
-    const saveAligned = async () => {
+    const saveAligned = async (): Promise<boolean> => {
       const project = join(jobDir, 'aligned', `${started}${PROJECT_EXT}`)
       try {
         mkdirSync(dirname(project), { recursive: true })
         await saveProject(up, project)
         aligned = { project, since: lastSnapshot() }
+        return true
       } catch (e) {
         journal.append('progress.reported', { message: `the aligned scan could not be saved (${e instanceof Error ? e.message : e}): a restart would go back to the scan as opened` })
+        return false
       }
+    }
+    /** A new tab, with the part as it was last saved; says from where. */
+    const reopen = async () => {
+      if (!up.restartPage) throw new Error('this app cannot restart its tab')
+      await up.restartPage()
+      const from = restartFrom(live.lastProject, aligned)
+      if (from.kind === 'scan') await openScanForModelling(up, scan)
+      else await loadProjectForModelling(up, from.project)
+      const where = { checkpoint: `checkpoint ${live.lastProject?.n}`, aligned: 'the aligned scan', scan: 'the scan' }[from.kind]
+      // Not job.recovered: the run goes on, its stages and clock with it.
+      journal.append('progress.reported', { message: `the app's tab crashed or hung: restarted from ${where}` })
+      return from.kind === 'checkpoint' ? where : `${where} alone (no model was saved yet)`
     }
     /** The best checkpoint of this run, said at the end when the model handed over measures worse than it. */
     let bestCheckpoint: { n: number; met: boolean; metrics: Validation['metrics'] } | null = null
@@ -511,17 +547,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       // Reset at each session (stall.since): a correction pass gets its own checkpoints.
       mustHandOver: () => stall.since >= STALL_HAND_OVER,
       onBudget: (hit) => journal.append('budget.exceeded', hit),
-      onPageLost: async () => {
-        if (!up.restartPage) throw new Error('this app cannot restart its tab')
-        await up.restartPage()
-        const from = restartFrom(live.lastProject, aligned)
-        if (from.kind === 'scan') await openScanForModelling(up, scan)
-        else await loadProjectForModelling(up, from.project)
-        const where = { checkpoint: `checkpoint ${live.lastProject?.n}`, aligned: 'the aligned scan', scan: 'the scan' }[from.kind]
-        // Not job.recovered: the run goes on, its stages and clock with it.
-        journal.append('progress.reported', { message: `the app's tab crashed or hung: restarted from ${where}` })
-        return from.kind === 'checkpoint' ? where : `${where} alone (no model was saved yet)`
-      },
+      onPageLost: reopen,
       onFinish: async (deliberate) => {
         const review = await reviewModel(up, criteria().tolerance)
         finishReview = { review, tolerance: criteria().tolerance }
@@ -591,7 +617,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       // Read each time: the graph was made before any alignment, and a build from the scan again stands unaligned.
       const { pose, bounds } = await scanFrameOf(up)
       const posed = pose && bounds
-      return agentTask(posed ? { ...info, bounds } : info, scan, graph ? { graph: posed ? poseGraph(graph.data.graph, pose, bounds) : graph.data.graph, posed: Boolean(posed), plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak, study: plan?.data.study ?? null, sheet: posed ? latestSheet(events) : null } : undefined)
+      return agentTask(posed ? { ...info, bounds } : info, scan, graph ? { graph: posed ? poseGraph(graph.data.graph, pose, bounds) : graph.data.graph, posed: Boolean(posed), plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak, study: plan?.data.study ?? null, sheet: posed ? latestSheet(events, pose) : null } : undefined)
     }
 
     /** One agent session through the proxy; returns how it ended. A change of model or billing
@@ -746,22 +772,18 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       journal.append('stage.started', { stage: 'study' })
       // The readings an agent nearly always takes, taken once before it: on a real cap it made 75 measuring calls for
       // 8 that built, most of its time, and fitted the same sections again after each fresh conversation.
-      let sheet = false
+      let sheet: string | null = null
       const { pose, bounds } = await scanFrameOf(up)
       const graph = journal.events().findLast((e): e is JournalEvent<'analysis.created'> => e.type === 'analysis.created')?.data.graph
       if (sq && pose && bounds && graph && cfg.agent.sheet !== false && !live.stopRequested && !creditExhausted && !overBudget()) {
-        const read = await readSheet(up, poseGraph(graph, pose, bounds), criteria().tolerance)
-        sheet = read.text !== ''
-        if (sheet) {
-          journal.append('sheet.created', { sheet: read.text, ms: Date.now() - t0 })
-          // Again, now with the sections in it.
-          await saveAligned()
-        }
-        journal.append('progress.reported', { stage: 'study', message: sheet ? `the scan was measured into a sheet: ${read.sections} sections${read.failed.length ? `, not read: ${read.failed.join(', ')}` : ''}` : 'the scan gave no measurement sheet: the agent measures for itself' })
+        const taken = await takeSheet({ up, graph, pose, bounds, tolerance: criteria().tolerance, save: saveAligned, reopen })
+        sheet = taken.sheet
+        if (sheet) journal.append('sheet.created', { sheet, ms: Date.now() - t0, pose })
+        journal.append('progress.reported', { stage: 'study', message: taken.message })
       }
       await retask()
       proxy!.study(true)
-      const studied = await session(studyTask(task, datums, sheet)).finally(() => proxy!.study(false))
+      const studied = await session(studyTask(task, datums, sheet !== null && task.includes(sheet))).finally(() => proxy!.study(false))
       const study = studied.summary.trim()
       // A study cut short (a stop, a budget, an error) says little: the build then goes by the plan alone.
       const told = studied.ok && study.length > 200

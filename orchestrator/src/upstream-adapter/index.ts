@@ -625,6 +625,8 @@ export async function scanFrameOf(up: Upstream): Promise<{ pose: Pose | null; bo
 }
 
 const SHEET_BUDGET_MS = 60_000
+/** Upstream fits the 12 longest outlines by default: on a drilled plate, the holes are the ones left out. */
+const SHEET_CHAINS = 40
 const isV3 = (v: unknown): v is number[] => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x))
 const along3 = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
@@ -634,9 +636,13 @@ function outlineOf(cut: Outline['cut'], a: any): Outline | null {
   const [u, v] = [a?.sketch?.basisU ?? a?.plane?.basisU, a?.sketch?.basisV ?? a?.plane?.basisV]
   if (!isV3(u) || !isV3(v) || !isV3(a?.plane?.normal) || !Array.isArray(a.chains)) return null
   const flat = (p: unknown) => (isV3(p) ? [along3(p, u), along3(p, v)] : undefined)
-  const pieces = (c: any): Piece[] => (Array.isArray(c?.pieces) ? c.pieces : []).map((p: any) => ({ kind: String(p.kind), a: flat(p.world?.a), b: flat(p.world?.b), center: flat(p.world?.center), radius: num(p.radius) }))
+  // The sweep is said in the plane's axes; a sketch whose axes turn the other way sees it turn the other way.
+  const hand = (p: any, q: any) => along3([p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]], a.plane.normal)
+  const turns = isV3(a.plane.basisU) && isV3(a.plane.basisV) && hand(u, v) * hand(a.plane.basisU, a.plane.basisV) < 0 ? -1 : 1
+  const pieces = (c: any): Piece[] => (Array.isArray(c?.pieces) ? c.pieces : []).map((p: any) => ({ kind: String(p.kind), a: flat(p.world?.a), b: flat(p.world?.b), center: flat(p.world?.center), radius: num(p.radius), ...(num(p.sweepDeg) === undefined ? {} : { sweep: turns * p.sweepDeg }) }))
   const chains = a.chains.map((c: any) => ({ closed: c?.closed === true, pieces: pieces(c) })).filter((c: Outline['chains'][number]) => c.pieces.length)
-  return chains.length ? { cut, normal: a.plane.normal, u, v, chains } : null
+  const more = Object.values(a.leftOut ?? {}).reduce((n: number, v) => n + (num(v) ?? 0), 0)
+  return chains.length ? { cut, normal: a.plane.normal, u, v, chains, missing: { more, unfitted: a.chains.length - chains.length } } : null
 }
 
 /** The measurement sheet: the scan cut and fitted where core/sheet.ts says, its levels and its walls' draft, with no
@@ -686,7 +692,7 @@ export async function readSheet(up: Upstream, g: FeatureGraph, tolerance: number
   for (const cut of cuts) {
     const on = across[cut.along]
     const section = on && (await ask('section_cut', { across: on.name, offset: on.sign * cut.offset, name: cut.name }))
-    const outline = section ? outlineOf(cut, await ask('reverse_section_fit', { section: cut.name, brief: true, candidates: false })) : null
+    const outline = section ? outlineOf(cut, await ask('reverse_section_fit', { section: cut.name, candidates: false, maxChains: SHEET_CHAINS })) : null
     if (outline) outlines.push(outline)
     else failed.push(cut.name)
   }

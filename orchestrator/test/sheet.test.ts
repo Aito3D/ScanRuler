@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildFeatureGraph } from '../src/core/feature-graph.ts'
 import { chooseCuts, directionsOf, sheetText, type Cut, type Outline } from '../src/core/sheet.ts'
-import { latestSheet } from '../src/run.ts'
+import { latestSheet, takeSheet } from '../src/run.ts'
 import { readingsFrom, readSheet, type Upstream } from '../src/upstream-adapter/index.ts'
 import type { FeatureGraph, JournalEvent } from '../../shared/src/journal.ts'
 
@@ -199,7 +199,7 @@ test('each section is cut under its name and fitted; its points are the sketch�
   const r = await readSheet(a.up, graphOf('plate-hole'), T)
   assert.ok(a.made('section_cut').some((k) => k.across === 'XY' && k.offset === 4 && k.name === 'Z4'), JSON.stringify(a.made('section_cut')))
   assert.ok(a.made('section_cut').some((k) => k.across === 'YZ' && k.offset === 30 && k.name === 'X30'))
-  assert.ok(a.made('reverse_section_fit').some((k) => k.section === 'Z4' && k.brief === true && k.candidates === false))
+  assert.ok(a.made('reverse_section_fit').some((k) => k.section === 'Z4' && k.maxChains === 40 && k.candidates === false))
   assert.match(r.text, /line \(1\.00, 2\.00\) \(3\.00, 2\.00\); arc c \(8\.00, 2\.00\) r 5\.00/)
   assert.match(r.text, /1\.07°/)
   assert.deepEqual(r.failed, [])
@@ -277,9 +277,78 @@ test('an app that refuses everything, answers nonsense or hangs leaves no sheet 
   assert.ok(Date.now() - started < 2000, 'given up on when the time is out')
 })
 
-test('the sheet a session is given is this analysis’s own, not one of a run before', () => {
+test('levels and draft with no section are no sheet: the study must still cut its own', async () => {
+  const tiers = (k: Call) => (k.tool === 'scan_heightmap' ? { levels: [{ height: 25, sigma: 0.1, area: 9000, plane: { origin: [5, 6, 25], normal: z } }] } : undefined)
+  const r = await readSheet(app((k) => (k.tool === 'reverse_section_fit' ? refuse() : tiers(k))).up, graphOf('plate-hole'), T)
+  assert.deepEqual([r.text, r.sections], ['', 0])
+  assert.equal((await readSheet(app(tiers).up, graph([]), T)).text, '', 'a freeform part, nowhere to cut')
+})
+
+test('a section says which of its outlines are missing', async () => {
+  const a = app((k) => (k.tool === 'reverse_section_fit' ? fitOf({ leftOut: { maxChains: 4 }, chains: [...fitOf().chains, { index: 1, closed: true, points: 9, error: 'no fit' }] }) : undefined))
+  const r = await readSheet(a.up, graphOf('plate-hole'), T)
+  assert.match(r.text, /Z4: plane.*INCOMPLETE: 4 shorter outlines not listed, 1 not fitted/)
+  assert.doesNotMatch((await readSheet(app().up, graphOf('plate-hole'), T)).text, /INCOMPLETE/)
+})
+
+test('an arc says how far and which way it turns, in the sketch’s own axes', async () => {
+  const arc = (extra: object) => fitOf({ chains: [{ closed: true, pieces: [{ kind: 'arc', radius: 5, sweepDeg: 270, world: { center: [0, 0, 4], a: [5, 0, 4], b: [0, -5, 4] } }] }], ...extra })
+  const read = async (extra: object) => (await readSheet(app((k) => (k.tool === 'reverse_section_fit' ? arc(extra) : undefined)).up, graphOf('plate-hole'), T)).text
+  assert.match(await read({}), /arc c \(0\.00, 0\.00\) r 5\.00 \(5\.00, 0\.00\) \(0\.00, -5\.00\) sweep 270\.0°/)
+  // A sketch that looks at the plane from its other side sees it turn the other way.
+  assert.match(await read({ sketch: { origin: [0, 0, 4], basisU: y, basisV: x } }), /sweep -270\.0°/)
+})
+
+const pose = { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] }
+const box = { min: [0, 0, 0] as [number, number, number], max: [60, 40, 8] as [number, number, number] }
+/** The step between the alignment and the study, on an app and with what it did to the project and the tab. */
+const take = async (a: ReturnType<typeof app>, saves = true) => {
+  const did: string[] = []
+  const r = await takeSheet({ up: a.up, graph: graphOf('plate-hole'), pose, bounds: box, tolerance: T, budgetMs: 50, aliveMs: 50, save: async () => (did.push('save'), saves), reopen: async () => void did.push('reopen') })
+  return { ...r, did }
+}
+
+test('the sheet is kept once the project is saved with its sections', async () => {
+  const r = await take(app((k) => (k.tool === 'session_state' ? { scan: {} } : undefined)))
+  assert.match(r.sheet ?? '', /Z4: plane/)
+  assert.deepEqual(r.did, ['save'])
+  const unsaved = await take(app((k) => (k.tool === 'session_state' ? { scan: {} } : undefined)), false)
+  assert.equal(unsaved.sheet, null, 'a restart would lose the sections it says are open')
+})
+
+test('a tab lost or hung during the sheet is opened again at once, and its sheet dropped', async () => {
+  for (const lost of [refuse, () => new Promise(() => {})]) {
+    let cuts = 0
+    const started = Date.now()
+    const r = await take(app((k) => (k.tool === 'session_state' || (k.tool === 'section_cut' && ++cuts > 1) ? lost() : undefined)))
+    assert.deepEqual([r.sheet, r.did], [null, ['reopen']])
+    assert.ok(Date.now() - started < 2000, 'not the ten minutes a call may take')
+  }
+})
+
+test('a tab that will not open again does not end the job here: the proxy tries once more at the next call', async () => {
+  const a = app(refuse)
+  const r = await takeSheet({ up: a.up, graph: graphOf('plate-hole'), pose, bounds: box, tolerance: T, aliveMs: 50, save: async () => true, reopen: () => Promise.reject(new Error('no tab')) })
+  assert.equal(r.sheet, null)
+  assert.match(r.message, /no tab/)
+})
+
+test('no sheet to be had: the tab is left alone and nothing is saved', async () => {
+  const r = await take(app((k) => (k.tool === 'session_state' ? { scan: {} } : refuse())))
+  assert.deepEqual([r.sheet, r.did], [null, []])
+  assert.match(r.message, /no measurement sheet/)
+})
+
+test('the sheet a session is given is of this analysis and in the frame the scan stands in', () => {
   const ev = (type: string, data: object = {}) => ({ seq: 0, ts: 't', type, data }) as JournalEvent
-  assert.equal(latestSheet([ev('analysis.created'), ev('sheet.created', { sheet: 'OLD', ms: 1 }), ev('analysis.created')]), null)
-  assert.equal(latestSheet([ev('analysis.created'), ev('sheet.created', { sheet: 'OLD', ms: 1 }), ev('analysis.created'), ev('sheet.created', { sheet: 'NEW', ms: 1 })]), 'NEW')
-  assert.equal(latestSheet([]), null)
+  const made = (sheet: string, p: object | undefined = pose) => ev('sheet.created', { sheet, ms: 1, ...(p ? { pose: p } : {}) })
+  assert.equal(latestSheet([ev('analysis.created'), made('OLD'), ev('analysis.created')], pose), null)
+  const two = [ev('analysis.created'), made('OLD'), ev('analysis.created'), made('NEW')]
+  assert.equal(latestSheet(two, pose), 'NEW')
+  assert.equal(latestSheet(two, { ...pose, t: [0.0001, 0, 0] }), 'NEW', 'rounding')
+  // A correction on an earlier run's result, or a recovery that aligned the scan again.
+  assert.equal(latestSheet(two, { ...pose, t: [5, 0, 0] }), null)
+  assert.equal(latestSheet(two, { ...pose, r: [0, -1, 0, 1, 0, 0, 0, 0, 1] }), null)
+  assert.equal(latestSheet([ev('analysis.created'), ev('sheet.created', { sheet: 'X', ms: 1 })], pose), null, 'no frame said')
+  assert.equal(latestSheet([], pose), null)
 })

@@ -23,7 +23,7 @@ export const TOOLS_USED: Record<string, string[]> = {
   element_remove: ['element'],
   element_construct: ['kind', 'method', 'params', 'name'],
   section_cut: ['across', 'offset', 'name'],
-  reverse_section_fit: ['section', 'brief', 'candidates'],
+  reverse_section_fit: ['section', 'candidates', 'maxChains'],
   scan_heightmap: ['axis', 'plane', 'levels'],
   scan_draft: ['pull', 'patches'],
   reverse_build: ['features'],
@@ -111,7 +111,7 @@ export async function checkAnswers(up: Upstream, scanPath: string, outDir: strin
   await expect('answer scan_qa', () => up.call('scan_qa'), ['noise.median'])
   const segmented = await expect('answer scan_segment', () => up.call('scan_segment', { limit: 200 }), ['regions.0.normal', 'regions.0.point', 'regions.0.sigma', 'regions.0.area', 'regions.0.box', 'curvedRuns.0.regions', 'curvedRuns.0.cylinder.radius', 'curvedRuns.0.cylinder.axis'])
   await expect('answer section_cut', () => up.call('section_cut', { across: 'XY', offset: 4, name: 'C section' }), ['section.id'])
-  await expect('answer reverse_section_fit', () => up.call('reverse_section_fit', { section: 'C section', brief: true, candidates: false }), ['plane.normal', 'plane.basisU', 'plane.basisV', 'sketch', 'chains.0.closed', 'chains.0.pieces.0.kind', 'chains.0.pieces.0.world'])
+  await expect('answer reverse_section_fit', () => up.call('reverse_section_fit', { section: 'C section', candidates: false, maxChains: 40 }), ['plane.normal', 'plane.basisU', 'plane.basisV', 'sketch', 'chains.0.closed', 'chains.0.pieces.0.kind', 'chains.0.pieces.0.world'])
   await expect('answer scan_heightmap', () => up.call('scan_heightmap', { axis: '-z', levels: true }), ['levels.0.height', 'levels.0.sigma', 'levels.0.area', 'levels.0.box', 'levels.0.plane.origin'])
   await expect('answer scan_draft', () => up.call('scan_draft', { pull: [0, 0, 1], patches: 14 }), ['patches.0.draftDeg', 'patches.0.sigmaDeg', 'patches.0.facing', 'patches.0.centroid', 'patches.0.area'])
   await expect('answer element_construct', () => up.call('element_construct', { kind: 'plane', method: 'plane-coords', params: { nx: 0, ny: 0.6, nz: 0.8, px: 0, py: 0, pz: 0 }, name: 'C plane' }), ['element.fit.normal'])
