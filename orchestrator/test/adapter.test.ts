@@ -215,6 +215,10 @@ test('the build from the scan again says what the first model was and where it s
   assert.doesNotMatch(t, /"maxDepth":0\.5/, 'places no deeper than the maximum deviation left out')
   assert.match(t, /- Sharp edges\? → assumed: sharp/)
   assert.match(t, /keeps whichever of the two models measures better/)
+  assert.match(t, /any alignment the first build made is gone/)
+  const aligned = rebuildTask('BASE', { features: [], questions: [], metrics: null }, [], review, { tolerance: 0.3, maxDeviation: 1 }, true)
+  assert.match(aligned, /as it was aligned, with no model/)
+  assert.doesNotMatch(aligned, /alignment the first build made is gone/)
 })
 
 test('a lost connection to the app is told from a failure of the part', () => {

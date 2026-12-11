@@ -880,10 +880,10 @@ Look first for a feature the model lacks (an excess place is often a hole or cut
 
 /** A second build from the scan once agent passes on the first model stopped gaining: told what that model was and
  *  where it stayed off, so it keeps what fitted and builds differently where it did not. */
-export function rebuildTask(base: string, first: { features: unknown; questions: string[]; metrics: unknown }, failed: { criterion: string; value: number | null; limit: number }[], review: ModelReview, criteria: { tolerance: number; maxDeviation: number }): string {
+export function rebuildTask(base: string, first: { features: unknown; questions: string[]; metrics: unknown }, failed: { criterion: string; value: number | null; limit: number }[], review: ModelReview, criteria: { tolerance: number; maxDeviation: number }, aligned = false): string {
   return `${base}
 
-A first model of this part was built and corrected, then stopped improving short of the exit criteria. The app now holds the scan alone, as it was first opened (any alignment the first build made is gone): model the part again from the start. Eitri keeps whichever of the two models measures better, so this one has to beat it.
+A first model of this part was built and corrected, then stopped improving short of the exit criteria. The app now holds the scan alone, ${aligned ? 'as it was aligned, with no model' : 'as it was first opened (any alignment the first build made is gone)'}: model the part again from the start. Eitri keeps whichever of the two models measures better, so this one has to beat it.
 The first model's features: ${JSON.stringify(first.features)}
 How it measured: ${JSON.stringify(first.metrics)}; failed: ${JSON.stringify(failed)}
 Where it stayed off, most material first (reverse_body_review at T = ${criteria.tolerance}; places no deeper than ${criteria.maxDeviation} mm left out): ${JSON.stringify(majorPlaces(review, criteria.maxDeviation))}

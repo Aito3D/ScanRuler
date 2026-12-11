@@ -106,6 +106,13 @@ export interface RunResult {
 
 /** The proxy halts the agent at its next tool call; an agent deep in a long turn is ended after this all the same. */
 export const STOP_GRACE_MS = 60_000
+
+/** Where a run goes back to when the app loses the part: the newest project, unless it was saved before the alignment
+ *  (`since`: the newest snapshot then). The datums are locked by then: on the bare scan the agent could set none. */
+export function restartFrom(last: { n: number; project: string } | null, aligned: { project: string; since: number } | null) {
+  if (last && last.n > (aligned?.since ?? -1)) return { kind: 'checkpoint' as const, ...last }
+  return aligned ? { kind: 'aligned' as const, project: aligned.project } : { kind: 'scan' as const }
+}
 /** Below this share of the scan's flat area on the axes, the alignment session is run once more. */
 const ALIGN_MIN_PCT = 50
 
@@ -463,6 +470,19 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     }
     if (mode !== 'fresh') journal.append('stage.finished', { stage: 'ingest', ok: true })
 
+    /** The scan as this run aligned it, saved: a build from the scan again, or a tab that crashed, starts there. */
+    let aligned: { project: string; since: number } | null = null
+    const lastSnapshot = () => journal.events().findLast((e): e is JournalEvent<'snapshot.created'> => e.type === 'snapshot.created')?.data.n ?? 0
+    const saveAligned = async () => {
+      const project = join(jobDir, 'aligned', `${started}${PROJECT_EXT}`)
+      try {
+        mkdirSync(dirname(project), { recursive: true })
+        await saveProject(up, project)
+        aligned = { project, since: lastSnapshot() }
+      } catch (e) {
+        journal.append('progress.reported', { message: `the aligned scan could not be saved (${e instanceof Error ? e.message : e}): a restart would go back to the scan as opened` })
+      }
+    }
     /** The best checkpoint of this run, said at the end when the model handed over measures worse than it. */
     let bestCheckpoint: { n: number; met: boolean; metrics: Validation['metrics'] } | null = null
     /** The best model of the current conversation and the checkpoints since it (trackStall). */
@@ -486,12 +506,13 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       onPageLost: async () => {
         if (!up.restartPage) throw new Error('this app cannot restart its tab')
         await up.restartPage()
-        const from = live.lastProject
-        if (from) await loadProjectForModelling(up, from.project)
-        else await openScanForModelling(up, scan)
+        const from = restartFrom(live.lastProject, aligned)
+        if (from.kind === 'scan') await openScanForModelling(up, scan)
+        else await loadProjectForModelling(up, from.project)
+        const where = { checkpoint: `checkpoint ${live.lastProject?.n}`, aligned: 'the aligned scan', scan: 'the scan' }[from.kind]
         // Not job.recovered: the run goes on, its stages and clock with it.
-        journal.append('progress.reported', { message: `the app's tab crashed or hung: restarted from ${from ? `checkpoint ${from.n}` : 'the scan'}` })
-        return from ? `checkpoint ${from.n}` : 'the scan alone (nothing was saved yet)'
+        journal.append('progress.reported', { message: `the app's tab crashed or hung: restarted from ${where}` })
+        return from.kind === 'checkpoint' ? where : `${where} alone (no model was saved yet)`
       },
       onFinish: async (deliberate) => {
         const review = await reviewModel(up, criteria().tolerance)
@@ -686,7 +707,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
         return pose ? axisShare(planes, pose.r) : null
       }
       proxy!.align(true)
-      let aligned = await session(alignTask(task))
+      let datumsSet = await session(alignTask(task))
       let sq = await square()
       // Once more, told the numbers, when no frame was set or less than half the flat area sits on the axes.
       if ((!sq || (sq.pct !== null && sq.pct < ALIGN_MIN_PCT)) && !live.stopRequested && !creditExhausted && !overBudget()) {
@@ -694,13 +715,16 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           ? `${sq.pct} % of the scan's flat area lies within 2° of a world axis in the frame you set; the largest faces off them: ${sq.off.map((p) => `${p.id} (${p.area} mm², ${p.deg}° off)`).join(', ')}. Set the datums again so that the faces meant square sit on the axes, or keep the frame if these lean by design and say so.`
           : 'No alignment was applied to the scan: set the datums (align_datum).'
         journal.append('progress.reported', { stage: 'align', message: sq ? `${sq.pct} % of the flat area sits on the axes: the alignment is looked at once more` : 'no alignment was set: asked once more' })
-        aligned = await session(`${alignTask(task)}\n\nA first alignment session ended before yours. ${said}`)
+        datumsSet = await session(`${alignTask(task)}\n\nA first alignment session ended before yours. ${said}`)
         sq = await square()
       }
       proxy!.align(false)
-      const datums = sq && aligned.ok ? aligned.summary.trim().slice(0, 2000) : null
+      const datums = sq && datumsSet.ok ? datumsSet.summary.trim().slice(0, 2000) : null
       // Locked only when a frame stands: else the build sets its own, as it did before this step.
-      if (sq) proxy!.lockDatums()
+      if (sq) {
+        proxy!.lockDatums()
+        await saveAligned()
+      }
       const retask = async () => {
         task = await partTask()
         if (split) split = { ...split, base: task }
@@ -771,10 +795,14 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       const lessons = await soFar()
       journal.append('progress.reported', { stage: 'correct', message: 'the corrections stopped gaining: the part is modelled again from the scan, the better of the two models kept' })
       log('corrections stalled: modelling the part again from the scan')
-      await openScanForModelling(up, scan)
+      if (aligned) {
+        await loadProjectForModelling(up, aligned.project)
+        // A tab lost from here on must not bring the first model back.
+        aligned = { ...aligned, since: lastSnapshot() }
+      } else await openScanForModelling(up, scan)
       // A part built again from the scan starts low: it is not held against the first model's best.
       stall.best = undefined
-      const fix = await session(rebuildTask(await partTask(), lessons, first.failed, first.review, criteria()))
+      const fix = await session(rebuildTask(await partTask(), lessons, first.failed, first.review, criteria(), aligned !== null))
       const second = await check('final', iteration, `final-${iteration}`)
       if (betterModel(second, first)) {
         handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
@@ -911,6 +939,8 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     stopInbox()
     await proxy?.close()
     await up.close()
+    // Tens of MB, and only this run could start from it.
+    rmSync(join(jobDir, 'aligned'), { recursive: true, force: true })
     try {
       appendMetrics(o.root ?? REPO, runMetrics(journal.events(), before.at(-1)?.seq ?? 0, { jobId, scan, agent: o.agent, profile: profileName(), status: result.status, durationMs: Date.now() - started, appVersion }))
     } catch (e) {

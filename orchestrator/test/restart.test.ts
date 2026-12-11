@@ -6,6 +6,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Journal } from '../src/journal.ts'
+import { restartFrom } from '../src/run.ts'
 import { startPilotServer, type ProfileInfo, type QueueControl } from '../src/pilot-server.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'eitri-restart-'))
@@ -64,4 +65,13 @@ test('nothing is written when a setting is refused', async () => {
     assert.match(r.error ?? '', error)
     assert.deepEqual(calls, [], `nothing asked of the queue for ${JSON.stringify(body)}`)
   }
+})
+
+test('a lost tab restarts from the newest project that holds the alignment', () => {
+  const p = { project: '/a.scanruler', since: 1 }
+  assert.deepEqual(restartFrom({ n: 1, project: '/1' }, p), { kind: 'aligned', project: '/a.scanruler' }, 'snapshot 1 predates the alignment')
+  assert.deepEqual(restartFrom({ n: 2, project: '/2' }, p), { kind: 'checkpoint', n: 2, project: '/2' })
+  assert.deepEqual(restartFrom(null, p), { kind: 'aligned', project: '/a.scanruler' })
+  assert.deepEqual(restartFrom({ n: 1, project: '/1' }, null), { kind: 'checkpoint', n: 1, project: '/1' })
+  assert.deepEqual(restartFrom(null, null), { kind: 'scan' })
 })
