@@ -303,7 +303,7 @@ export function RegionsLegend({ regions, failed }: { regions: ScanRegion[]; fail
     <div className="legend regions-legend">
       {types.map(({ type, n }) => (
         <div key={type} className="regions-row">
-          <span className="swatch" style={{ background: `hsl(${360 * regionHue(type)} 55% 56%)` }} />
+          <span className="swatch" style={{ background: `hsl(${360 * regionHue(type)} 90% 50%)` }} />
           <span>{t.regions.type[type]}</span><span className="muted">{n}</span>
         </div>
       ))}

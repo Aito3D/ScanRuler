@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { t } from './locale.ts'
+import { navigate } from './navigation.ts'
 import { readStl } from './scanCheck.ts'
 
 export function ScanPreview({ file, url }: { file?: File; url?: string }) {
@@ -27,6 +28,14 @@ export function ScanPreview({ file, url }: { file?: File; url?: string }) {
     camera.add(key)
     scene.add(camera, new THREE.HemisphereLight(0xffffff, 0x30343a, 1.4))
     const controls = new OrbitControls(camera, renderer.domElement)
+    const leaveNavigation = navigate(controls, renderer.domElement, (dx, dy) => {
+      // shortcut: internals of three r180, as in navigation.ts.
+      const own = controls as unknown as { _rotateLeft(angle: number): void; _rotateUp(angle: number): void }
+      const k = (2 * Math.PI) / Math.max(1, el.clientHeight)
+      own._rotateLeft(dx * k)
+      own._rotateUp(dy * k)
+      controls.update()
+    })
     const draw = () => renderer.render(scene, camera)
     controls.addEventListener('change', draw)
     const fit = () => {
@@ -79,6 +88,7 @@ export function ScanPreview({ file, url }: { file?: File; url?: string }) {
     return () => {
       gone = true
       resized.disconnect()
+      leaveNavigation()
       controls.dispose()
       geometry.dispose()
       material.dispose()

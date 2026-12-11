@@ -7,6 +7,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { t } from './locale.ts'
 import { makeEnvironment } from './look.ts'
+import { navigate } from './navigation.ts'
 import { createViewCube } from './ViewCube.ts'
 
 export const FOV = 40
@@ -149,6 +150,9 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
     controls.update()
     render()
   }
+  /** The hand's turn, in pixels dragged: the view's height is one full turn, as the orbit controls had it. */
+  const turn = (dx: number, dy: number) => orbit(dx, dy, (2 * Math.PI) / Math.max(1, renderer.domElement.clientHeight))
+  const leaveNavigation = navigate(controls, renderer.domElement, turn)
   const cube = createViewCube(cubeEl, t.cube, (dir) => hooks.look(dir), orbit, () => render())
   /** Shows only the scan, only the model (as a solid), or puts back what was shown. */
   const only = (which: 'scan' | 'model') => {
@@ -174,6 +178,8 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
     const { clientWidth: w, clientHeight: h } = el
     const p = hooks.pass()
     const two = p.mode !== 'overlay' && p.both && hooks.scan() && hooks.model()
+    // Side by side, the pointer's place in the canvas is not its place in the picture: zoom at the middle.
+    controls.zoomToCursor = !(two && p.mode === 'side')
     if (!two) {
       renderer.setScissorTest(false)
       renderer.setViewport(0, 0, w, h)
@@ -290,19 +296,21 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
   let turning: { x: number; y: number } | null = null
   const onDown = (e: PointerEvent) => {
     down = { x: e.clientX, y: e.clientY }
-    if (e.button === 0) turning = { ...down }
+    // Shift and the middle button, or one finger on a touch screen; the middle button alone pans (navigation.ts).
+    const turns = e.pointerType === 'touch' ? e.button === 0 : e.button === 1 && e.shiftKey
+    turning = turns ? { ...down } : null
   }
   const onTurn = (e: PointerEvent) => {
-    if (!turning || !(e.buttons & 1)) {
+    if (!turning || e.buttons === 0) {
       turning = null
       return
     }
-    // A full drag across the view's height is one turn, as the orbit controls had it.
-    orbit(e.clientX - turning.x, e.clientY - turning.y, (2 * Math.PI) / Math.max(1, renderer.domElement.clientHeight))
+    turn(e.clientX - turning.x, e.clientY - turning.y)
     turning = { x: e.clientX, y: e.clientY }
   }
   const onUp = (e: PointerEvent) => {
-    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
+    // The middle button is the view's: it never picks.
+    if (e.button === 1 || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
     hooks.click({ event: e, ...cast(e) })
   }
   const cast = (e: PointerEvent): Cast => {
@@ -374,6 +382,7 @@ export function createWorld(el: HTMLElement, cubeEl: HTMLElement, hooks: WorldHo
       cancelAnimationFrame(hoverFrame)
       observer.disconnect()
       cube.dispose()
+      leaveNavigation()
       controls.dispose()
       renderer.dispose()
       renderer.forceContextLoss()

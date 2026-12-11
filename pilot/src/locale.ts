@@ -181,7 +181,7 @@ export const t = {
     title: 'Add to the queue',
     drop: 'Drop to add to the queue',
     first: 'Process first (top of the queue)',
-    previewHint: 'Drag to turn the part, scroll to zoom',
+    previewHint: 'Middle button to move the part, Shift + middle button to turn it, wheel to zoom. Trackpad: two fingers, with Shift to turn, pinch to zoom',
     previewLoading: 'Reading the scan…',
     previewNone: 'No 3D preview for this file (STL only)',
     send: (n: number) => (n > 1 ? `Add ${n} scans` : 'Add scan'),

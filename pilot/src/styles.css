@@ -27,6 +27,8 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; -webkit-font-smoothing: antialiased; }
+/* A sideways two-finger swipe moves the view; started on a label or a panel it must not go back in history. */
+html, body { overscroll-behavior-x: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
@@ -155,7 +157,7 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .swatch-scan { background: #9aa0a6; }
 .swatch-model { background: var(--accent); }
 .swatch-thickness { background: linear-gradient(90deg, #e0473a, #e8c13a, #2f6fdb); }
-.swatch-regions { background: linear-gradient(90deg, #4f7fd6 33%, #4fd66a 33% 66%, #d6884f 66%); }
+.swatch-regions { background: linear-gradient(90deg, #0d6af2 33%, #0df20d 33% 66%, #f2520d 66%); }
 .swatch-deviation { background: linear-gradient(90deg, #2f6fdb, #34b874, #e5523f); }
 .seg button:not(.on) .swatch { opacity: 0.35; }
 .opacity { display: flex; align-items: center; gap: 8px; padding: 4px 10px; color: var(--muted); font-size: 12px; }
@@ -724,7 +726,7 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius
 .add-scan-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .add-scan-look, .add-scan-form { display: grid; gap: 12px; min-width: 0; }
 .scan-preview { position: relative; height: min(520px, 60vh); border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #1a1d22; display: grid; place-items: center; }
-.scan-preview canvas { position: absolute; inset: 0; cursor: grab; }
+.scan-preview canvas { position: absolute; inset: 0; }
 @media (max-width: 820px) { .add-scan-body { grid-template-columns: 1fr; } .scan-preview { height: 280px; } }
 
 /* Header: the job and where it stands on the left, the one thing to do next on the right. */
