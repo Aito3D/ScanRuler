@@ -3,7 +3,7 @@
 // surface into runs; here a run is told a cone, a sphere or a torus from the fits upstream made of it, or freeform.
 // Pure: the fits come in already made (the adapter asks for them).
 import type { FeatureGraph, ScanRegion } from '../../../shared/src/journal.ts'
-import type { ScanReadings } from './feature-graph.ts'
+import { onCylinder, type CurvedRun, type ScanReadings } from './feature-graph.ts'
 
 export type Fit = { kind: 'sphere' | 'cone' | 'torus'; sigma: number; radius: number } & Pick<ScanRegion, 'point' | 'axis' | 'minor' | 'halfAngleDeg'>
 
@@ -74,12 +74,48 @@ export function typedRuns(r: ScanReadings): Omit<ScanRegion, 'id'>[] {
   return out.map(({ fit: _fit, ...g }) => g).sort((a, b) => b.area - a.area)
 }
 
-/** The scan's regions (jobs/<id>/regions.json): each flat face a plane, each cylinder of the graph, then the other
- *  curved runs. A flat strip of a round surface that no run took is no region. */
+/** How far the leans of one cone's strips may differ, degrees, and how far round the axis they must turn: less is
+ *  one sloping face cut in pieces. */
+const LEAN_DEG = 3
+const TURN_DEG = 20
+
+/** Flat strips no run took that lean one way about a cylinder's axis and join smoothly, three or more: the facets
+ *  the segmentation makes of a chamfer or a taper, offered as a run for upstream to fit a cone on. A guess, no
+ *  fit: only the fit says it is one. */
+export function leaningStrips(r: ScanReadings): CurvedRun[] {
+  const inRun = new Set(r.curvedRuns.flatMap((c) => c.regions))
+  const byId = new Map(r.regions.filter((g) => !g.curved && !inRun.has(g.id)).map((g) => [g.id, g]))
+  const axes: V[] = []
+  for (const run of [...r.curvedRuns].sort((a, b) => b.area - a.area)) if (run.cylinder && !axes.some((a) => Math.abs(dot(a, run.cylinder!.axis)) > 0.995)) axes.push(run.cylinder.axis)
+  const deg = (v: number) => (Math.asin(Math.max(-1, Math.min(1, v))) * 180) / Math.PI
+  const out: CurvedRun[] = []
+  for (const a of axes) {
+    // Square to the axis is a cylinder's strip, along it a face: neither leans.
+    const lean = new Map([...byId.values()].flatMap((g) => (Math.abs(dot(g.normal, a)) > 0.1 && Math.abs(dot(g.normal, a)) < 0.995 ? [[g.id, deg(dot(g.normal, a))] as const] : [])))
+    for (const first of lean.keys()) {
+      if (!byId.has(first)) continue
+      const group = [first]
+      for (const id of group) for (const next of byId.get(id)!.smooth ?? []) if (!group.includes(next) && byId.has(next) && Math.abs((lean.get(next) ?? NaN) - lean.get(first)!) <= LEAN_DEG) group.push(next)
+      // Round the axis: the normals without their part along it.
+      const round = group.map((id) => byId.get(id)!.normal).map((n) => n.map((v, k) => v - a[k] * dot(n, a))).map((n) => n.map((v) => v / (Math.hypot(...n) || 1)))
+      if (group.length < 3 || !round.some((n) => dot(n, round[0]) < Math.cos((TURN_DEG * Math.PI) / 180))) continue
+      out.push({ regions: group, area: group.reduce((s, id) => s + byId.get(id)!.area, 0) })
+      for (const id of group) byId.delete(id)
+    }
+    // A strip of this axis's own walls leans about no other: a warped face read as a wide cylinder gives an axis
+    // any wall leans about. The axes come largest first.
+    for (const g of [...byId.values()]) if (Math.abs(dot(g.normal, a)) <= 0.1) byId.delete(g.id)
+  }
+  return out
+}
+
+/** The scan's regions (jobs/<id>/regions.json): each flat face a plane, each cylinder of the graph with the strips
+ *  the segmentation took for flat faces on it, then the other curved runs. A curved strip that no run took and
+ *  that lies on no cylinder is no region. */
 export function regionsOf(r: ScanReadings, graph: FeatureGraph): ScanRegion[] {
   const byId = new Map(r.regions.map((g) => [g.id, g]))
   const inRun = new Set(r.curvedRuns.flatMap((c) => c.regions))
-  const out: Omit<ScanRegion, 'id'>[] = r.regions.filter((g) => !g.curved && !inRun.has(g.id)).map((g) => ({ type: 'plane', sigma: g.sigma, area: g.area, box: g.box, from: [g.id], point: g.point, axis: g.normal }))
+  const out: Omit<ScanRegion, 'id'>[] = []
   // A cylinder's axis is placed by the graph, which also joins the runs of one cylinder: each run goes to the
   // graph's cylinder its strips lie a radius from.
   const cylinders = new Map<unknown, Omit<ScanRegion, 'id'>>()
@@ -101,7 +137,18 @@ export function regionsOf(r: ScanReadings, graph: FeatureGraph): ScanRegion[] {
     cylinders.set(placed ?? run, region)
     out.push(region)
   }
-  return [...out, ...typedRuns(r)].map((g, i) => ({ id: i + 1, ...g }))
+  // A round wall comes out in part as strips flat enough to pass for faces: a hundred "planes" on a tube.
+  const planes: Omit<ScanRegion, 'id'>[] = []
+  for (const g of r.regions) {
+    if (inRun.has(g.id)) continue
+    const one = cylinders.get(graph.cylinders.find((c) => cylinders.has(c) && onCylinder(g, c)))
+    if (one) {
+      one.area += g.area
+      one.box = union(one.box, g.box)
+      one.from.push(g.id)
+    } else if (!g.curved) planes.push({ type: 'plane', sigma: g.sigma, area: g.area, box: g.box, from: [g.id], point: g.point, axis: g.normal })
+  }
+  return [...planes, ...out, ...typedRuns(r)].map((g, i) => ({ id: i + 1, ...g }))
 }
 
 /** How far p lies from the region's surface, and the surface's unit normal there; null for a region with no surface

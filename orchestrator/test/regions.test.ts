@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { cachedReadings, writeRegions } from '../src/run.ts'
 import { buildFeatureGraph, type ScanReadings } from '../src/core/feature-graph.ts'
-import { chooseKind, fitBand, membership, regionsOf, type Fit } from '../src/core/regions.ts'
+import { chooseKind, fitBand, leaningStrips, membership, regionsOf, type Fit } from '../src/core/regions.ts'
 import type { ScanRegion } from '../../shared/src/journal.ts'
 import { readingsFrom, TYPED_RUNS_MAX, typeRuns, type Upstream } from '../src/upstream-adapter/index.ts'
 
@@ -59,15 +59,36 @@ const threeFits = ({ tool, args }: Call): unknown => {
   return fitAnswer(3, { kind: 'torus', center: [0, 0, 25], axis: [0, 0, 1], majorRadius: 6, minorRadius: 2, sigma: 0.021 })
 }
 
-test('a run upstream names a cylinder, or gives along for, is not fitted', async () => {
-  const r = readings([
-    { regions: [1, 2], area: 50, cylinder: { radius: 5, axis: [0, 0, 1], sigma: 0.01 } },
-    { regions: [3, 4], area: 40, along: [0, 0, 1] },
-  ])
+test('a run upstream names a cylinder is not fitted', async () => {
+  const r = readings([{ regions: [1, 2], area: 50, cylinder: { radius: 5, axis: [0, 0, 1], sigma: 0.01 } }])
   const { up, calls } = fakeUpstream(threeFits)
   await typeRuns(up, r)
   assert.deepEqual(calls, [])
-  assert.deepEqual(r.curvedRuns.map((c) => c.fit), [undefined, undefined])
+  assert.equal(r.curvedRuns[0].fit, undefined)
+})
+
+/** Upstream's cylinder on the marked points, leaving sigma. */
+const cylinderOf = (sigma: number, radius = 9) => (c: Call): unknown =>
+  c.tool === 'element_fit_marked' ? fitAnswer(7, { kind: 'cylinder', center: [0, 0, 5], axis: [0, 0, 1], radius, sigma }) : threeFits(c)
+
+test('an extruded run is tried as a cylinder only: a cast bore upstream found not round enough is a cylinder', async () => {
+  // Noise 0.01: the band is 0.05, and a cylinder may leave twice that.
+  const r = readings([{ regions: [3, 4], area: 40, along: [0, 0, 1] }])
+  const { up, calls } = fakeUpstream(cylinderOf(0.053))
+  await typeRuns(up, r)
+  assert.deepEqual(calls.map((c) => [c.tool, c.args?.kind]).filter(([t]) => t === 'element_fit_marked'), [['element_fit_marked', 'cylinder']])
+  assert.equal(calls.at(-1)?.tool, 'history_restore')
+  assert.deepEqual(r.curvedRuns[0].cylinder, { radius: 9, axis: [0, 0, 1], sigma: 0.053 })
+  assert.equal(r.curvedRuns[0].fit, undefined)
+})
+
+test('an extruded run no cylinder holds on stays an extruded profile', async () => {
+  for (const answer of [cylinderOf(0.18), cylinderOf(0.01, 500), cylinderOf(NaN)]) {
+    const r = readings([{ regions: [3, 4], area: 40, along: [0, 0, 1] }])
+    await typeRuns(fakeUpstream(answer).up, r)
+    assert.equal(r.curvedRuns[0].cylinder, undefined)
+    assert.deepEqual(r.curvedRuns[0].along, [0, 0, 1])
+  }
 })
 
 test('any other run takes the kind the rule picks, and the session is put back', async () => {
@@ -362,4 +383,67 @@ test('a freeform, or a region with no surface placed, takes what is left in its 
 test('readingsFrom keeps along', () => {
   const scan = { bounds: { min: [0, 0, 0], max: [1, 1, 1] } } as Parameters<typeof readingsFrom>[0]
   assert.deepEqual(readingsFrom(scan, null, { regions: [], curvedRuns: [{ regions: [1], area: 2, along: [0, 0, 1] }] }).curvedRuns[0].along, [0, 0, 1])
+})
+
+// ---- Strips the segmentation took for flat faces ---------------------------------
+
+const rad = (deg: number) => (deg * Math.PI) / 180
+/** A flat strip of a surface of revolution about z through (10, 10): at `turn` degrees round it, `rho` from the
+ *  axis, its normal leaning `lean` degrees off square to the axis (0: a cylinder's strip). */
+const strip = (id: number, turn: number, rho: number, lean = 0, smooth: number[] = [], z = 5) => {
+  const [c, s] = [Math.cos(rad(turn)), Math.sin(rad(turn))]
+  const point = [10 + rho * c, 10 + rho * s, z]
+  return { id, normal: [-c * Math.cos(rad(lean)), -s * Math.cos(rad(lean)), Math.sin(rad(lean))], point, sigma: 0.04, area: 10, box: { min: point.map((v) => v - 1), max: point.map((v) => v + 1) }, curved: false, ...(smooth.length ? { smooth } : {}) }
+}
+/** A bore R5 about z through (10, 10), two of its strips in a run upstream named a cylinder. */
+const bore = (extra: ScanReadings['regions']): ScanReadings => ({
+  ...readings([{ regions: [1, 2], area: 50, cylinder: { radius: 5, axis: [0, 0, 1], sigma: 0.01 } }]),
+  regions: [{ ...strip(1, 0, 4.9), curved: true }, { ...strip(2, 180, 4.9), curved: true }, ...extra],
+})
+
+test('a strip taken for a flat face that lies on a cylinder is part of the cylinder, not a plane', () => {
+  // 3 and 4 on the bore; 5 square to the axis; 6 a wall facing the axis from 9 mm, on no cylinder.
+  const r = bore([strip(3, 90, 4.9), strip(4, 270, 4.95), { ...strip(5, 0, 2), normal: [0, 0, 1] }, strip(6, 45, 9)])
+  const regions = regionsOf(r, buildFeatureGraph(r))
+  assert.deepEqual(regions.map((g) => [g.type, g.from]), [['plane', [5]], ['plane', [6]], ['cylinder', [1, 2, 3, 4]]])
+  const hole = regions[2]
+  assert.equal(hole.area, 70)
+  assert.deepEqual([hole.box.min.map((v) => +v.toFixed(2)), hole.box.max.map((v) => +v.toFixed(2))], [[4.1, 4.05, 4], [15.9, 15.9, 6]], 'the box round all its strips')
+})
+
+test('flat strips leaning one way about a cylinder\u2019s axis and joined smoothly are offered as one run: a chamfer', () => {
+  // A 60° chamfer at the bore's mouth in four facets round a third of a turn; 14 the flat face it runs into.
+  const face = { ...strip(14, 0, 20, 0, [10]), normal: [0, 0, 1], area: 400 }
+  const r = bore([strip(10, 0, 6, 60, [11, 14]), strip(11, 40, 6, 61, [10, 12]), strip(12, 80, 6, 59, [11, 13]), strip(13, 120, 6, 60, [12]), face])
+  assert.deepEqual(leaningStrips(r), [{ regions: [10, 11, 12, 13], area: 40 }])
+})
+
+test('no run of leaning strips: two only, one flat face cut in pieces, strips not joined, or no cylinder to lean about', () => {
+  const chamfer = [strip(10, 0, 6, 60, [11]), strip(11, 40, 6, 60, [10, 12]), strip(12, 80, 6, 60, [11])]
+  assert.equal(leaningStrips(bore(chamfer)).length, 1)
+  assert.deepEqual(leaningStrips(bore(chamfer.slice(0, 2))), [])
+  assert.deepEqual(leaningStrips(bore([strip(10, 0, 6, 60, [11]), strip(11, 2, 6, 60, [10, 12]), strip(12, 4, 6, 60, [11])])), [], 'one sloping face')
+  assert.deepEqual(leaningStrips(bore(chamfer.map(({ smooth: _s, ...g }) => g))), [])
+  assert.deepEqual(leaningStrips({ ...bore(chamfer), curvedRuns: [] }), [])
+  // The bore's own strips lean about the axis of a second, smaller cylinder askew to it: still no run.
+  const askew = bore([strip(10, 0, 4.9, 0, [11]), strip(11, 40, 4.9, 0, [10, 12]), strip(12, 80, 4.9, 0, [11])])
+  askew.curvedRuns.push({ regions: [2], area: 5, cylinder: { radius: 80, axis: [0.5, 0, 0.866], sigma: 0.01 } })
+  assert.deepEqual(leaningStrips(askew), [])
+  assert.deepEqual(leaningStrips(bore([strip(10, 0, 6, 30, [11]), strip(11, 40, 6, 60, [10, 12]), strip(12, 80, 6, 85, [11])])), [], 'three leans: no one cone')
+})
+
+test('a run of leaning strips upstream fits a cone on joins the readings; one it fits nothing on leaves them as they were', async () => {
+  const chamfer = [strip(10, 0, 6, 60, [11]), strip(11, 40, 6, 60, [10, 12]), strip(12, 80, 6, 60, [11])]
+  const r = bore(chamfer)
+  const { up, calls } = fakeUpstream(threeFits)
+  await typeRuns(up, r)
+  assert.deepEqual(calls[1].args?.mark, [10, 11, 12])
+  assert.deepEqual(calls.filter((c) => c.tool === 'element_fit_marked').map((c) => c.args?.kind), ['cone'], 'a cone or nothing')
+  assert.deepEqual(r.curvedRuns.map((c) => [c.regions, c.fit?.kind]), [[[1, 2], undefined], [[10, 11, 12], 'cone']])
+  const regions = regionsOf(r, buildFeatureGraph(r))
+  assert.deepEqual(regions.map((g) => [g.type, g.from]), [['cylinder', [1, 2]], ['cone', [10, 11, 12]]])
+  assert.deepEqual(buildFeatureGraph(r).planes, [], 'the cone\u2019s strips are no planes of the graph')
+  const none = bore(chamfer)
+  await typeRuns(fakeUpstream((c) => (c.tool === 'element_fit_marked' ? Promise.reject(new Error('no fit')) : threeFits(c))).up, none)
+  assert.equal(none.curvedRuns.length, 1)
 })

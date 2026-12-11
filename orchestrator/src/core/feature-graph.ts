@@ -62,6 +62,16 @@ const MAX_PLANES = 40
 
 type Cyl = FeatureGraph['cylinders'][number] & { regionIds: number[] }
 
+/** Whether a strip the segmentation took for a flat face lies on the cylinder: square to its axis, between its
+ *  ends, and a radius from its axis on the side a hole or a boss faces. */
+export function onCylinder(g: Pick<Region, 'normal' | 'point'>, c: Pick<Cyl, 'kind' | 'axis' | 'point' | 'radius' | 'from' | 'to'>): boolean {
+  const n = unit(g.normal)
+  if (Math.abs(dot(n, c.axis)) > 0.1) return false
+  const h = dot(g.point, c.axis)
+  if (h < c.from - 1 || h > c.to + 1) return false
+  return toLine(add(g.point, mul(n, c.kind === 'hole' ? c.radius : -c.radius)), c.point, c.axis) < Math.max(0.1, 0.05 * c.radius)
+}
+
 /** Capped like the planes: the graph goes on the agent's command line. */
 const MAX_OF_A_KIND = 20
 /** The curved surfaces that are no cylinder, by kind; a kind with none is left out. */
@@ -145,14 +155,7 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
   const claimed = new Set(cyls.flatMap((c) => c.regionIds))
   for (const g of r.regions) {
     if (claimed.has(g.id) || g.curved) continue
-    const n = unit(g.normal)
-    const c = cyls.find((c) => {
-      if (Math.abs(dot(n, c.axis)) > 0.1) return false
-      const h = dot(g.point, c.axis)
-      if (h < c.from - 1 || h > c.to + 1) return false
-      const onAxis = add(g.point, mul(n, c.kind === 'hole' ? c.radius : -c.radius))
-      return toLine(onAxis, c.point, c.axis) < Math.max(0.1, 0.05 * c.radius)
-    })
+    const c = cyls.find((c) => onCylinder(g, c))
     if (c) {
       c.area += g.area
       c.regionIds.push(g.id)
@@ -161,7 +164,9 @@ export function buildFeatureGraph(r: ScanReadings): FeatureGraph {
   }
   cyls.sort((a, b) => b.area - a.area).forEach((c, i) => (c.id = `C${i + 1}`))
 
-  // 4. Planes: what is left flat, coplanar pieces joined, the largest kept.
+  // 4. Planes: what is left flat, coplanar pieces joined, the largest kept. The strips of a cone, a sphere or a
+  //    torus are no faces.
+  for (const run of r.curvedRuns) if (run.fit) for (const id of run.regions) claimed.add(id)
   const total = r.regions.reduce((s, g) => s + g.area, 0)
   type P = FeatureGraph['planes'][number]
   const planes: P[] = []

@@ -13,7 +13,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import puppeteer, { type Browser } from 'puppeteer-core'
 import type { CurvedRun, ScanReadings } from '../core/feature-graph.ts'
-import { chooseKind, fitBand, type Fit } from '../core/regions.ts'
+import { chooseKind, fitBand, leaningStrips, type Fit } from '../core/regions.ts'
 
 export const REPO = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const MCP_BIN = join(REPO, 'mcp/bin/scanruler-mcp.js')
@@ -506,15 +506,25 @@ function fitOf(kind: Fit['kind'], a: any): { id: unknown; fit: Fit | null } {
  *  deadline, and thirty rounds of those are hours of a job stuck in Analyze. */
 export const TYPING_BUDGET_MS = 120_000
 
+/** How many bands a cylinder may leave on an extruded run. Upstream names a run a cylinder only when it is round to
+ *  the scan's noise, which a cast or printed bore is not (one read 0.053 mm off round against a band of 0.05).
+ *  shortcut: one factor for every part, tie it to the job's tolerance if a rough part's bores still read freeform. */
+export const CYLINDER_BANDS = 2
+
 /** Tells each curved run upstream left unnamed a cone, a sphere or a torus (run.fit), by having upstream fit each on
- *  the run's points; none holds: left as it is, freeform. The elements made are taken back. Never throws: a run
+ *  the run's points; none holds: left as it is, freeform. An extruded run (along) is tried as a cylinder only
+ *  (run.cylinder): its normals lie square to one direction, so it is no cone, sphere or torus. Flat strips that
+ *  look like the facets of a chamfer (leaningStrips) are tried too, and join the runs only when a fit holds. The
+ *  elements made are taken back. Never throws: a run
  *  that cannot be typed is no reason for a job to fail. Cut short (out of time, a tab that does not answer, no such
  *  tool), the readings say so (`untyped`), and are not kept for the next job on the scan. */
 export async function typeRuns(up: Upstream, readings: ScanReadings, budgetMs = TYPING_BUDGET_MS): Promise<void> {
   const started = Date.now()
   const band = fitBand(readings.noise)
   const diagonal = Math.hypot(...readings.bounds.max.map((v, k) => v - readings.bounds.min[k]))
-  const open = readings.curvedRuns.filter((r) => !r.cylinder && !r.along).sort((a, b) => b.area - a.area)
+  const byArea = (a: CurvedRun, b: CurvedRun) => b.area - a.area
+  const extruded = readings.curvedRuns.filter((r) => !r.cylinder && r.along).sort(byArea)
+  const open = readings.curvedRuns.filter((r) => !r.cylinder && !r.along).sort(byArea)
   // Runs whose strips join smoothly are one surface upstream cut apart (a cone comes out as a dozen slivers, and a
   // sliver alone fits no cone): they are fitted together first, and each alone only if no one kind holds on all.
   const runOf = new Map(open.flatMap((run) => run.regions.map((id) => [id, run] as const)))
@@ -535,7 +545,8 @@ export async function typeRuns(up: Upstream, readings: ScanReadings, budgetMs = 
     if (group.length > 1) groups.push(group)
   }
   let rounds = 0
-  for (const set of [...groups, ...open.map((run) => [run])]) {
+  const leaning = leaningStrips(readings)
+  for (const set of [...groups, ...[...extruded, ...open, ...leaning].sort(byArea).map((run) => [run])]) {
     if (set.some((run) => run.fit)) continue
     if (rounds++ >= TYPED_RUNS_MAX) break
     if (rounds > 1 && Date.now() - started >= budgetMs) {
@@ -548,11 +559,24 @@ export async function typeRuns(up: Upstream, readings: ScanReadings, budgetMs = 
       await up.call('scan_segment', { mark: set.flatMap((run) => run.regions), limit: 1 })
       const fits: Fit[] = []
       const made: unknown[] = []
-      for (const kind of ['cone', 'sphere', 'torus'] as const) {
-        // A refusal is an answer (no torus goes through these points); an answer that cannot be read is no fit.
-        const a = await up.call('element_fit_marked', { kind, marked: true }).then((x) => fitOf(kind, x)).catch(() => null)
-        if (a?.id !== undefined) made.push(a.id)
-        if (a?.fit) fits.push(a.fit)
+      let cylinder: CurvedRun['cylinder']
+      if (set[0].along) {
+        const a = await up.call('element_fit_marked', { kind: 'cylinder', marked: true }).catch(() => null)
+        const f = a?.element?.fit ?? {}
+        if (a?.element?.id !== undefined) made.push(a.element.id)
+        const whole = [f.radius, f.sigma, ...(Array.isArray(f.axis) && f.axis.length === 3 ? f.axis : [NaN])].every((v) => typeof v === 'number' && Number.isFinite(v))
+        if (whole && f.sigma <= CYLINDER_BANDS * band && f.radius < diagonal) cylinder = { radius: f.radius, axis: f.axis, sigma: f.sigma }
+      } else {
+        // Strips picked for leaning about an axis are a cone or nothing: a narrow band of a cone lies as well on a
+        // sphere about the same axis, which the rule would take for the simpler.
+        // shortcut: on part of a turn upstream's cone takes a wrong axis and the strips stay planes; it needs a fit
+        // on marked points that holds the axis, which upstream does not offer yet.
+        for (const kind of leaning.includes(set[0]) ? (['cone'] as const) : (['cone', 'sphere', 'torus'] as const)) {
+          // A refusal is an answer (no torus goes through these points); an answer that cannot be read is no fit.
+          const a = await up.call('element_fit_marked', { kind, marked: true }).then((x) => fitOf(kind, x)).catch(() => null)
+          if (a?.id !== undefined) made.push(a.id)
+          if (a?.fit) fits.push(a.fit)
+        }
       }
       // Left in the session, the elements would turn up in the agent's project.
       await up.call('history_restore', { checkpoint: mark?.checkpoint }).catch(async () => {
@@ -560,6 +584,8 @@ export async function typeRuns(up: Upstream, readings: ScanReadings, budgetMs = 
       })
       const fit = chooseKind(fits, band, diagonal)
       if (fit) for (const run of set) run.fit = fit
+      if (cylinder) set[0].cylinder = cylinder
+      if (fit && leaning.includes(set[0])) readings.curvedRuns.push(set[0])
     } catch {
       // No checkpoint or no marking: no such tool, or a tab that hangs. The next round would wait as long: the
       // runs stay freeform.
