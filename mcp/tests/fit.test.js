@@ -403,3 +403,22 @@ test('a spilled answer goes to the folder of the scan open now — never to the 
   assert.equal(opened.error, false, opened.text)
   assert.equal(await spillFolder(), join(part, 'scanruler-work'))
 })
+
+test('a project saved beside its scan takes a report beside it — and a save elsewhere opens no folder', async () => {
+  const part = join(dir, 'reverseengineer', '33_underRider')
+  const cad = join(part, 'cad')
+  await mkdir(cad, { recursive: true })
+  await writeFile(join(part, 'rider.stl'), Buffer.alloc(84))
+  assert.equal((await call('scan_open', { path: join(part, 'rider.stl') })).error, false)
+  assert.equal((await call('project_save', { path: join(cad, 'UnderRider_CAD.scanruler') })).error, false)
+  const written = await call('scanruler_write', { path: join(cad, 'report.md'), text: '# Report\n' })
+  assert.equal(written.error, false, written.text)
+  assert.equal(await readFile(join(cad, 'report.md'), 'utf8'), '# Report\n')
+  // dir is the output folder: a save there goes through, and the folder
+  // relative paths are taken from stays the scan's.
+  const saved = join(dir, 'Documents', 'underRider')
+  await mkdir(saved, { recursive: true })
+  assert.equal((await call('project_save', { path: join(saved, 'UnderRider_CAD.scanruler') })).error, false)
+  assert.equal((await call('scanruler_status')).json.folders[0], part)
+  assert.equal((await call('scanruler_write', { path: join(saved, 'early.md'), text: 'x' })).error, true)
+})

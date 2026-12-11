@@ -1585,7 +1585,9 @@ export function createMcpServer({
         result = { ...result, steps }
       }
       const saved = command.returnsImage && batched ? await batchedPicture(result, args, { cwd: base, outDir, check: writableAt, folder: args?.path ? null : await workFolderNow() }) : await saveFileResult(result, args, { cwd: base, outDir, check: writableAt })
-      // A project saved to a file: the one a reloaded page is pointed to.
+      // A project saved to a file: the one a reloaded page is pointed to. Its
+      // folder is not opened by it, unlike upstream: a save is kept to outDir
+      // and the opened folders (writableAt), and opens neither to reads.
       if (saved?.file?.path) rememberProject(saved.file.path)
       if (saved?.holds && saved?.file?.path) {
         const lost = lostSinceLastSave(saved)
