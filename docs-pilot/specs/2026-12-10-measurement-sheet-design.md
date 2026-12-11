@@ -156,7 +156,7 @@ calls stays for now.
 stops after 60 s with what it has. With nothing read, there is no sheet and the
 run goes as it does today. `progress.reported` says which happened.
 
-**Setting.** `agent.sheet` (default true; false to compare), beside
+**Setting.** `agent.sheet` (default false since the bench of 2026-12-11, see DECISIONS.md), beside
 `agent.study`.
 
 ### Part C: measuring the gain

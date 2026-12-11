@@ -61,10 +61,10 @@ repeats; the readings are cached in `jobs/.cache/analyze/` by scan content and
 app build, so a restart or another job on the same scan skips them) → **plan** (one LLM call, no tools:
 the graph, the tolerance profile and any notes become an ordered feature plan)
 → **align** (an agent session sets the datums, then they are locked) → **study**
-(no LLM first: the aligned scan is cut, fitted and read for levels and draft into a
+(with `agent.sheet` on, no LLM first: the aligned scan is cut, fitted and read for levels and draft into a
 *measurement sheet*, `sheet.created` in the journal, under a minute, its sections left
 open in the app; then an agent session looks at the scan and writes down how the part
-is made; every session after it is given both)
+is made; every session after it is given the account, and the sheet if there is one)
 → **build** (the agent, given the plan and the graph, one feature group at a
 time; every checkpoint is validated) → **validate** (exit criteria) →
 **correct** (while criteria fail, an agent pass on what is structurally wrong,
@@ -91,7 +91,8 @@ person accepts is `done` too, but keeps its verdict: `job.finished` records
 - `auth`: `mode` (`subscription` | `api_key`), `queueMode` (the queue's own, or
   null), `onCreditExhausted` (`pause_queue` | `fallback_subscription`).
 - `agent.model`, `agent.planModel`: models, or null for the CLI's default.
-- `agent.sheet`: true by default; false to run without the measurement sheet, to compare.
+- `agent.sheet`: false by default; true to give the agent the measurement sheet. On three real parts it
+  saved no time to the first close model (`docs-pilot/DECISIONS.md`, 2026-12-11).
 - `agent.effort`: the claude CLI's `--effort` for the modelling agent (`low` … `max`), or null for its default.
   Compare levels with `regress -- --agent claude --compare` before keeping one.
 

@@ -251,3 +251,27 @@ and `upstream-main` branch (created from `upstream/main` at `58d6567`).
   $3.60 API-equivalent). It now defaults to the mock; the real agent needs
   `--agent claude`. That run, kept as a first real baseline: block, stepped shaft
   and plate all `done` with criteria met, 9–14 turns, 54–70 s, $1.13–1.29 each.
+
+## 2026-12-11: The measurement sheet is off by default
+
+Six real runs (subscription, Opus 5.5, profile `fonderie`), each part once without
+and once with the sheet, the aligned feature graph in both:
+
+| Part | Rough model, off → on | Total, off → on | Within, off → on | Cost, off → on |
+|---|---|---|---|---|
+| `Mesh_Project_20261128213703` | 511 → 471 s | 1239 → 1193 s | 86.6 → 89.6 % | $5.63 → $5.38 |
+| `Support_camera` | 623 → 593 s | 3855 → 1152 s | 92.7 → 93.1 % | $8.24 → $7.72 |
+| `Mesh_Project_20260921111303` | 439 → 507 s | 806 → 799 s | 97.6 → 98.0 % | $5.47 → $5.14 |
+| Median | 511 → 507 s | 1239 → 1152 s | 92.7 → 93.1 % | |
+
+- **The spec asked for 30 % off the median time to the rough model; it fell by 1 %.**
+  The other conditions held. `agent.sheet` is now false unless set.
+- **The agent measures again anyway**: with the sheet, the study still cut 8 to 13
+  sections itself and took 156 to 197 s, against 141 to 204 s without.
+- **All three parts came out closer with the sheet** (+0.4 to +2.9 points). One run
+  each does not tell that from chance, so it is a reason to run it again, not to keep it.
+- **The 3855 s is not the sheet's doing as far as the journal shows**: that run had its
+  rough model at 623 s, then single model edits took up to 242 s each until the time
+  limit. Why the edits became that slow was not looked into.
+- The feature graph in the aligned frame, the restart from the aligned scan and the
+  metrics stay. Journals: `outbox/regress/2026-12-11-sheet-bench/` (local).

@@ -775,7 +775,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       let sheet: string | null = null
       const { pose, bounds } = await scanFrameOf(up)
       const graph = journal.events().findLast((e): e is JournalEvent<'analysis.created'> => e.type === 'analysis.created')?.data.graph
-      if (sq && pose && bounds && graph && cfg.agent.sheet !== false && !live.stopRequested && !creditExhausted && !overBudget()) {
+      if (sq && pose && bounds && graph && cfg.agent.sheet && !live.stopRequested && !creditExhausted && !overBudget()) {
         const taken = await takeSheet({ up, graph, pose, bounds, tolerance: criteria().tolerance, save: saveAligned, reopen })
         sheet = taken.sheet
         if (sheet) journal.append('sheet.created', { sheet, ms: Date.now() - t0, pose })
