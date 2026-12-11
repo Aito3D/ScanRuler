@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { CONTEXT_RENEW_TOKENS, contextTokens, forgetSession, outOfQuota, runAgent, runPlanner, weightedTokens, type AgentResult, type AuthMode } from './agent.ts'
 import { costOf, loadConfig, profileOf, type Config, type Pricing } from './config.ts'
-import { buildFeatureGraph, type ScanReadings } from './core/feature-graph.ts'
+import { buildFeatureGraph, poseGraph, type ScanReadings } from './core/feature-graph.ts'
 import { regionsOf } from './core/regions.ts'
 import { parsePlan, planFromGraph } from './core/plan.ts'
 import { writeReport } from './report.ts'
@@ -55,6 +55,7 @@ import {
   agentDirOf,
   majorPlaces,
   reviewModel,
+  scanFrameOf,
   scanPoseOf,
   type ModelReview,
   upstreamBuildId,
@@ -553,12 +554,15 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       }
     }
     /** The part as the first session was given it (scan box, criteria, feature graph and plan), whatever this run's mode. */
-    const partTask = () => {
+    const partTask = async () => {
       const events = journal.events()
       const graphAt = events.findLastIndex((e) => e.type === 'analysis.created')
       const graph = events[graphAt] as JournalEvent<'analysis.created'> | undefined
       const plan = events.slice(graphAt + 1).findLast((e): e is JournalEvent<'plan.created'> => e.type === 'plan.created')
-      return agentTask(info, scan, graph ? { graph: graph.data.graph, plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak, study: plan?.data.study ?? null } : undefined)
+      // Read each time: the graph was made before any alignment, and a build from the scan again stands unaligned.
+      const { pose, bounds } = await scanFrameOf(up)
+      const posed = pose && bounds
+      return agentTask(posed ? { ...info, bounds } : info, scan, graph ? { graph: posed ? poseGraph(graph.data.graph, pose, bounds) : graph.data.graph, posed: Boolean(posed), plan: plan?.data.plan ?? null, criteria: criteria(), edgeBreak: profileOf(cfg, live.profile).profile.edgeBreak, study: plan?.data.study ?? null } : undefined)
     }
 
     /** One agent session through the proxy; returns how it ended. A change of model or billing
@@ -671,7 +675,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
     }
 
     // Queued again with its model but no note to apply (its API credit ran out mid-build): the build is carried on.
-    if (mode === 'correction' && !live.notes.some((n) => n.status === 'pending' || n.status === 'read')) task = continuedTask(partTask(), await soFar())
+    if (mode === 'correction' && !live.notes.some((n) => n.status === 'pending' || n.status === 'read')) task = continuedTask(await partTask(), await soFar())
     if (mode === 'fresh' && !recovering && o.agent === 'claude' && cfg.agent.study !== false && !live.stopRequested && !creditExhausted) {
       // The alignment, a step of its own: on one handle three runs set three different frames in two calls each,
       // unchecked, and every sketch and every number of the study hangs on the frame.
@@ -697,6 +701,11 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       const datums = sq && aligned.ok ? aligned.summary.trim().slice(0, 2000) : null
       // Locked only when a frame stands: else the build sets its own, as it did before this step.
       if (sq) proxy!.lockDatums()
+      const retask = async () => {
+        task = await partTask()
+        if (split) split = { ...split, base: task }
+      }
+      await retask()
       journal.append('stage.finished', { stage: 'align', ok: Boolean(sq), info: { ...(datums ? { datums } : {}), ...(sq ? { axisPct: sq.pct, off: sq.off } : {}) } })
 
       // The study: an agent looks at the scan and measures it before anything is built, and what it writes goes to
@@ -712,8 +721,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       if (told) {
         const last = journal.events().findLast((e): e is JournalEvent<'plan.created'> => e.type === 'plan.created')
         if (last) journal.append('plan.created', { plan: last.data.plan, by: 'study', ms: Date.now() - t0, study })
-        task = partTask()
-        if (split) split = { ...split, base: task }
+        await retask()
       } else journal.append('progress.reported', { stage: 'study', message: 'the study gave no account: building from the plan alone' })
       journal.append('stage.finished', { stage: 'study', ok: told })
     }
@@ -766,7 +774,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
       await openScanForModelling(up, scan)
       // A part built again from the scan starts low: it is not held against the first model's best.
       stall.best = undefined
-      const fix = await session(rebuildTask(partTask(), lessons, first.failed, first.review, criteria()))
+      const fix = await session(rebuildTask(await partTask(), lessons, first.failed, first.review, criteria()))
       const second = await check('final', iteration, `final-${iteration}`)
       if (betterModel(second, first)) {
         handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
@@ -812,7 +820,7 @@ async function execute(jobId: string, o: RunOptions, mode: RunMode): Promise<Run
           v = await rebuild(v)
         } else {
           log(`criteria not met: an agent pass on ${v.failed.map((f) => f.criterion).join(', ')}`)
-          const fix = await session(structuralTask(partTask(), v.failed, v.review, criteria()))
+          const fix = await session(structuralTask(await partTask(), v.failed, v.review, criteria()))
           handedOverOk = handedOverOk || (fix.ok && live.finished !== null)
           v = await check('final', iteration, `final-${iteration}`)
         }

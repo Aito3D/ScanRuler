@@ -303,3 +303,57 @@ export function mirrorTwins(m: { normal: V; offset: number }, planes: FeatureGra
   const total = faces.reduce((t, f) => t + f.area, 0)
   return { twins, matchedPct: total ? Math.round((1000 * matched) / total) / 10 : 0 }
 }
+
+/** The alignment the app applied to the scan: p' = R p + t, R row-major. */
+export interface Pose {
+  r: number[]
+  t: number[]
+}
+
+/** The graph in the aligned frame: it is read before the alignment, and everything built after stands in that frame
+ *  (on a real part turned 132° and moved 280 mm, the agent was still given the old places). Ids stay, for the plan
+ *  names them. `size`: the aligned scan's own box, which the old one turned would only be loose about. */
+export function poseGraph(g: FeatureGraph, { r, t }: Pose, size: FeatureGraph['size']): FeatureGraph {
+  // + 0: no -0 in what the agent reads.
+  const v4 = (a: V) => a.map((x) => r4(x) + 0)
+  const turned = (d: V) => [0, 3, 6].map((i) => r[i] * d[0] + r[i + 1] * d[1] + r[i + 2] * d[2])
+  const dir = (d: V) => v4(turned(d))
+  const place = (p: V) => add(turned(p), t)
+  const at = (p: V) => v4(place(p))
+  /** What a coordinate along d gains: d is turned but never re-signed, or offsets and ends would change sides. */
+  const shift = (d: V) => dot(turned(d), t)
+  const foot = (p: V, d: V) => v4(footOfOrigin(place(p), unit(turned(d))))
+  const box = (b: { min: V; max: V }) => {
+    const c = corners(b).map(place)
+    return { min: v4([0, 1, 2].map((k) => Math.max(size.min[k], Math.min(...c.map((p) => p[k]))))), max: v4([0, 1, 2].map((k) => Math.min(size.max[k], Math.max(...c.map((p) => p[k]))))) }
+  }
+  /** A flat face's box held to its plane along the axis it faces most: turned alone, a level face read 100 mm deep. */
+  const thin = (b: { min: V; max: V }, n: V, offset: number, sigma: number) => {
+    const k = [0, 1, 2].reduce((m, i) => (Math.abs(n[i]) > Math.abs(n[m]) ? i : m), 0)
+    const reach = corners(b).map((c) => (offset - dot(n, c) + n[k] * c[k]) / n[k])
+    const low = Math.max(b.min[k], Math.min(...reach) - 3 * sigma)
+    const high = Math.min(b.max[k], Math.max(...reach) + 3 * sigma)
+    // Read past the part's box by its noise: the box stays as it was rather than turn inside out.
+    if (low > high) return b
+    return { min: v4(b.min.map((v, i) => (i === k ? low : v))), max: v4(b.max.map((v, i) => (i === k ? high : v))) }
+  }
+  const around = (detail: string) => detail.replace(/ about (-?[\d.e-]+), (-?[\d.e-]+), (-?[\d.e-]+)$/, (_, ...p) => ` about ${at(p.slice(0, 3).map(Number)).join(', ')}`)
+  return {
+    ...g,
+    size,
+    planes: g.planes.map((p) => {
+      const [normal, offset] = [dir(p.normal), r4(p.offset + shift(p.normal))]
+      return { ...p, normal, offset, box: thin(box(p.box), normal, offset, p.sigma) }
+    }),
+    cylinders: g.cylinders.map((c) => ({ ...c, axis: dir(c.axis), point: foot(c.point, c.axis), from: r4(c.from + shift(c.axis)), to: r4(c.to + shift(c.axis)) })),
+    axes: g.axes.map((a) => ({ ...a, dir: dir(a.dir), point: foot(a.point, a.dir) })),
+    extrusions: g.extrusions.map((e) => ({ ...e, dir: dir(e.dir) })),
+    symmetries: g.symmetries.map((m) => ({ ...m, normal: dir(m.normal), offset: r4(m.offset + shift(m.normal)) })),
+    patterns: g.patterns.map((p) => ({ ...p, detail: around(p.detail) })),
+    ...(g.cones ? { cones: g.cones.map((c) => ({ ...c, apex: at(c.apex), axis: dir(c.axis) })) } : {}),
+    ...(g.spheres ? { spheres: g.spheres.map((c) => ({ ...c, center: at(c.center) })) } : {}),
+    ...(g.tori ? { tori: g.tori.map((c) => ({ ...c, center: at(c.center), axis: dir(c.axis) })) } : {}),
+    ...(g.freeforms ? { freeforms: g.freeforms.map((f) => ({ ...f, box: box(f.box), ...(f.along ? { along: dir(f.along) } : {}) })) } : {}),
+    notes: [...g.notes, "Plane and freeform boxes were turned with the scan's alignment: they are looser than the faces."],
+  }
+}

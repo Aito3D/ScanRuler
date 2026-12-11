@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import puppeteer, { type Browser } from 'puppeteer-core'
-import type { CurvedRun, ScanReadings } from '../core/feature-graph.ts'
+import type { CurvedRun, Pose, ScanReadings } from '../core/feature-graph.ts'
 import { chooseKind, fitBand, leaningStrips, type Fit } from '../core/regions.ts'
 
 export const REPO = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
@@ -605,9 +605,16 @@ export async function readScan(up: Upstream, scan: ScanInfo): Promise<ScanReadin
 }
 
 /** The alignment the app applied to the scan (p' = R p + t), or null. */
-export async function scanPoseOf(up: Upstream): Promise<{ r: number[]; t: number[] } | null> {
-  const aligned = (await up.call('session_state').catch(() => null))?.scan?.appliedAlignment
-  return Array.isArray(aligned?.rotation) && Array.isArray(aligned?.translation) ? { r: aligned.rotation, t: aligned.translation } : null
+export const scanPoseOf = async (up: Upstream): Promise<Pose | null> => (await scanFrameOf(up)).pose
+
+/** How the scan stands now: that alignment, and its box as aligned. */
+export async function scanFrameOf(up: Upstream): Promise<{ pose: Pose | null; bounds: ScanInfo['bounds'] | null }> {
+  const scan = (await up.call('session_state').catch(() => null))?.scan
+  const aligned = scan?.appliedAlignment
+  return {
+    pose: Array.isArray(aligned?.rotation) && Array.isArray(aligned?.translation) ? { r: aligned.rotation, t: aligned.translation } : null,
+    bounds: scan?.bounds ?? null,
+  }
 }
 
 export interface ModelReview {
@@ -832,7 +839,7 @@ RISKS: what will be hard for the kernel or easy to get wrong (draft, slivers, a 
 OPEN: what the scan could not tell.`
 }
 
-export function agentTask(scan: ScanInfo, scanPath: string, extra?: { graph: unknown; plan: unknown; criteria: { tolerance: number; minWithinPct: number; maxDeviation: number; maxVolumeErrorPct: number }; edgeBreak?: number; study?: string | null }): string {
+export function agentTask(scan: ScanInfo, scanPath: string, extra?: { graph: unknown; posed?: boolean; plan: unknown; criteria: { tolerance: number; minWithinPct: number; maxDeviation: number; maxVolumeErrorPct: number }; edgeBreak?: number; study?: string | null }): string {
   const { min, max } = scan.bounds
   const base = `Model this scan as a solid part.
 Scan: ${scanPath} (${scan.triangles} triangles, millimetres).
@@ -843,10 +850,10 @@ Bounding box: min [${min.join(', ')}], max [${max.join(', ')}].`
 
 Exit criteria (the job is done only when the model meets them; each checkpoint answers how it stands): tolerance ±${c.tolerance} mm, at least ${c.minWithinPct} % of the scan within it, deviation at the 99th percentile at most ${c.maxDeviation} mm, volume error at most ${c.maxVolumeErrorPct} %. Use ${c.tolerance} as T in reverse_body_review and the plan's target.
 ${extra.edgeBreak ? `Edge break: ${extra.edgeBreak} mm, for the sharp outside edges where the scan shows no round.\n` : ''}${(extra.plan as { archetype?: string } | null)?.archetype === 'freeform' ? 'The plan reads this part as freeform: model its skin as surfaces (the surface route), not as extrudes.\n' : ''}
-Feature graph, read off the scan by Eitri (planes P, cylinders C, axes A; mm): use it instead of re-measuring what it already says, and check what it leaves open.
+Feature graph, read off the scan by Eitri (planes P, cylinders C, axes A; mm), ${extra.posed ? 'in the aligned frame, as the scan now stands' : "in the scan's own frame, as opened: once an alignment is applied, its sizes hold and its positions do not"}: use it instead of re-measuring what it already says, and check what it leaves open.
 ${JSON.stringify(extra.graph)}
 
-Plan made from it${extra.plan ? '' : ' (none: planning failed, make your own)'}: follow it in order, one feature group at a time, checkpointing after each group; depart from it where the scan says otherwise and say why with report_progress.
+Plan made from it${extra.plan ? '' : ' (none: planning failed, make your own)'}: follow it in order, one feature group at a time, checkpointing after each group; depart from it where the scan says otherwise and say why with report_progress.${extra.plan && extra.posed ? ' It was made before the alignment: its sizes and order hold, its positions are in the frame before the alignment.' : ''}
 ${extra.plan ? JSON.stringify(extra.plan) : ''}${extra.study ? `\n\nStudy of the part, made on the scan before anything was built (datums set, sections read): it overrides the plan where they differ. Build the part its DESIGN describes, not this scan's SCAN DEFECTS or DEFORMATION, with the DRAFT it decides, in its CONSTRUCTION order, and make its ROUNDS as it reads them; a place that reads off the scan for a reason the study names is said so in finish_job, not chased; depart from it only where a measurement of yours says otherwise, and say so with report_progress.\n${extra.study}` : ''}`
 }
 

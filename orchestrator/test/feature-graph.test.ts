@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildFeatureGraph, mirrorTwins } from '../src/core/feature-graph.ts'
+import { buildFeatureGraph, mirrorTwins, poseGraph } from '../src/core/feature-graph.ts'
 import { readingsFrom } from '../src/upstream-adapter/index.ts'
 
 const graphOf = (name: string) => {
@@ -113,4 +113,75 @@ test('mirror twins across a plane: opposite walls and holes paired, a straddling
   // P1 (its own twin), P2+P3 and C1+C2 of 1268 mm² in all.
   assert.equal(r.matchedPct, 93.7)
   assert.deepEqual(mirrorTwins({ normal: [0, 1, 0], offset: 0 }, planes, cyls).twins, [], 'across y: the rib and the boss break it')
+})
+
+// ---- The graph moved into the aligned frame --------------------------------------
+
+/** A quarter turn about z, then moved: (x, y, z) goes to (100 - y, x, z + 5). */
+const turn = { r: [0, -1, 0, 1, 0, 0, 0, 0, 1], t: [100, 0, 5] }
+const size = { min: [60, 0, 5], max: [100, 60, 13] }
+
+test('a graph posed as the scan was aligned: places and offsets move, ids and sizes stay', () => {
+  const g = graphOf('plate-hole')
+  const p = poseGraph(g, turn, size)
+  assert.deepEqual(p.planes.map((x) => [x.id, x.area]), g.planes.map((x) => [x.id, x.area]))
+  assert.deepEqual(p.size, size)
+  const [h] = p.cylinders
+  near(h.radius, g.cylinders[0].radius, 0, 'radius')
+  near(h.point[0], 80, 0.05, 'hole (30, 20) lands at x 80')
+  near(h.point[1], 30, 0.05, 'hole lands at y 30')
+  near(Math.abs(h.axis[2] * h.from), 5, 0.1, 'the hole starts at the moved underside')
+  near(Math.abs(h.to - h.from), 8, 0.1, 'its length stays')
+  const top = p.planes.find((x) => x.normal[2] > 0.99)!
+  near(top.offset, 13, 0.05, 'the top face at z 8 + 5')
+  for (const x of p.planes) for (const k of [0, 1, 2]) assert.ok(x.box.min[k] <= x.box.max[k], `${x.id} box in order`)
+  assert.match(p.notes.at(-1)!, /boxes .* looser/)
+})
+
+test('posed there and back, the graph is the one it was', () => {
+  const g = graphOf('stepped-shaft')
+  const back = { r: [0, 1, 0, -1, 0, 0, 0, 0, 1], t: [0, 100, -5] }
+  const p = poseGraph(poseGraph(g, turn, size), back, g.size)
+  p.planes.forEach((x, i) => near(x.offset, g.planes[i].offset, 0.002, x.id))
+  p.cylinders.forEach((x, i) => x.point.forEach((v, k) => near(v, g.cylinders[i].point[k], 0.002, x.id)))
+})
+
+test('cones, spheres, tori, freeforms, mirrors and a ring of holes are posed too', () => {
+  const p = poseGraph(
+    {
+      size, noise: null, planes: [], cylinders: [],
+      axes: [{ id: 'A1', dir: [1, 0, 0], point: [0, 20, 3], radii: [2] }],
+      extrusions: [{ dir: [1, 0, 0], depth: 7, planes: ['P1', 'P2'] }],
+      symmetries: [{ normal: [1, 0, 0], offset: 30, planes: [] }, { normal: [0, 1, 0], offset: 20, planes: [] }],
+      patterns: [{ kind: 'circular', of: ['C1'], count: 4, detail: '4 × Ø5 on a circle Ø20 about 30, 20, 0' }, { kind: 'linear', of: ['C2'], count: 2, detail: '2 × Ø3' }],
+      cones: [{ id: 'K1', apex: [30, 20, 0], axis: [1, 0, 0], halfAngleDeg: 10, sigma: 0, area: 1 }],
+      spheres: [{ id: 'S1', center: [1, 2, 3], radius: 4, sigma: 0, area: 1 }],
+      tori: [{ id: 'T1', center: [1, 2, 3], axis: [0, 1, 0], radius: 4, minor: 1, sigma: 0, area: 1 }],
+      freeforms: [{ id: 'F1', box: { min: [0, 0, 0], max: [10, 20, 30] }, area: 1, along: [1, 0, 0] }],
+      notes: [],
+    },
+    turn,
+    size,
+  )
+  assert.deepEqual(p.axes[0].dir, [0, 1, 0])
+  assert.deepEqual(p.axes[0].point, [80, 0, 8], 'the point of the moved axis nearest the new origin')
+  assert.deepEqual(p.extrusions[0], { dir: [0, 1, 0], depth: 7, planes: ['P1', 'P2'] })
+  assert.deepEqual(p.symmetries.map((m) => [m.normal, m.offset]), [[[0, 1, 0], 30], [[-1, 0, 0], -80]])
+  assert.deepEqual(p.patterns.map((x) => x.detail), ['4 × Ø5 on a circle Ø20 about 80, 30, 5', '2 × Ø3'])
+  assert.deepEqual([p.cones![0].apex, p.cones![0].axis], [[80, 30, 5], [0, 1, 0]])
+  assert.deepEqual(p.spheres![0].center, [98, 1, 8])
+  assert.deepEqual([p.tori![0].center, p.tori![0].axis], [[98, 1, 8], [-1, 0, 0]])
+  assert.deepEqual(p.freeforms![0], { id: 'F1', box: { min: [80, 0, 5], max: [100, 10, 13] }, area: 1, along: [0, 1, 0] })
+  assert.equal('cones' in poseGraph(graphOf('plate-hole'), turn, size), false, 'a kind the part has none of stays left out')
+})
+
+test('a flat face turned askew keeps a thin box: held to its own plane and to the part', () => {
+  // A 100 × 100 face square to (1, 1, 0)/√2, turned 45° about z so that it faces x: its turned box alone is 141 mm deep.
+  const h = Math.SQRT1_2
+  const g = { ...graphOf('plate-hole'), planes: [{ id: 'P1', normal: [h, h, 0], offset: 0, area: 1, sigma: 0.01, box: { min: [-50, -50, 0], max: [50, 50, 40] } }] }
+  const [p] = poseGraph(g, { r: [h, h, 0, -h, h, 0, 0, 0, 1], t: [5, 0, 0] }, { min: [-100, -60, 0], max: [100, 60, 40] }).planes
+  near(p.normal[0], 1, 1e-4, 'faces x')
+  near(p.box.min[0], 5, 0.1, 'thin along x, at its offset')
+  near(p.box.max[0], 5, 0.1, 'thin along x, at its offset')
+  assert.deepEqual([p.box.min[1], p.box.max[1]], [-60, 60], 'no wider than the part')
 })

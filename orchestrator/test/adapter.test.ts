@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, buildsModel, studyTask, alignTask, axisShare, setsDatums, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
+import { agentCallLimitMs, agentMayCall, agentTask, compactArgs, continuedTask, groupTask, structuralTask, rebuildTask, PICTURE_MAX_SIDE, agentTools, batchedTools, briefText, changesModel, majorPlaces, makeCall, meshFaults, buildsModel, studyTask, alignTask, axisShare, scanFrameOf, setsDatums, PAGE_LOST, CONNECTION_LOST, plannerInput, refusedInCall, saveProject, type Upstream, type UpstreamTool } from '../src/upstream-adapter/index.ts'
 
 const tool = (name: string, readOnly: boolean): UpstreamTool => ({ name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: readOnly } })
 const tools = [
@@ -264,4 +264,23 @@ test('a study task forbids building and asks for the account; the build task tha
   assert.doesNotMatch(base, /Study of the part/)
   assert.deepEqual(['reverse_feature_add', 'reverse_sketch_edit', 'reverse_parameter_add', 'reverse_plan_set', 'align_datum', 'section_cut', 'element_fit'].map((t) => buildsModel(t, {})), [true, true, true, false, false, false, false])
   assert.equal(buildsModel('scanruler_batch', { calls: [{ tool: 'section_cut' }, { tool: 'reverse_feature_update' }] }), true)
+})
+
+test('the task says which frame the graph stands in', () => {
+  const scan = { fileName: 's.stl', vertices: 3, triangles: 1, size: 1, bounds: { min: [0, 0, 0], max: [1, 1, 1] } } as Parameters<typeof agentTask>[0]
+  const x = { graph: { planes: ['P1'] }, plan: { archetype: 'moulded', groups: [] }, criteria: { tolerance: 0.3, minWithinPct: 80, maxDeviation: 1, maxVolumeErrorPct: 5 } }
+  const posed = agentTask(scan, '/s.stl', { ...x, posed: true })
+  assert.match(posed, /in the aligned frame/)
+  assert.match(posed, /its sizes and order hold, its positions are in the frame before the alignment/)
+  const raw = agentTask(scan, '/s.stl', x)
+  assert.match(raw, /in the scan's own frame, as opened: once an alignment is applied, its sizes hold and its positions do not/)
+  assert.doesNotMatch(raw, /in the aligned frame/)
+})
+
+test('the frame the scan stands in is read in one call: the alignment and the box; neither when the app says neither', async () => {
+  const up = (scan: unknown) => ({ call: async () => ({ scan }) }) as unknown as Upstream
+  const bounds = { min: [0, 0, 0], max: [1, 2, 3] }
+  assert.deepEqual(await scanFrameOf(up({ bounds, appliedAlignment: { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [1, 2, 3] } })), { pose: { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [1, 2, 3] }, bounds })
+  assert.deepEqual(await scanFrameOf(up({ bounds })), { pose: null, bounds })
+  assert.deepEqual(await scanFrameOf({ call: async () => Promise.reject(new Error('busy')) } as unknown as Upstream), { pose: null, bounds: null })
 })
